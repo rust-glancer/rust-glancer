@@ -1,6 +1,6 @@
 mod utils;
 
-use std::{collections::BTreeSet, fs};
+use std::{collections::BTreeSet, fs, process::Command};
 
 use expect_test::expect;
 use test_fixture::{CrateFixture, fixture_crate};
@@ -563,6 +563,86 @@ pub struct App;
 }
 
 #[test]
+fn cargo_metadata_shares_the_project_directory_with_cargo_check() {
+    let fixture = fixture_crate(
+        r#"
+//- /app/Cargo.toml
+[package]
+name = "app"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+dep = { path = "../dep" }
+
+//- /app/.cargo/config.toml
+[resolver]
+lockfile-path = "resolution/Cargo.lock"
+
+//- /app/src/lib.rs
+pub use dep::Dep;
+
+//- /dep/Cargo.toml
+[package]
+name = "dep"
+version = "0.1.0"
+edition = "2024"
+
+//- /dep/src/lib.rs
+pub struct Dep;
+"#,
+    );
+    let project_dir = fixture
+        .path("app")
+        .canonicalize()
+        .expect("fixture project directory should canonicalize");
+    let check = Command::new(env!("CARGO"))
+        .current_dir(&project_dir)
+        .args(["check", "--offline"])
+        .output()
+        .expect("fixture cargo check should start");
+    assert!(
+        check.status.success(),
+        "fixture cargo check failed: {}",
+        String::from_utf8_lossy(&check.stderr)
+    );
+    let lockfile = project_dir.join("resolution/Cargo.lock");
+    let before = fs::read(&lockfile).expect("cargo check should write the configured lockfile");
+    let modified = fs::metadata(&lockfile)
+        .and_then(|metadata| metadata.modified())
+        .expect("the lockfile should have a modification time");
+    let cargo_metadata = cargo_metadata::MetadataCommand::new()
+        .current_dir(&project_dir)
+        .exec()
+        .expect("Cargo should load fixture metadata from the project directory");
+
+    let loaded = CargoMetadataConfig::default()
+        .load_metadata_with_target_cfg(&project_dir)
+        .expect("rust-glancer should load fixture metadata");
+
+    assert_eq!(
+        loaded.metadata.workspace_root,
+        cargo_metadata.workspace_root
+    );
+    assert_eq!(
+        fs::read(&lockfile).expect("configured lockfile should still exist"),
+        before,
+        "metadata and check should agree on the lockfile"
+    );
+    assert_eq!(
+        fs::metadata(&lockfile)
+            .and_then(|metadata| metadata.modified())
+            .expect("the lockfile should still have a modification time"),
+        modified,
+        "metadata should leave the current lockfile alone"
+    );
+    assert!(
+        !project_dir.join("Cargo.lock").exists(),
+        "metadata should use the same project-local Cargo config as check"
+    );
+}
+
+#[test]
 fn workspace_member_discovery_ignores_feature_selection() {
     let fixture = fixture_crate(
         r#"
@@ -578,7 +658,7 @@ pub struct App;
     );
     let manifests = CargoMetadataConfig::default()
         .custom_features(["missing"])
-        .load_workspace_member_manifest_paths(fixture.path("Cargo.toml"))
+        .load_workspace_member_manifest_paths(fixture.path(""))
         .expect("member discovery should not depend on full analysis feature selection");
 
     assert_eq!(
@@ -698,7 +778,7 @@ fn package_cfg_options_for_config(
     package_name: &str,
 ) -> rg_cfg_eval::CfgOptions {
     let loaded = config
-        .load_metadata_with_target_cfg(fixture.path("Cargo.toml"))
+        .load_metadata_with_target_cfg(fixture.path(""))
         .expect("fixture cargo metadata should load");
     let workspace = WorkspaceMetadata::lower(
         loaded.metadata,

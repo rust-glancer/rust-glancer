@@ -288,7 +288,7 @@ include!(concat!(env!("OUT_DIR"), "/generated.rs"));
     );
     let loaded = CargoMetadataConfig::default()
         .all_features(true)
-        .load_metadata_with_target_cfg(fixture.path("Cargo.toml"))
+        .load_metadata_with_target_cfg(fixture.path(""))
         .expect("all-features fixture metadata should load");
     let metadata = loaded.metadata;
     let build_directory = metadata

@@ -37,7 +37,7 @@ impl BenchTarget {
     pub(crate) fn workspace(self) -> WorkspaceMetadata {
         self.prepare();
         let loaded = CargoMetadataConfig::default()
-            .load_metadata_with_target_cfg(self.manifest_path())
+            .load_metadata_with_target_cfg(self.project_root())
             .unwrap_or_else(|error| panic!("{self} Cargo metadata should load: {error}"));
         WorkspaceMetadata::lower(
             loaded.metadata,

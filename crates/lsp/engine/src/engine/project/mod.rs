@@ -129,7 +129,7 @@ impl ProjectCoordinator {
         let metadata_started = Instant::now();
         let metadata = configuration
             .cargo_metadata_config
-            .load_metadata_with_target_cfg(&manifest_path)
+            .load_metadata_with_target_cfg(&root)
             .context("load Cargo metadata")?;
         tracing::info!(
             package_count = metadata.metadata.packages.len(),

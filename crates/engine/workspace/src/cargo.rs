@@ -79,14 +79,15 @@ impl CargoMetadataConfig {
         &self.features
     }
 
-    /// Runs `cargo metadata` and returns the target cfg environment used for normalization.
+    /// Loads metadata for the given directory's `Cargo.toml` and probes its target cfg.
     pub fn load_metadata_with_target_cfg(
         &self,
-        manifest_path: impl AsRef<Path>,
+        manifest_dir: impl AsRef<Path>,
     ) -> WorkspaceMetadataResult<LoadedCargoMetadata> {
-        let target = self.resolved_target()?;
-        let target_cfg = target.cfg_options()?;
-        let mut command = self.metadata_command_for_target(manifest_path.as_ref(), &target);
+        let manifest_dir = manifest_dir.as_ref();
+        let target = self.resolved_target(manifest_dir)?;
+        let target_cfg = target.cfg_options(manifest_dir)?;
+        let mut command = self.metadata_command_for_target(manifest_dir, &target);
         self.apply_configured_features(&mut command);
         let metadata = command
             .exec()
@@ -104,11 +105,12 @@ impl CargoMetadataConfig {
     /// without constructing a partial analysis graph or resolving third-party dependencies.
     pub fn load_workspace_member_manifest_paths(
         &self,
-        manifest_path: impl AsRef<Path>,
+        manifest_dir: impl AsRef<Path>,
     ) -> WorkspaceMetadataResult<Vec<PathBuf>> {
-        let target = self.resolved_target()?;
+        let manifest_dir = manifest_dir.as_ref();
+        let target = self.resolved_target(manifest_dir)?;
         let metadata = self
-            .metadata_command_for_target(manifest_path.as_ref(), &target)
+            .metadata_command_for_target(manifest_dir, &target)
             .no_deps()
             .exec()
             .map_err(WorkspaceMetadataError::CargoMetadata)?;
@@ -131,15 +133,20 @@ impl CargoMetadataConfig {
 
     fn metadata_command_for_target(
         &self,
-        manifest_path: &Path,
+        manifest_dir: &Path,
         target: &RustcTarget,
     ) -> cargo_metadata::MetadataCommand {
         let mut command = cargo_metadata::MetadataCommand::new();
-        command.manifest_path(manifest_path.to_path_buf());
-        command.other_options(vec![
-            "--filter-platform".to_string(),
-            target.as_str().to_string(),
-        ]);
+        // Use the same starting directory for path dependencies and Cargo config as cargo check.
+        // On Windows, an absolute canonicalized manifest can carry a verbatim path prefix
+        // that Rust strips from the child process's working directory.
+        command
+            .current_dir(manifest_dir)
+            .manifest_path("Cargo.toml")
+            .other_options(vec![
+                "--filter-platform".to_string(),
+                target.as_str().to_string(),
+            ]);
         command
     }
 
@@ -157,9 +164,9 @@ impl CargoMetadataConfig {
         }
     }
 
-    fn resolved_target(&self) -> WorkspaceMetadataResult<RustcTarget> {
+    fn resolved_target(&self, manifest_dir: &Path) -> WorkspaceMetadataResult<RustcTarget> {
         match &self.target {
-            CargoMetadataTarget::Auto => RustcTarget::detect_host(),
+            CargoMetadataTarget::Auto => RustcTarget::detect_host(manifest_dir),
             CargoMetadataTarget::Triple(target) => Ok(target.clone()),
         }
     }

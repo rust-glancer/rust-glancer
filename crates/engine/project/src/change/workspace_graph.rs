@@ -126,9 +126,8 @@ impl WorkspaceGraphChanges {
             return false;
         }
 
-        let workspace_manifest = workspace.workspace_root().join("Cargo.toml");
         let Ok(member_manifests) =
-            cargo_metadata_config.load_workspace_member_manifest_paths(workspace_manifest)
+            cargo_metadata_config.load_workspace_member_manifest_paths(workspace.workspace_root())
         else {
             return false;
         };

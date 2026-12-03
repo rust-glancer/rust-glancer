@@ -82,11 +82,11 @@ impl Project {
         graph_changed: bool,
     ) -> anyhow::Result<AnalysisChangeSummary> {
         let workspace = if graph_changed {
-            let manifest = self.workspace().workspace_root().join("Cargo.toml");
+            let root = self.workspace().workspace_root();
             let loaded = self
                 .cargo_metadata_config
-                .load_metadata_with_target_cfg(&manifest)
-                .with_context(|| format!("load {}", manifest.display()))?;
+                .load_metadata_with_target_cfg(root)
+                .with_context(|| format!("load {}", root.join("Cargo.toml").display()))?;
             WorkspaceMetadata::lower(
                 loaded.metadata,
                 loaded.target_cfg,
