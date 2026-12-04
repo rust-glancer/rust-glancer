@@ -1,4 +1,11 @@
-//! Isolates the lockfile used by Cargo during dependency resolution for analysis.
+//! Best-effort lockfile protection for `cargo metadata`.
+//!
+//! When `cargo metadata` resolves dependencies, it can update `Cargo.lock`. The file watcher can
+//! see that write and trigger another workspace reload. We give Cargo a temporary copy so any
+//! lockfile updates from metadata land there.
+//!
+//! If we can't prepare the copy, we run metadata as usual. Cargo may update the project's lockfile
+//! in that case, and analysis can still proceed.
 
 use std::{
     env,
