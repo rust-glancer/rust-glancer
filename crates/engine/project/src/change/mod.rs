@@ -85,15 +85,11 @@ impl Project {
             let root = self.workspace().workspace_root();
             let loaded = self
                 .cargo_metadata_config
-                .load_metadata_with_target_cfg(root)
+                .load_metadata_with_target_cfg(root, None)
                 .with_context(|| format!("load {}", root.join("Cargo.toml").display()))?;
-            WorkspaceMetadata::lower(
-                loaded.metadata,
-                loaded.target_cfg,
-                self.workspace_lowering_config.clone(),
-            )
-            .context("normalize refreshed Cargo metadata")?
-            .with_sysroot_sources(self.workspace().sysroot_sources())
+            WorkspaceMetadata::lower(loaded, self.workspace_lowering_config.clone())
+                .context("normalize refreshed Cargo metadata")?
+                .with_sysroot_sources(self.workspace().sysroot_sources())
         } else {
             self.workspace().clone()
         };

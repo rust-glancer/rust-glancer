@@ -563,6 +563,66 @@ pub struct App;
 }
 
 #[test]
+fn cargo_metadata_preserves_the_workspace_lockfile_from_a_member() {
+    let fixture = fixture_crate(
+        r#"
+//- /Cargo.toml
+[workspace]
+members = ["app"]
+resolver = "3"
+
+//- /.cargo/config.toml
+[build]
+jobs = 1
+
+//- /Cargo.lock
+version = 4
+
+[[package]]
+name = "app"
+version = "0.1.0"
+
+//- /app/Cargo.toml
+[package]
+name = "app"
+version = "0.2.0"
+edition = "2024"
+
+//- /app/src/lib.rs
+pub struct App;
+"#,
+    );
+    let manifest_dir = fixture.path("app");
+    let lockfile = fixture.path("Cargo.lock");
+    let before = fs::read(&lockfile).unwrap();
+
+    let config = CargoMetadataConfig::default();
+    let loaded = config
+        .load_metadata_with_target_cfg(&manifest_dir, None)
+        .unwrap();
+    assert_eq!(
+        loaded.metadata.workspace_packages()[0].version.to_string(),
+        "0.2.0"
+    );
+    assert_eq!(fs::read(&lockfile).unwrap(), before);
+
+    fs::write(&lockfile, "not a Cargo lockfile").unwrap();
+    assert!(
+        config
+            .load_metadata_with_target_cfg(&manifest_dir, None)
+            .is_err()
+    );
+
+    // Metadata can also resolve a project before its first lockfile is generated.
+    fs::remove_file(&lockfile).unwrap();
+    config
+        .load_metadata_with_target_cfg(&manifest_dir, None)
+        .unwrap();
+    assert!(!lockfile.exists());
+    assert!(!manifest_dir.join("Cargo.lock").exists());
+}
+
+#[test]
 fn cargo_metadata_shares_the_project_directory_with_cargo_check() {
     let fixture = fixture_crate(
         r#"
@@ -616,29 +676,54 @@ pub struct Dep;
         .exec()
         .expect("Cargo should load fixture metadata from the project directory");
 
-    let loaded = CargoMetadataConfig::default()
-        .load_metadata_with_target_cfg(&project_dir)
+    fixture.write_fixture_files(
+        r#"
+//- /dep/Cargo.toml
+[package]
+name = "dep"
+version = "0.2.0"
+edition = "2024"
+"#,
+    );
+    let config = CargoMetadataConfig::default();
+    let loaded = config
+        .load_metadata_with_target_cfg(&project_dir, None)
         .expect("rust-glancer should load fixture metadata");
 
     assert_eq!(
         loaded.metadata.workspace_root,
         cargo_metadata.workspace_root
     );
+    let dependency = loaded
+        .metadata
+        .packages
+        .iter()
+        .find(|package| package.name.as_str() == "dep")
+        .unwrap();
+    assert_eq!(dependency.version.to_string(), "0.2.0");
     assert_eq!(
         fs::read(&lockfile).expect("configured lockfile should still exist"),
         before,
-        "metadata and check should agree on the lockfile"
+        "metadata should resolve the updated dependency without rewriting the configured lockfile"
     );
     assert_eq!(
         fs::metadata(&lockfile)
             .and_then(|metadata| metadata.modified())
             .expect("the lockfile should still have a modification time"),
         modified,
-        "metadata should leave the current lockfile alone"
+        "metadata should preserve the configured lockfile's modification time"
     );
     assert!(
         !project_dir.join("Cargo.lock").exists(),
         "metadata should use the same project-local Cargo config as check"
+    );
+
+    // A bad lockfile should still cause Cargo to report an error.
+    fs::write(&lockfile, "not a Cargo lockfile").unwrap();
+    assert!(
+        config
+            .load_metadata_with_target_cfg(&project_dir, None)
+            .is_err()
     );
 }
 
@@ -778,14 +863,10 @@ fn package_cfg_options_for_config(
     package_name: &str,
 ) -> rg_cfg_eval::CfgOptions {
     let loaded = config
-        .load_metadata_with_target_cfg(fixture.path(""))
+        .load_metadata_with_target_cfg(fixture.path(""), None)
         .expect("fixture cargo metadata should load");
-    let workspace = WorkspaceMetadata::lower(
-        loaded.metadata,
-        loaded.target_cfg,
-        WorkspaceLoweringConfig::default(),
-    )
-    .expect("fixture workspace metadata should build");
+    let workspace = WorkspaceMetadata::lower(loaded, WorkspaceLoweringConfig::default())
+        .expect("fixture workspace metadata should build");
 
     workspace
         .packages()

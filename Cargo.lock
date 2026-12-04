@@ -2279,7 +2279,10 @@ dependencies = [
  "rg_std",
  "rg_text",
  "serde",
+ "tempfile",
  "test_fixture",
+ "toml_edit",
+ "tracing",
  "wincode",
 ]
 

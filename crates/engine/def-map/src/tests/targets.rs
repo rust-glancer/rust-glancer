@@ -1,7 +1,7 @@
 use expect_test::expect;
 use rg_cfg_eval::CfgOptions;
 use rg_ir_model::ModuleId;
-use rg_workspace::{TargetKind, WorkspaceLoweringConfig, WorkspaceMetadata};
+use rg_workspace::{LoadedCargoMetadata, TargetKind, WorkspaceLoweringConfig, WorkspaceMetadata};
 use test_fixture::fixture_crate;
 
 use super::utils;
@@ -23,8 +23,11 @@ pub fn use_it() {}
 "#,
     );
     let workspace = WorkspaceMetadata::lower(
-        source.metadata(),
-        CfgOptions::from_rustc_cfg_output("target_pointer_width=\"32\""),
+        LoadedCargoMetadata {
+            metadata: source.metadata(),
+            target_cfg: CfgOptions::from_rustc_cfg_output("target_pointer_width=\"32\""),
+            configured_lockfile: None,
+        },
         WorkspaceLoweringConfig::default(),
     )
     .expect("fixture target metadata should lower");

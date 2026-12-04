@@ -288,9 +288,9 @@ include!(concat!(env!("OUT_DIR"), "/generated.rs"));
     );
     let loaded = CargoMetadataConfig::default()
         .all_features(true)
-        .load_metadata_with_target_cfg(fixture.path(""))
+        .load_metadata_with_target_cfg(fixture.path(""), None)
         .expect("all-features fixture metadata should load");
-    let metadata = loaded.metadata;
+    let metadata = &loaded.metadata;
     let build_directory = metadata
         .build_directory
         .as_ref()
@@ -320,12 +320,8 @@ include!(concat!(env!("OUT_DIR"), "/generated.rs"));
     // This retained unit deliberately represents a default-feature build. Its dep-info proves
     // which package and generated source it belongs to, but Cargo metadata remains authoritative
     // for the feature set used by this analysis snapshot.
-    let workspace = WorkspaceMetadata::lower(
-        metadata,
-        loaded.target_cfg,
-        WorkspaceLoweringConfig::default(),
-    )
-    .expect("all-features workspace metadata should lower");
+    let workspace = WorkspaceMetadata::lower(loaded, WorkspaceLoweringConfig::default())
+        .expect("all-features workspace metadata should lower");
     let package = workspace
         .packages()
         .iter()

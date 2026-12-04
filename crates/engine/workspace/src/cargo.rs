@@ -4,11 +4,12 @@ use std::{
 };
 
 use rg_cfg_eval::CfgOptions;
-use rg_std::MemorySize;
+use rg_std::{MemorySize, cargo::cargo_program};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    RustcTarget, WorkspaceMetadataError, WorkspaceMetadataResult, path::canonicalize_path,
+    RustcTarget, WorkspaceMetadataError, WorkspaceMetadataResult,
+    cargo_lockfile::CargoMetadataLockfile, path::canonicalize_path,
 };
 
 /// Options used when asking Cargo for the workspace graph.
@@ -80,15 +81,18 @@ impl CargoMetadataConfig {
     }
 
     /// Loads metadata for the given directory's `Cargo.toml` and probes its target cfg.
+    /// Pass a workspace root when Cargo has already located it for this load.
     pub fn load_metadata_with_target_cfg(
         &self,
         manifest_dir: impl AsRef<Path>,
+        workspace_root: Option<&Path>,
     ) -> WorkspaceMetadataResult<LoadedCargoMetadata> {
         let manifest_dir = manifest_dir.as_ref();
         let target = self.resolved_target(manifest_dir)?;
         let target_cfg = target.cfg_options(manifest_dir)?;
         let mut command = self.metadata_command_for_target(manifest_dir, &target);
         self.apply_configured_features(&mut command);
+        let lockfile = CargoMetadataLockfile::prepare(&mut command, manifest_dir, workspace_root);
         let metadata = command
             .exec()
             .map_err(WorkspaceMetadataError::CargoMetadata)?;
@@ -96,6 +100,7 @@ impl CargoMetadataConfig {
         Ok(LoadedCargoMetadata {
             metadata,
             target_cfg,
+            configured_lockfile: lockfile.configured_path,
         })
     }
 
@@ -141,6 +146,7 @@ impl CargoMetadataConfig {
         // On Windows, an absolute canonicalized manifest can carry a verbatim path prefix
         // that Rust strips from the child process's working directory.
         command
+            .cargo_path(cargo_program())
             .current_dir(manifest_dir)
             .manifest_path("Cargo.toml")
             .other_options(vec![
@@ -197,4 +203,6 @@ pub enum CargoMetadataTarget {
 pub struct LoadedCargoMetadata {
     pub metadata: cargo_metadata::Metadata,
     pub target_cfg: CfgOptions,
+    /// The project lockfile selected through Cargo config or environment variables.
+    pub configured_lockfile: Option<PathBuf>,
 }

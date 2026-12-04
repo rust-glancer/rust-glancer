@@ -269,6 +269,7 @@ impl WorkspaceMetadata {
         }
         Self::from_parts(
             root.clone(),
+            None,
             root.join("target"),
             CargoBuildOutputScanStats::default(),
             target_cfg,

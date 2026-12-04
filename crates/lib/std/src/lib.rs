@@ -10,6 +10,7 @@
 // Putting things here should have good enough justification.
 
 pub mod cancellation;
+pub mod cargo;
 pub mod expected_unique;
 pub mod memsize;
 pub mod native_os_string;

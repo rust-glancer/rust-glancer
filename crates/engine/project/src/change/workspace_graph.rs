@@ -31,11 +31,10 @@ impl WorkspaceGraphChanges {
         cargo_metadata_config: &CargoMetadataConfig,
         change: &SavedFileChange,
     ) -> Self {
-        let workspace_lockfile = workspace.workspace_root().join("Cargo.lock");
         let path = change.path();
 
-        // If `Cargo.lock` in workspace changed (e.g. `cargo update`, rebuild).
-        if path == workspace_lockfile {
+        // A change to the lockfile Cargo resolved with may change the dependency graph.
+        if path == workspace.lockfile() {
             return Self::Changed;
         }
 
