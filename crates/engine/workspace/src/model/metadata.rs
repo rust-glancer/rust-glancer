@@ -5,7 +5,7 @@ use std::{
 
 use rg_cfg_eval::CfgOptions;
 use rg_ir_model::{CrateId, CrateRef, PackageSlot};
-use rg_std::{MemorySize, NativeOsString};
+use rg_std::{MemorySize, NativeOsString, NormalizedPathBuf};
 use rg_text::RustEdition;
 
 use super::{
@@ -15,7 +15,7 @@ use super::{
 };
 use crate::{
     CargoBuildOutputScanStats, PackageInput, SysrootCrate, SysrootSources, TargetInput,
-    WorkspaceInput,
+    WorkspaceInput, cargo_lockfile::LOCKFILE_NAME,
 };
 
 /// Normalized workspace metadata used by the analysis pipeline.
@@ -27,6 +27,7 @@ use crate::{
 #[derive(Debug, Clone, MemorySize)]
 pub struct WorkspaceMetadata {
     workspace_root: PathBuf,
+    lockfile: PathBuf,
     cargo_target_dir: PathBuf,
     /// Diagnostics from loading this snapshot, not part of the workspace's semantic identity.
     cargo_build_output_stats: CargoBuildOutputScanStats,
@@ -40,6 +41,7 @@ pub struct WorkspaceMetadata {
 impl PartialEq for WorkspaceMetadata {
     fn eq(&self, other: &Self) -> bool {
         self.workspace_root == other.workspace_root
+            && self.lockfile == other.lockfile
             && self.cargo_target_dir == other.cargo_target_dir
             && self.target_cfg_options == other.target_cfg_options
             && self.packages == other.packages
@@ -52,20 +54,30 @@ impl Eq for WorkspaceMetadata {}
 impl WorkspaceMetadata {
     pub(crate) fn from_parts(
         workspace_root: PathBuf,
+        configured_lockfile: Option<PathBuf>,
         cargo_target_dir: PathBuf,
         cargo_build_output_stats: CargoBuildOutputScanStats,
         target_cfg_options: CfgOptions,
         packages: Vec<Package>,
     ) -> Self {
+        let lockfile = configured_lockfile.unwrap_or_else(|| workspace_root.join(LOCKFILE_NAME));
+        let lockfile = NormalizedPathBuf::from_absolute(&lockfile)
+            .map(NormalizedPathBuf::into_path_buf)
+            .unwrap_or(lockfile);
         let package_by_id = Self::package_index(&packages);
         Self {
             workspace_root,
+            lockfile,
             cargo_target_dir,
             cargo_build_output_stats,
             target_cfg_options,
             packages,
             package_by_id,
         }
+    }
+
+    pub fn lockfile(&self) -> &Path {
+        &self.lockfile
     }
 
     /// Saved files under a registry package or the installed Rust library change much less

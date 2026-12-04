@@ -2,6 +2,7 @@ use std::{error::Error, fmt, io};
 
 mod build_outputs;
 mod cargo;
+mod cargo_lockfile;
 mod config;
 mod inputs;
 mod lower;

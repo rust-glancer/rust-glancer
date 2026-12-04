@@ -23,6 +23,7 @@ use expect_test::expect;
 use rg_analysis::{ReferenceQuery, ReferenceSearchKind};
 use rg_ir_model::Span;
 use rg_source::CapturedSource;
+use rg_workspace::{CargoMetadataConfig, WorkspaceLoweringConfig, WorkspaceMetadata};
 
 use self::utils::{HostFixture, HostObservation};
 use crate::{
@@ -1336,6 +1337,46 @@ version = "0.1.0"
             - lock_fixture[lib]
         "#]],
     );
+}
+
+#[test]
+fn rebuilds_project_after_configured_lockfile_changes() {
+    let fixture = ProjectSourceFixture::build(
+        r#"
+//- /Cargo.toml
+[package]
+name = "lock_fixture"
+version = "0.1.0"
+edition = "2024"
+
+//- /.cargo/config.toml
+[resolver]
+lockfile-path = "resolution/Cargo.lock"
+
+//- /resolution/Cargo.lock
+version = 4
+
+[[package]]
+name = "lock_fixture"
+version = "0.1.0"
+
+//- /src/lib.rs
+pub struct Lib;
+"#,
+    );
+    let loaded = CargoMetadataConfig::default()
+        .load_metadata_with_target_cfg(fixture.path(""), None)
+        .unwrap();
+    let workspace = WorkspaceMetadata::lower(loaded, WorkspaceLoweringConfig::default()).unwrap();
+    let mut project = Project::builder(workspace).build().unwrap();
+
+    let lockfile = fixture.path("resolution/Cargo.lock");
+    let original = std::fs::read_to_string(&lockfile).unwrap();
+    std::fs::write(&lockfile, format!("# Updated lockfile\n{original}")).unwrap();
+    let summary = project
+        .apply_changes([SavedFileChange::fs_path(lockfile)])
+        .unwrap();
+    assert_eq!(summary.changed_crates.len(), 1);
 }
 
 #[test]

@@ -129,7 +129,7 @@ impl ProjectCoordinator {
         let metadata_started = Instant::now();
         let metadata = configuration
             .cargo_metadata_config
-            .load_metadata_with_target_cfg(&manifest_path)
+            .load_metadata_with_target_cfg(&root, Some(&root))
             .context("load Cargo metadata")?;
         tracing::info!(
             package_count = metadata.metadata.packages.len(),
@@ -137,12 +137,9 @@ impl ProjectCoordinator {
             "cargo metadata finished"
         );
 
-        let workspace = WorkspaceMetadata::lower(
-            metadata.metadata,
-            metadata.target_cfg,
-            configuration.workspace_lowering_config.clone(),
-        )
-        .context("normalize Cargo metadata")?;
+        let workspace =
+            WorkspaceMetadata::lower(metadata, configuration.workspace_lowering_config.clone())
+                .context("normalize Cargo metadata")?;
         let cargo_build_outputs = workspace.cargo_build_output_stats();
         tracing::info!(
             target_directories = cargo_build_outputs.target_directories(),

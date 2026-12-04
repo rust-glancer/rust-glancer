@@ -19,6 +19,9 @@ rg_ir_model.workspace = true
 rg_std.workspace = true
 rg_text.workspace = true
 serde = { workspace = true, features = ["derive"] }
+tempfile.workspace = true
+toml_edit = { workspace = true, features = ["parse"] }
+tracing.workspace = true
 
 test_fixture.workspace = true
 

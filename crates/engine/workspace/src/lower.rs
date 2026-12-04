@@ -9,8 +9,8 @@ use rg_std::MemorySize;
 use rg_text::RustEdition;
 
 use crate::{
-    CargoTarget, Package, PackageDependency, PackageId, PackageOrigin, TargetKind,
-    WorkspaceMetadata, WorkspaceMetadataError, WorkspaceMetadataResult,
+    CargoTarget, LoadedCargoMetadata, Package, PackageDependency, PackageId, PackageOrigin,
+    TargetKind, WorkspaceMetadata, WorkspaceMetadataError, WorkspaceMetadataResult,
     build_outputs::CargoBuildOutputDiscovery, path::canonicalize_path,
 };
 
@@ -50,11 +50,10 @@ impl WorkspaceLoweringConfig {
 impl WorkspaceMetadata {
     /// Lowers raw Cargo metadata into the normalized workspace model.
     pub fn lower(
-        metadata: cargo_metadata::Metadata,
-        target_cfg: CfgOptions,
+        loaded: LoadedCargoMetadata,
         config: WorkspaceLoweringConfig,
     ) -> WorkspaceMetadataResult<Self> {
-        CargoMetadataLowerer::lower(metadata, target_cfg, config)
+        CargoMetadataLowerer::lower(loaded, config)
     }
 
     /// Lowers fixture metadata with current-host cfg facts.
@@ -65,7 +64,14 @@ impl WorkspaceMetadata {
         metadata: cargo_metadata::Metadata,
         config: WorkspaceLoweringConfig,
     ) -> WorkspaceMetadataResult<Self> {
-        Self::lower(metadata, CfgOptions::current_host(), config)
+        Self::lower(
+            LoadedCargoMetadata {
+                metadata,
+                target_cfg: CfgOptions::current_host(),
+                configured_lockfile: None,
+            },
+            config,
+        )
     }
 }
 
@@ -92,10 +98,14 @@ struct CargoMetadataLowerer {
 
 impl CargoMetadataLowerer {
     fn lower(
-        metadata: cargo_metadata::Metadata,
-        target_cfg: CfgOptions,
+        loaded: LoadedCargoMetadata,
         config: WorkspaceLoweringConfig,
     ) -> WorkspaceMetadataResult<WorkspaceMetadata> {
+        let LoadedCargoMetadata {
+            metadata,
+            target_cfg,
+            configured_lockfile,
+        } = loaded;
         let workspace_root = canonicalize_path(metadata.workspace_root.as_std_path())
             .map_err(WorkspaceMetadataError::Path)?;
         let cargo_target_dir = canonicalize_path(metadata.target_directory.as_std_path())
@@ -125,6 +135,7 @@ impl CargoMetadataLowerer {
 
         Ok(WorkspaceMetadata::from_parts(
             workspace_root,
+            configured_lockfile,
             cargo_target_dir,
             cargo_build_output_stats,
             lowerer.target_cfg,

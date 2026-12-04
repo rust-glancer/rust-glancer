@@ -5,13 +5,13 @@
 //! heuristic or filesystem lookup. Files outside configured workspace folders fall back to the
 //! active ready engine when one exists.
 
-use std::{
-    path::{Path, PathBuf},
-    process::{Command, Output},
-};
+use std::path::{Path, PathBuf};
 
 use anyhow::Context as _;
-use rg_std::NormalizedPathBuf;
+use rg_std::{
+    NormalizedPathBuf,
+    cargo::{LocateProjectError, cargo_program, locate_workspace_manifest},
+};
 
 use super::{
     routing::EngineId,
@@ -132,77 +132,41 @@ impl DocumentOwner {
             return Ok(None);
         };
 
-        let output = Self::run_locate_project(discovery_workspace.as_path(), &manifest_path)
-            .with_context(|| {
-                format!(
-                    "while attempting to locate Cargo workspace from {}",
-                    manifest_path.display()
-                )
-            })?;
-
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
-            if stderr.contains("could not find `Cargo.toml`") {
+        tracing::debug!(cwd = %discovery_workspace.display(), manifest_path = %manifest_path.display(), "running cargo locate-project");
+        let workspace_manifest = match locate_workspace_manifest(
+            cargo_program().as_os_str(),
+            discovery_workspace.as_path(),
+            &manifest_path,
+        ) {
+            Ok(manifest) => manifest,
+            Err(LocateProjectError::CommandFailed { status, stderr }) => {
+                if !stderr.contains("could not find `Cargo.toml`") {
+                    tracing::warn!(
+                        cwd = %discovery_workspace.display(),
+                        manifest_path = %manifest_path.display(),
+                        %status,
+                        %stderr,
+                        "cargo locate-project failed; falling back to active engine"
+                    );
+                }
                 return Ok(None);
             }
-
-            tracing::warn!(
-                cwd = %discovery_workspace.display(),
-                manifest_path = %manifest_path.display(),
-                status = %output.status,
-                stderr = %stderr,
-                "cargo locate-project failed; falling back to active engine"
-            );
-            return Ok(None);
-        }
-
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let workspace_manifest = stdout
-            .lines()
-            .map(str::trim)
-            .find(|line| !line.is_empty())
-            .map(PathBuf::from)
-            .with_context(|| {
-                format!(
-                    "while attempting to read Cargo workspace manifest from locate-project output in {}",
-                    manifest_path.display()
-                )
-            })?;
-        let workspace_manifest = if workspace_manifest.is_absolute() {
-            NormalizedPathBuf::from_absolute(&workspace_manifest).with_context(|| {
-                format!(
-                    "while attempting to normalize Cargo workspace manifest {}",
-                    workspace_manifest.display()
-                )
-            })?
-        } else {
-            NormalizedPathBuf::resolve_from(discovery_workspace, &workspace_manifest).with_context(
-                || {
+            Err(error) => {
+                return Err(error).with_context(|| {
                     format!(
-                        "while attempting to resolve Cargo workspace manifest {}",
-                        workspace_manifest.display()
+                        "while attempting to locate Cargo workspace from {}",
+                        manifest_path.display()
                     )
-                },
-            )?
+                });
+            }
         };
+        let workspace_manifest =
+            NormalizedPathBuf::resolve_from(discovery_workspace, workspace_manifest)?;
 
         let workspace_root = workspace_manifest
             .parent()
             .expect("Cargo workspace manifest path should have a parent directory");
         Ok(Some(workspace_root))
-    }
-
-    fn run_locate_project(cwd: &Path, manifest_path: &Path) -> std::io::Result<Output> {
-        tracing::debug!(cwd = %cwd.display(), manifest_path = %manifest_path.display(), "running cargo locate-project");
-        Command::new("cargo")
-            .current_dir(cwd)
-            .arg("locate-project")
-            .arg("--workspace")
-            .arg("--message-format")
-            .arg("plain")
-            .arg("--manifest-path")
-            .arg(manifest_path)
-            .output()
     }
 
     fn nearest_manifest(document_dir: &Path) -> Option<PathBuf> {

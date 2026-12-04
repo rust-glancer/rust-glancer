@@ -41,17 +41,13 @@ pub(crate) fn analyze(
         .unwrap_or_default();
     let (metadata, metadata_elapsed) = measure_time(|| {
         cargo_metadata_config
-            .load_metadata_with_target_cfg(&cargo_manifest)
+            .load_metadata_with_target_cfg(&path, None)
             .context("cargo metadata failed")
     })?;
 
     let (workspace, workspace_elapsed) = measure_time(|| {
-        WorkspaceMetadata::lower(
-            metadata.metadata,
-            metadata.target_cfg,
-            WorkspaceLoweringConfig::default(),
-        )
-        .context("while attempting to normalize Cargo metadata")
+        WorkspaceMetadata::lower(metadata, WorkspaceLoweringConfig::default())
+            .context("while attempting to normalize Cargo metadata")
     })?;
 
     // `analyze` is a development diagnostic. Continuing without standard-library sources would

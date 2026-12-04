@@ -1,4 +1,4 @@
-use std::process::Command;
+use std::{path::Path, process::Command};
 
 use rg_cfg_eval::CfgOptions;
 use rg_std::MemorySize;
@@ -21,8 +21,9 @@ impl RustcTarget {
     }
 
     /// Detects the host triple from `rustc -vV`.
-    pub(crate) fn detect_host() -> WorkspaceMetadataResult<Self> {
+    pub(crate) fn detect_host(project_dir: &Path) -> WorkspaceMetadataResult<Self> {
         let output = Command::new("rustc")
+            .current_dir(project_dir)
             .arg("-vV")
             .output()
             .map_err(|error| WorkspaceMetadataError::RustcHostTarget { error })?;
@@ -43,8 +44,9 @@ impl RustcTarget {
     }
 
     /// Returns cfg options for this concrete target triple.
-    pub(crate) fn cfg_options(&self) -> WorkspaceMetadataResult<CfgOptions> {
+    pub(crate) fn cfg_options(&self, project_dir: &Path) -> WorkspaceMetadataResult<CfgOptions> {
         let output = Command::new("rustc")
+            .current_dir(project_dir)
             .args(["--print", "cfg", "--target", self.as_str()])
             .output()
             .map_err(|error| WorkspaceMetadataError::RustcTargetCfg {

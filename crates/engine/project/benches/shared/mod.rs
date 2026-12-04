@@ -37,14 +37,10 @@ impl BenchTarget {
     pub(crate) fn workspace(self) -> WorkspaceMetadata {
         self.prepare();
         let loaded = CargoMetadataConfig::default()
-            .load_metadata_with_target_cfg(self.manifest_path())
+            .load_metadata_with_target_cfg(self.project_root(), None)
             .unwrap_or_else(|error| panic!("{self} Cargo metadata should load: {error}"));
-        WorkspaceMetadata::lower(
-            loaded.metadata,
-            loaded.target_cfg,
-            WorkspaceLoweringConfig::default(),
-        )
-        .unwrap_or_else(|error| panic!("{self} workspace metadata should lower: {error}"))
+        WorkspaceMetadata::lower(loaded, WorkspaceLoweringConfig::default())
+            .unwrap_or_else(|error| panic!("{self} workspace metadata should lower: {error}"))
     }
 
     fn manifest_path(self) -> PathBuf {
