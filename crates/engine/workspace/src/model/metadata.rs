@@ -1,6 +1,7 @@
 use std::{
     collections::{HashMap, HashSet},
     path::{Path, PathBuf},
+    sync::Arc,
 };
 
 use rg_cfg_eval::CfgOptions;
@@ -14,8 +15,8 @@ use super::{
     target::{CargoTarget, TargetKind},
 };
 use crate::{
-    CargoBuildOutputScanStats, PackageInput, SysrootCrate, SysrootSources, TargetInput,
-    WorkspaceInput, cargo_lockfile::LOCKFILE_NAME,
+    CargoBuildOutputScanStats, ExpanderDefinitionInput, PackageInput, SysrootCrate, SysrootSources,
+    TargetInput, WorkspaceInput, cargo_lockfile::LOCKFILE_NAME,
 };
 
 /// Normalized workspace metadata used by the analysis pipeline.
@@ -110,6 +111,33 @@ impl WorkspaceMetadata {
         update.forget_all(PackageInput::CFG);
         update.forget_all(PackageInput::NAME);
         update.forget_all(PackageInput::ORIGIN);
+        update.forget_all(ExpanderDefinitionInput::DEFINITION);
+        update.forget_all(ExpanderDefinitionInput::DOCUMENTATION);
+        update.forget_all(PackageInput::EXPANDERS_IN_DEPENDENCIES);
+        // Follow reverse dependencies once. Unrelated targets and the sysroot can keep
+        // collecting declarations without opening annotated source for macro lookup.
+        let mut dependents = vec![Vec::new(); self.packages.len()];
+        let mut reachable = vec![false; self.packages.len()];
+        let mut pending = Vec::new();
+        for (slot, package) in self.packages.iter().enumerate() {
+            if !package.proc_macro_expanders.is_empty() {
+                // Integration tests and examples can import their own proc-macro library.
+                reachable[slot] = true;
+                pending.push(slot);
+            }
+            for dep in &package.dependencies {
+                if let Some(dependency) = self.package_by_id.get(dep.package_id()) {
+                    dependents[dependency.0].push(slot);
+                }
+            }
+        }
+        while let Some(slot) = pending.pop() {
+            for &consumer in &dependents[slot] {
+                if !std::mem::replace(&mut reachable[consumer], true) {
+                    pending.push(consumer);
+                }
+            }
+        }
         update.forget_all(PackageInput::GENERATED_SOURCES);
         update.forget_all(TargetInput::ROOT_PATH);
         update.forget_all(TargetInput::NAME);
@@ -121,6 +149,14 @@ impl WorkspaceMetadata {
             input.set_cfg(update, package.cfg_options.clone())?;
             input.set_name(update, package.name.clone())?;
             input.set_origin(update, package.origin.clone())?;
+            input.set_expanders_in_dependencies(update, reachable[slot.0])?;
+            for expander in &package.proc_macro_expanders {
+                let definition = &expander.definition;
+                let input =
+                    ExpanderDefinitionInput::at((slot, definition.kind, definition.export.clone()));
+                input.set_definition(update, Some(Arc::clone(definition)))?;
+                input.set_documentation(update, Some(Arc::clone(&expander.documentation)))?;
+            }
             input.set_generated_sources(update, package.cargo_generated_sources.clone())?;
         }
         let mut targets = Vec::new();
@@ -242,6 +278,7 @@ impl WorkspaceMetadata {
             cfg_options,
             declared_features: Vec::new(),
             cargo_generated_sources: None,
+            proc_macro_expanders: Vec::new(),
             targets: vec![CargoTarget {
                 name: krate.name().to_string(),
                 kind: TargetKind::Lib,
@@ -263,7 +300,6 @@ impl WorkspaceMetadata {
             .collect()
     }
 
-    /// Returns the workspace root directory.
     pub fn workspace_root(&self) -> &Path {
         &self.workspace_root
     }

@@ -926,7 +926,7 @@ impl<'a> DeclarationCollector<'a> {
         implementation: LocalDefId,
         order: ItemOrder,
     ) {
-        let Some(proc_macro) = &function.proc_macro else {
+        let Some(export) = &function.proc_macro_export else {
             return;
         };
         if !matches!(self.state.target_kind, TargetKind::ProcMacro)
@@ -937,7 +937,7 @@ impl<'a> DeclarationCollector<'a> {
 
         let local_def_id = self.state.def_map_builder.alloc_local_def(LocalDefData {
             module: module_id,
-            name: proc_macro.name.clone(),
+            name: export.name.clone(),
             kind: LocalDefKind::MacroDefinition,
             namespaces: NamespaceSet::MACROS,
             visibility: VisibilityLevel::Public,
@@ -960,7 +960,7 @@ impl<'a> DeclarationCollector<'a> {
         });
         self.state.def_map_builder.insert_direct_binding(
             module_id,
-            &proc_macro.name,
+            &export.name,
             Namespace::Macros,
             NameBinding::new(def, Visibility::Public, NameBindingProvenance::Direct),
         );
@@ -973,7 +973,8 @@ impl<'a> DeclarationCollector<'a> {
         self.state.def_map_builder.insert_macro_definition(
             local_def_id,
             MacroDefinitionData::from_proc_macro(
-                proc_macro.kind,
+                export.kind,
+                export.helpers.clone(),
                 implementation,
                 item.docs.clone(),
                 self.state.crate_ref,

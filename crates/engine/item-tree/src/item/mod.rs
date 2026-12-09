@@ -10,9 +10,9 @@ pub use self::{
     decl::{
         ConstItem, ConstParamData, EnumItem, EnumVariantItem, ExternBlockItem, FieldItem,
         FieldList, FunctionItem, FunctionQualifiers, GenericParams, ImplItem, ImplPolarity,
-        LifetimeParamData, ParamItem, ParamKind, ProcMacroDefinition, ProcMacroKind, SelfParamKind,
-        StaticItem, StructItem, TraitItem, TypeAliasItem, TypeOrConstParamData, TypeParamData,
-        UnionItem, WherePredicate,
+        LifetimeParamData, ParamItem, ParamKind, ProcMacroExport, SelfParamKind, StaticItem,
+        StructItem, TraitItem, TypeAliasItem, TypeOrConstParamData, TypeParamData, UnionItem,
+        WherePredicate,
     },
     derive::{BuiltinDeriveKind, DeriveAttrs, DeriveMacroCall},
     docs::{Documentation, DocumentationPlacement, DocumentationSource},
@@ -22,6 +22,10 @@ pub use self::{
     },
     kind::{ItemKind, ItemTag},
     lang_item::LangItem,
+    lowering::{
+        FromAst, InnerDocs, MacroCallContext, MacroDefAst, MacroDefContext, MacroRulesAst,
+        MacroRulesContext, MaybeFromAst, OuterDocs,
+    },
     macro_item::{
         BuiltinMacroItem, BuiltinMacroKind, CfgAttrMacroUse, CfgSelectArmItem, CfgSelectArmPayload,
         IncludePathExpression, MacroCallInput, MacroCallItem, MacroDefinitionAttrs,
@@ -43,19 +47,11 @@ mod docs;
 mod import;
 mod kind;
 mod lang_item;
+mod lowering;
 mod macro_item;
 mod module;
 mod type_ref;
 mod visibility;
-
-mod lowering;
-
-pub use rg_ir_model::FieldKey;
-
-pub use self::lowering::{
-    FromAst, InnerDocs, MacroCallContext, MacroDefAst, MacroDefContext, MacroRulesAst,
-    MacroRulesContext, MaybeFromAst, OuterDocs,
-};
 
 /// Stable file-local identifier for one lowered item-tree node.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, SchemaRead, SchemaWrite, MemorySize, Shrink)]

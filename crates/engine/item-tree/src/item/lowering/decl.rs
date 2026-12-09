@@ -1,4 +1,4 @@
-use rg_ir_model::{CrateRef, Mutability};
+use rg_ir_model::{CrateRef, FieldKey, Mutability, ProcMacroKind};
 use rg_syntax::{
     AstNode as _,
     ast::{self, HasAttrs, HasGenericParams, HasName, HasTypeBounds, HasVisibility},
@@ -10,11 +10,10 @@ use crate::{
     RecordSource, SourceRole,
     item::{
         ConstExpr, ConstItem, ConstParamData, DeriveAttrs, Documentation, EnumItem,
-        EnumVariantItem, ExternBlockItem, FieldItem, FieldKey, FieldList, FunctionItem,
-        FunctionQualifiers, GenericParams, ImplItem, ImplPolarity, ItemTreeId, LifetimeParamData,
-        ParamItem, ParamKind, ProcMacroDefinition, ProcMacroKind, StaticItem, StructItem,
-        TraitItem, TypeAliasItem, TypeParamData, TypeRef, UnionItem, UserFacingAttrs,
-        VisibilityLevel, WherePredicate,
+        EnumVariantItem, ExternBlockItem, FieldItem, FieldList, FunctionItem, FunctionQualifiers,
+        GenericParams, ImplItem, ImplPolarity, ItemTreeId, LifetimeParamData, ParamItem, ParamKind,
+        ProcMacroExport, StaticItem, StructItem, TraitItem, TypeAliasItem, TypeParamData, TypeRef,
+        UnionItem, UserFacingAttrs, VisibilityLevel, WherePredicate,
     },
 };
 
@@ -109,7 +108,7 @@ impl FromAst for FunctionItem {
     fn from_ast(item: &Self::AstNode, source: Self::Context<'_>) -> Self {
         // Proc macros are functions syntactically, but their exported name lives in the macro
         // namespace. Retain that identity here so DefMap does not need the original attribute AST.
-        let mut proc_macro = None;
+        let mut proc_macro_export = None;
         for attr in item.attrs().filter(|attr| attr.kind().is_outer()) {
             let Some(meta) = attr.meta() else {
                 continue;
@@ -117,16 +116,18 @@ impl FromAst for FunctionItem {
             match meta.simple_name().as_deref() {
                 Some("proc_macro") => {
                     if let Some(name) = item.name() {
-                        proc_macro = Some(ProcMacroDefinition {
+                        proc_macro_export = Some(ProcMacroExport {
                             name: Name::new(name.text()),
+                            helpers: Vec::new(),
                             kind: ProcMacroKind::FunctionLike,
                         });
                     }
                 }
                 Some("proc_macro_attribute") => {
                     if let Some(name) = item.name() {
-                        proc_macro = Some(ProcMacroDefinition {
+                        proc_macro_export = Some(ProcMacroExport {
                             name: Name::new(name.text()),
+                            helpers: Vec::new(),
                             kind: ProcMacroKind::Attribute,
                         });
                     }
@@ -135,17 +136,36 @@ impl FromAst for FunctionItem {
                     let ast::Meta::TokenTreeMeta(meta) = meta else {
                         continue;
                     };
-                    let Some(name) = meta.token_tree().and_then(|tokens| {
-                        tokens
-                            .syntax()
-                            .descendants_with_tokens()
-                            .filter_map(|element| element.into_token())
-                            .find(|token| token.kind().is_any_identifier())
-                    }) else {
+                    let Some(tokens) = meta.token_tree() else {
                         continue;
                     };
-                    proc_macro = Some(ProcMacroDefinition {
+                    let mut outer = tokens
+                        .syntax()
+                        .children_with_tokens()
+                        .filter(|e| !e.kind().is_trivia());
+                    let Some(name) =
+                        outer.find_map(|e| e.into_token().filter(|t| t.kind().is_any_identifier()))
+                    else {
+                        continue;
+                    };
+                    let helpers = outer
+                        .find(|e| e.as_token().is_some_and(|t| t.text() == "attributes"))
+                        .and_then(|_| outer.next())
+                        .and_then(|e| e.into_node())
+                        .and_then(ast::TokenTree::cast)
+                        .map(|group| {
+                            group
+                                .syntax()
+                                .children_with_tokens()
+                                .filter_map(|e| e.into_token())
+                                .filter(|token| token.kind().is_any_identifier())
+                                .map(|token| Name::new(token.text()))
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    proc_macro_export = Some(ProcMacroExport {
                         name: Name::new(name.text()),
+                        helpers,
                         kind: ProcMacroKind::Derive,
                     });
                 }
@@ -166,7 +186,7 @@ impl FromAst for FunctionItem {
                 is_unsafe: item.unsafe_token().is_some(),
             },
             has_body: item.semicolon_token().is_none(),
-            proc_macro,
+            proc_macro_export,
         }
     }
 }

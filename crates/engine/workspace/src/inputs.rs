@@ -4,10 +4,13 @@
 //! editor requests reuse work that depends only on Cargo facts; a configuration change still
 //! invalidates that work.
 
+use std::sync::Arc;
+
 use rg_cfg_eval::CfgOptions;
-use rg_ir_model::{CrateRef, PackageSlot};
+use rg_ir_model::{CrateRef, PackageSlot, ProcMacroKind};
+use rg_proc_macro_expander::ExpanderDefinition;
 use rg_std::NativeOsString;
-use rg_text::RustEdition;
+use rg_text::{Name, RustEdition};
 
 use crate::{CargoGeneratedSources, PackageOrigin, TargetKind};
 
@@ -17,9 +20,31 @@ pub struct PackageInput {
     #[input(arc)]
     cfg: CfgOptions,
     name: String,
+    /// True if this package or any of its dependencies supplies a selected expander.
+    /// Otherwise item collection can skip looking up potential macro attributes.
+    expanders_in_dependencies: bool,
     origin: PackageOrigin,
     #[input(stamp = generated_sources_stamp)]
     generated_sources: Option<CargoGeneratedSources>,
+}
+
+/// A macro is looked up by its defining package and exported name, including through re-exports.
+/// Tracking the absence of a rule lets a later installation invalidate exactly those callers.
+#[ajika::input(key = (PackageSlot, ProcMacroKind, Name), durability = High)]
+pub struct ExpanderDefinitionInput {
+    #[input(initialize = ExpanderDefinitionInput::missing)]
+    definition: Option<Arc<ExpanderDefinition>>,
+    #[input(initialize = ExpanderDefinitionInput::missing)]
+    documentation: Option<Arc<Vec<String>>>,
+}
+
+impl ExpanderDefinitionInput {
+    fn missing<T>(
+        _: &(PackageSlot, ProcMacroKind, Name),
+        _: &dyn ajika::InputInit,
+    ) -> ajika::Result<Option<T>> {
+        Ok(None)
+    }
 }
 
 #[ajika::input(key = (), durability = High)]

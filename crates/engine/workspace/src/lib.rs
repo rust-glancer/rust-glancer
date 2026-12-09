@@ -1,4 +1,24 @@
+//! The Cargo packages, targets and settings used to interpret a workspace's Rust code.
+//!
+//! Loading [`WorkspaceMetadata`] also selects proc-macro rules using the package
+//! versions and features Cargo resolved. Analysis queries can then read the settings
+//! or rule they need for one package.
+
 use std::{error::Error, fmt, io};
+
+pub use self::{
+    build_outputs::{CargoBuildOutputScanStats, CargoGeneratedSources},
+    cargo::{CargoMetadataConfig, CargoMetadataTarget, LoadedCargoMetadata},
+    config::CrateConfig,
+    inputs::{ExpanderDefinitionInput, PackageInput, TargetInput, WorkspaceInput},
+    lower::WorkspaceLoweringConfig,
+    model::{
+        CargoTarget, Package, PackageDependency, PackageId, PackageOrigin, TargetKind,
+        WorkspaceMetadata,
+    },
+    rustc::RustcTarget,
+    sysroot::{SysrootCrate, SysrootSources},
+};
 
 mod build_outputs;
 mod cargo;
@@ -12,23 +32,8 @@ mod rustc;
 mod sysroot;
 #[doc(hidden)]
 pub mod testonly;
-
 #[cfg(test)]
 mod tests;
-
-pub use self::{
-    build_outputs::{CargoBuildOutputScanStats, CargoGeneratedSources},
-    cargo::{CargoMetadataConfig, CargoMetadataTarget, LoadedCargoMetadata},
-    config::CrateConfig,
-    inputs::{PackageInput, TargetInput, WorkspaceInput},
-    lower::WorkspaceLoweringConfig,
-    model::{
-        CargoTarget, Package, PackageDependency, PackageId, PackageOrigin, TargetKind,
-        WorkspaceMetadata,
-    },
-    rustc::RustcTarget,
-    sysroot::{SysrootCrate, SysrootSources},
-};
 
 pub type WorkspaceMetadataResult<T> = Result<T, WorkspaceMetadataError>;
 
@@ -36,6 +41,7 @@ pub type WorkspaceMetadataResult<T> = Result<T, WorkspaceMetadataError>;
 pub enum WorkspaceMetadataError {
     CargoMetadata(cargo_metadata::Error),
     Path(io::Error),
+    ExpanderRegistry(Box<dyn Error + Send + Sync>),
     RustcHostTarget {
         error: io::Error,
     },
@@ -64,6 +70,7 @@ impl fmt::Display for WorkspaceMetadataError {
                 write!(f, "while attempting to load Cargo metadata: {error}")
             }
             Self::Path(error) => write!(f, "{error}"),
+            Self::ExpanderRegistry(error) => write!(f, "proc-macro registry: {error}"),
             Self::RustcHostTarget { error } => {
                 write!(f, "while attempting to detect rustc host target: {error}")
             }
@@ -102,6 +109,7 @@ impl Error for WorkspaceMetadataError {
         match self {
             Self::CargoMetadata(error) => Some(error),
             Self::Path(error) => Some(error),
+            Self::ExpanderRegistry(error) => Some(error.as_ref()),
             Self::RustcHostTarget { error } => Some(error),
             Self::RustcTargetCfg { error, .. } => Some(error),
             Self::RustcHostTargetCommandFailed { .. }

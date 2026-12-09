@@ -1,14 +1,20 @@
-//! Resolved declarative macro expansion runtime.
+//! Expand a macro after name resolution has identified its definition.
 //!
-//! Callers still decide which macro definition is visible at a call site. Once they have that
-//! answer, the runtime owns the rest of the expansion lifecycle: compile the definition, reuse or
-//! prepare cached expansion work, execute pending work, and update the expansion cache.
+//! Callers decide which macro definition is visible at a call site. For a Rust
+//! declarative macro the runtime compiles the definition, reuses a previous result or
+//! runs the pending expansion. For a registry rule it keeps the compiled expander.
 
-use std::{sync::Mutex, time::Duration};
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 
 use anyhow::Context as _;
+use rg_cfg_eval::CfgEvaluator;
 use rg_ir_model::{CrateRef, LocalDefRef};
 use rg_macro_expand::ExpansionOrigin;
+use rg_proc_macro_expander::{ExpanderDefinition, ExpanderInput, ExpanderOutput, ProcExpander};
 use rg_tt::TopSubtree;
 
 use super::{
@@ -21,10 +27,17 @@ use super::{
     },
 };
 
-/// Owns declarative macro compilation, expansion caching, and worker-pool execution.
+/// Keeps compiled definitions available across calls. Declarative macros can also
+/// reuse a previous expansion or run a batch of pending calls on the worker pool.
 pub struct MacroExpansionRuntime {
     cache: MacroExpansionCache,
     executor: Option<MacroExpansionExecutor>,
+    expanders: HashMap<LocalDefRef, CompiledExpander>,
+}
+
+struct CompiledExpander {
+    definition: Arc<ExpanderDefinition>,
+    expander: Option<Arc<ProcExpander>>,
 }
 
 impl MacroExpansionRuntime {
@@ -32,7 +45,57 @@ impl MacroExpansionRuntime {
         Self {
             cache: MacroExpansionCache::default(),
             executor: None,
+            expanders: HashMap::new(),
         }
+    }
+
+    /// Callers reading the same tracked rule share its allocation. A refreshed rule gets a
+    /// new allocation, even when the macro still resolves to the same Rust definition.
+    pub fn expander(
+        &mut self,
+        export: LocalDefRef,
+        definition: &Arc<ExpanderDefinition>,
+    ) -> Option<Arc<ProcExpander>> {
+        if let Some(saved) = self.expanders.get(&export)
+            && Arc::ptr_eq(&saved.definition, definition)
+        {
+            return saved.expander.clone();
+        }
+        let origin = export.origin.origin_crate();
+        let package_id = u32::try_from(origin.package.0).ok()?;
+        let crate_id = u32::try_from(origin.crate_id.0).ok()?;
+        let expander = match ProcExpander::compile(definition) {
+            Ok(mut expander) => {
+                // Even through a re-export, `$crate` names the crate that declared the macro.
+                expander.bind_dollar_crate(package_id, crate_id);
+                Some(Arc::new(expander))
+            }
+            Err(error) => {
+                tracing::warn!(expander = %definition.export, %error, "could not compile proc-macro expander");
+                None
+            }
+        };
+        self.expanders.insert(
+            export,
+            CompiledExpander {
+                definition: Arc::clone(definition),
+                expander: expander.clone(),
+            },
+        );
+        expander
+    }
+
+    pub fn expand_proc_macro(
+        &mut self,
+        export: LocalDefRef,
+        definition: &Arc<ExpanderDefinition>,
+        input: ExpanderInput<'_>,
+        site: rg_tt::Span,
+        cfg: Option<CfgEvaluator<'_>>,
+    ) -> Option<ExpanderOutput> {
+        self.expander(export, definition)?.expand(input, site, cfg)
+            .inspect_err(|error| tracing::debug!(expander = %definition.export, %error, "proc-macro expander could not expand input"))
+            .ok().flatten()
     }
 
     /// Prepare one resolved macro call for use by a policy layer such as def-map finalization.
@@ -159,6 +222,22 @@ pub struct SharedMacroExpansionRuntime(Mutex<MacroExpansionRuntime>);
 impl SharedMacroExpansionRuntime {
     pub fn new() -> Self {
         Self(Mutex::new(MacroExpansionRuntime::new()))
+    }
+
+    pub fn expand_proc_macro(
+        &self,
+        export: LocalDefRef,
+        definition: &Arc<ExpanderDefinition>,
+        input: ExpanderInput<'_>,
+        site: rg_tt::Span,
+        cfg: Option<CfgEvaluator<'_>>,
+    ) -> Option<ExpanderOutput> {
+        let expander = self
+            .0
+            .lock()
+            .expect("macro cache lock poisoned")
+            .expander(export, definition)?;
+        expander.expand(input, site, cfg).ok().flatten()
     }
 
     /// Reuse cached work or expand on the calling thread. Parallelism comes from the callers;

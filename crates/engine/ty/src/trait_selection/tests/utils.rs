@@ -749,7 +749,7 @@ impl<'a> TraitSelectionFixtureParser<'a> {
                 ret_ty: Some(parse_type_ref(ret_ty)),
                 qualifiers: FunctionQualifiers::default(),
                 has_body: false,
-                proc_macro: None,
+                proc_macro_export: None,
             }),
         });
     }

@@ -9,6 +9,7 @@ readme.workspace = true
 description.workspace = true
 
 [dependencies]
+rg_proc_macro_expander.workspace = true
 ajika.workspace = true
 cargo_metadata.workspace = true
 depinfo.workspace = true

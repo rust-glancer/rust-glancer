@@ -222,6 +222,7 @@ impl WorkspaceMetadata {
                     declared_features,
                     // Generated build outputs belong to Cargo integration fixtures.
                     cargo_generated_sources: None,
+                    proc_macro_expanders: Vec::new(),
                     targets,
                     dependencies: Vec::new(),
                 });

@@ -4,11 +4,16 @@
 //! here adds its token trees or proc-macro implementation and `$crate` origin. The view
 //! combines those records for both construction-time item expansion and frozen body expansion.
 
-use rg_ir_model::{CrateRef, LocalDefId, LocalDefRef};
-use rg_item_tree::{BuiltinMacroKind, Documentation, MacroDefinitionItem, ProcMacroKind};
+use std::sync::Arc;
+
+use rg_ir_model::{CrateRef, LocalDefId, LocalDefRef, ProcMacroKind};
+use rg_item_tree::{BuiltinMacroKind, Documentation, MacroDefinitionItem};
 use rg_macro_runtime::DeclarativeMacroDefinition;
+use rg_proc_macro_expander::ExpanderDefinition;
+use rg_source::QueryContext;
 use rg_std::{MemorySize, Shrink};
 use rg_tt::TopSubtree;
+use rg_workspace::ExpanderDefinitionInput;
 use wincode::{SchemaRead, SchemaWrite};
 
 use crate::{LocalDefData, LocalDefKind};
@@ -52,6 +57,7 @@ impl MacroDefinitionData {
 
     pub fn from_proc_macro(
         kind: ProcMacroKind,
+        helpers: Vec<rg_text::Name>,
         implementation: LocalDefId,
         docs: Option<Documentation>,
         dollar_crate: CrateRef,
@@ -61,7 +67,10 @@ impl MacroDefinitionData {
             docs,
             builtin: None,
             kind: kind.into(),
-            payload: MacroDefinitionPayload::ProcMacro { implementation },
+            payload: MacroDefinitionPayload::ProcMacro {
+                helpers,
+                implementation,
+            },
         }
     }
 
@@ -72,7 +81,7 @@ impl MacroDefinitionData {
     /// function itself.
     pub fn proc_macro_implementation(&self) -> Option<LocalDefId> {
         match &self.payload {
-            MacroDefinitionPayload::ProcMacro { implementation } => Some(*implementation),
+            MacroDefinitionPayload::ProcMacro { implementation, .. } => Some(*implementation),
             MacroDefinitionPayload::MacroRules { .. } | MacroDefinitionPayload::MacroDef { .. } => {
                 None
             }
@@ -106,7 +115,8 @@ impl From<ProcMacroKind> for MacroDefinitionKind {
     }
 }
 
-/// Token-tree payload needed to compile a collected declarative macro.
+/// What the defining crate provides for this macro. Declarative macros supply their
+/// tokens. A procedural macro supplies its implementation function and derive helper names.
 #[derive(Debug, Clone, PartialEq, Eq, SchemaRead, SchemaWrite, MemorySize, Shrink)]
 pub enum MacroDefinitionPayload {
     MacroRules {
@@ -125,7 +135,10 @@ pub enum MacroDefinitionPayload {
     /// The implementation is an ordinary value-namespace function inside the defining crate. It
     /// stays separate from the exported macro identity so semantic lowering and downstream lookup
     /// cannot accidentally treat the macro as a callable function.
-    ProcMacro { implementation: LocalDefId },
+    ProcMacro {
+        helpers: Vec<rg_text::Name>,
+        implementation: LocalDefId,
+    },
 }
 
 impl MacroDefinitionPayload {
@@ -178,10 +191,57 @@ impl<'a> MacroDefinitionView<'a> {
         })
     }
 
-    /// Whether this definition requires executing a proc-macro host instead of declarative
-    /// token-tree expansion.
+    /// True for a macro exported by a proc-macro crate, whether or not a registry
+    /// rule is available for it.
     pub fn is_proc_macro(self) -> bool {
         matches!(&self.data.payload, MacroDefinitionPayload::ProcMacro { .. })
+    }
+
+    pub fn helpers(self) -> &'a [rg_text::Name] {
+        match &self.data.payload {
+            MacroDefinitionPayload::ProcMacro { helpers, .. } => helpers,
+            _ => &[],
+        }
+    }
+
+    /// Register the selected rule as an input of the query that actually uses this export.
+    pub fn expander_definition(
+        self,
+        db: &QueryContext<'_>,
+    ) -> ajika::Result<Option<Arc<ExpanderDefinition>>> {
+        let Some(input) = self.expander_definition_input() else {
+            return Ok(None);
+        };
+        input.definition(db)
+    }
+
+    pub fn expander_documentation(
+        self,
+        db: &QueryContext<'_>,
+        description: usize,
+    ) -> ajika::Result<Option<String>> {
+        let Some(input) = self.expander_definition_input() else {
+            return Ok(None);
+        };
+        Ok(input
+            .documentation(db)?
+            .and_then(|docs| docs.get(description).cloned()))
+    }
+
+    fn expander_definition_input(self) -> Option<ExpanderDefinitionInput> {
+        if !self.is_proc_macro() {
+            return None;
+        }
+        let kind = match self.data.kind {
+            MacroDefinitionKind::Invocation => ProcMacroKind::FunctionLike,
+            MacroDefinitionKind::Attribute => ProcMacroKind::Attribute,
+            MacroDefinitionKind::Derive => ProcMacroKind::Derive,
+        };
+        Some(ExpanderDefinitionInput::at((
+            self.def_ref.origin.origin_crate().package,
+            kind,
+            self.local_def.name.clone(),
+        )))
     }
 
     /// Returns the defining-crate function behind a proc-macro export.

@@ -1,6 +1,7 @@
 use std::path::{Path, PathBuf};
 
 use rg_cfg_eval::CfgOptions;
+use rg_proc_macro_expander::registry::SelectedExpander;
 use rg_std::MemorySize;
 use rg_text::RustEdition;
 use wincode::{SchemaRead, SchemaWrite};
@@ -49,6 +50,8 @@ pub struct Package {
     pub cfg_options: CfgOptions,
     /// Every feature declared in this package's manifest, including inactive features.
     pub declared_features: Vec<String>,
+    /// Rules selected for this package's actual source and version at metadata load.
+    pub proc_macro_expanders: Vec<SelectedExpander>,
     /// Generated sources recovered from one existing Cargo compilation.
     ///
     /// This remains separate from ordinary package metadata because it is an approximate snapshot

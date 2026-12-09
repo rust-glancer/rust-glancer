@@ -5,6 +5,7 @@ use std::{
 };
 
 use rg_cfg_eval::CfgOptions;
+use rg_proc_macro_expander::registry::{PackageIdentity, Registry};
 use rg_std::MemorySize;
 use rg_text::RustEdition;
 
@@ -115,10 +116,12 @@ impl CargoMetadataLowerer {
                 .unwrap_or_else(|_| directory.as_std_path().to_path_buf())
         });
         let lowerer = Self::new(&metadata, target_cfg, config);
+        let registry = Registry::load(&workspace_root)
+            .map_err(|error| WorkspaceMetadataError::ExpanderRegistry(error.into()))?;
         let mut packages = metadata
             .packages
             .into_iter()
-            .map(|package| lowerer.package(package))
+            .map(|package| lowerer.package(package, &registry))
             .collect::<WorkspaceMetadataResult<Vec<_>>>()?;
 
         // Cargo build outputs are optional evidence left by a user build. Scan them while packages
@@ -169,7 +172,11 @@ impl CargoMetadataLowerer {
         }
     }
 
-    fn package(&self, package: cargo_metadata::Package) -> WorkspaceMetadataResult<Package> {
+    fn package(
+        &self,
+        package: cargo_metadata::Package,
+        registry: &Registry,
+    ) -> WorkspaceMetadataResult<Package> {
         let package_id = PackageId::from(&package.id);
         let mut cfg_options = self.target_cfg.clone();
         let mut declared_features = package
@@ -208,7 +215,7 @@ impl CargoMetadataLowerer {
         let package_root = manifest_path
             .parent()
             .expect("canonical package manifest path should have a parent directory");
-        let targets = package
+        let targets: Vec<_> = package
             .targets
             .iter()
             .map(|target| self.target(target, raw_package_root, package_root, is_workspace_member))
@@ -217,8 +224,33 @@ impl CargoMetadataLowerer {
             .flatten()
             .collect();
 
+        let proc_macro_expanders = if targets
+            .iter()
+            .any(|target| target.kind == TargetKind::ProcMacro)
+        {
+            let source = package.source.as_ref().map(|source| {
+                if source.is_crates_io() {
+                    "crates-io"
+                } else {
+                    source.repr.as_str()
+                }
+            });
+            registry
+                .select(PackageIdentity {
+                    name: package.name.as_str(),
+                    version: &package.version,
+                    source,
+                    manifest: &manifest_path,
+                    cfg: &cfg_options,
+                })
+                .map_err(|error| WorkspaceMetadataError::ExpanderRegistry(error.into()))?
+        } else {
+            Vec::new()
+        };
+
         Ok(Package {
             id: package_id.clone(),
+            proc_macro_expanders,
             name: package.name.to_string(),
             edition: Self::rust_edition(package.edition),
             origin: if is_workspace_member {

@@ -5,7 +5,7 @@
 
 use std::fmt;
 
-use rg_ir_model::{FieldKey, Mutability, SourceId};
+use rg_ir_model::{FieldKey, Mutability, ProcMacroKind, SourceId};
 use rg_std::{MemorySize, Shrink};
 use rg_text::Name;
 use wincode::{SchemaRead, SchemaWrite};
@@ -222,7 +222,7 @@ pub struct FunctionItem {
     /// without retaining the body syntax in the item tree.
     pub has_body: bool,
     /// Exported proc-macro identity when this function belongs to a proc-macro target.
-    pub proc_macro: Option<ProcMacroDefinition>,
+    pub proc_macro_export: Option<ProcMacroExport>,
 }
 
 /// One foreign declaration block and the item-tree nodes declared directly inside it.
@@ -247,22 +247,12 @@ pub struct ExternBlockItem {
 /// ordinary [`FunctionItem`]; DefMap later allocates a separate macro definition linked to that
 /// function's local identity.
 #[derive(Debug, Clone, PartialEq, Eq, SchemaRead, SchemaWrite, MemorySize, Shrink)]
-pub struct ProcMacroDefinition {
+pub struct ProcMacroExport {
+    /// `#[proc_macro_derive(Error, attributes(from))]` registers `from` here.
+    /// On a field, `#[from]` supplies input to the derive.
+    pub helpers: Vec<Name>,
     pub name: Name,
     pub kind: ProcMacroKind,
-}
-
-/// Rust syntax family accepted by one procedural macro export.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, SchemaRead, SchemaWrite, MemorySize, Shrink)]
-#[memsize(leaf)]
-#[shrink(leaf)]
-pub enum ProcMacroKind {
-    /// `name!(...)`.
-    FunctionLike,
-    /// `#[name]` or `#[name(...)]`.
-    Attribute,
-    /// `#[derive(Name)]`.
-    Derive,
 }
 
 #[derive(
