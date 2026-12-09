@@ -11,7 +11,7 @@
 use std::collections::HashMap;
 
 use rg_cfg_eval::CfgEvaluator;
-use rg_ir_model::{CrateRef, FileId, LocalDefId, LocalImplId, ModuleId};
+use rg_ir_model::{CrateRef, FileId, LocalDefId, LocalImplId, ModuleId, Span};
 use rg_item_tree::{
     BuiltinMacroItem, CfgSelectArmPayload, ItemKind, ItemNode, ItemTreeId, ItemTreeRef,
     file_declarations,
@@ -70,6 +70,33 @@ impl AssociatedItemInput {
             Self::Source(source) => source.declarations(db, krate),
             Self::Empty => Ok(Vec::new()),
         }
+    }
+
+    /// Find the full written item that led to these members. For an impl produced by
+    /// `#[macro] struct Foo { ... }`, this is the range of the annotated struct.
+    pub fn written_origin_span(
+        &self,
+        db: &QueryContext<'_>,
+        krate: CrateRef,
+        file: FileId,
+    ) -> ajika::Result<Option<Span>> {
+        let Self::Source(source) = self else {
+            return Ok(None);
+        };
+        let origin = source.origin_source;
+        if origin.file_id != file {
+            return Ok(None);
+        }
+        let declarations = file_declarations(db, krate.package, file)?;
+        let items = declarations.items.value_ref(db)?;
+        let Some(item) = items.items.get(origin.item) else {
+            return Ok(None);
+        };
+        Ok(declarations
+            .sources
+            .value_ref(db)?
+            .get(item.location)
+            .copied())
     }
 
     /// Generated cfg_select arms can refer to sibling nodes in the same arena. Keep the

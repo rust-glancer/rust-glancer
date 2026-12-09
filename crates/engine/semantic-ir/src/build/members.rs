@@ -81,7 +81,7 @@ impl AssociatedItemInputs {
         })
     }
 
-    fn get<'db>(
+    pub(crate) fn get<'db>(
         &self,
         db: &'db QueryContext<'db>,
         store: ItemStoreId,

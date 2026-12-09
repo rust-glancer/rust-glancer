@@ -109,6 +109,91 @@ fn resolved_expanders_contribute_declarations_and_consumed_references() {
 }
 
 #[test]
+fn copied_field_tokens_resolve_to_generated_signatures() {
+    let fixture = ProjectFixture::build(&attribute_fixture_spec(
+        r#"
+macro_rules! observe {
+    attr() ($s:named_struct) => {
+        struct ${s.name};
+        impl ${s.name} {
+            ${for f in s.fields {
+                fn ${f.name}(&self) -> ${f.ty} { unimplemented!() }
+                fn ${concat(set_, ${f.name})}(&mut self, value: ${f.ty}) {}
+            }}
+        }
+    };
+}
+"#,
+        r#"
+struct Payload;
+
+#[provider::observe]
+struct Handle {
+    #[doc = "$unmapped$An input field."]
+    $field_name$value: $field_type$Payload,
+}
+
+fn read(handle: &Handle) {
+    let _ = handle.$getter_call$value();
+}
+"#,
+    ));
+
+    fixture.project().inspect(|snapshot| {
+        let editor = EditorQueries {
+            fixture: &fixture,
+            snapshot,
+        };
+        editor.check_hover_signatures(&[
+            ("field_name", "fn value(&self) -> Payload"),
+            ("getter_call", "fn value(&self) -> Payload"),
+            ("field_type", "struct Payload"),
+        ]);
+        // Both signatures copy the type. They should lead to a single declaration.
+        editor.check_definitions(&[("field_type", Some("Payload")), ("unmapped", None)]);
+    });
+}
+
+#[test]
+fn field_tokens_forwarded_through_a_macro_resolve_to_generated_signatures() {
+    let fixture = ProjectFixture::build(&attribute_fixture_spec(
+        r#"
+macro_rules! observe {
+    attr() ($s:named_struct) => {
+        struct ${s.name};
+        impl ${s.name} {
+            ${for f in s.fields { getter!(${f.name}, ${f.ty}); }}
+        }
+    };
+}
+"#,
+        r#"
+macro_rules! getter {
+    ($name:ident, $ty:ty) => {
+        fn $name(&self) -> $ty { unimplemented!() }
+    };
+}
+
+struct Payload;
+
+#[provider::observe]
+struct Handle {
+    $field_name$value: $field_type$Payload,
+}
+"#,
+    ));
+
+    fixture.project().inspect(|snapshot| {
+        let editor = EditorQueries {
+            fixture: &fixture,
+            snapshot,
+        };
+        editor.check_hover_signatures(&[("field_name", "fn value(&self) -> Payload")]);
+        editor.check_definitions(&[("field_type", Some("Payload"))]);
+    });
+}
+
+#[test]
 fn consumed_parameter_navigation_follows_the_unsaved_source() {
     let fixture = ProjectFixture::build(&attribute_fixture_spec(
         "macro_rules! observe { attr(skip($name:ident)) ($item:item) => { $item } reads { parameter($name); }; }",
@@ -187,6 +272,22 @@ impl EditorQueries<'_, '_> {
             .analysis()
             .hover(context.crate_ref, context.file, offset)
             .unwrap()
+    }
+
+    #[track_caller]
+    fn check_hover_signatures(&self, cases: &[(&str, &str)]) {
+        for &(marker, signature) in cases {
+            let hover = self
+                .hover_at(marker)
+                .unwrap_or_else(|| panic!("expected hover at {marker}"));
+            assert!(
+                hover
+                    .blocks
+                    .iter()
+                    .any(|block| block.signature.as_deref() == Some(signature)),
+                "{marker}: {hover:?}"
+            );
+        }
     }
 
     fn check_notes(&self) {
