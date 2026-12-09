@@ -18,23 +18,11 @@ use std::{collections::HashMap, sync::Arc};
 
 use rg_ir_model::{CrateRef, FileId, LocalDefId, ModuleId, ModuleRef};
 use rg_item_tree::{BuiltinMacroItem, ItemTreeRef, MacroUseSelector};
+use rg_macro_runtime::ExpansionOrigin;
 use rg_parse::ModuleFileContext;
 use rg_text::Name;
 use rg_tt::{Span as TtSpan, TopSubtree};
 use wincode::{SchemaRead, SchemaWrite};
-
-use crate::macro_copies::ForwardedMacroInputs;
-
-mod attempts;
-mod builtin_derive;
-mod cfg_select;
-mod expand;
-mod generated;
-mod generated_tree;
-mod limits;
-mod members;
-mod resolve;
-mod textual_scope;
 
 pub use self::members::{AssociatedItemInput, AssociatedItemOwner, ExpandedAssociatedItems};
 pub(super) use self::{
@@ -44,6 +32,7 @@ pub(super) use self::{
     },
     builtin_derive::BuiltinDeriveExpansion,
     expand::expand_expansion_attempts,
+    expander_item::{ExpanderItem, ExpanderItemKind},
     generated::{
         GeneratedOrigin, PendingGeneratedModule, PendingInclude, apply_pending_macro_source_files,
     },
@@ -51,32 +40,60 @@ pub(super) use self::{
     textual_scope::TextualMacroScopes,
 };
 
+mod attempts;
+mod builtin_derive;
+mod cfg_select;
+mod expand;
+mod expander_item;
+mod generated;
+mod generated_tree;
+mod limits;
+mod members;
+mod resolve;
+mod textual_scope;
+
 #[derive(Debug, Clone)]
-pub(super) struct MacroDirective {
-    pub(super) call: MacroCallSite,
+pub(super) struct ItemMacroExpansion {
+    pub(super) invocation: ItemMacroInvocation,
     pub(super) origin: MacroCallOrigin,
-    pub(super) state: MacroDirectiveState,
+    pub(super) expansion_origin: ExpansionOrigin,
+}
+
+/// Both kinds of invocation can be the parent of generated calls. Only a bang call
+/// carries arguments, lookup state, and proof of which tokens are safe to rename.
+#[derive(Debug, Clone)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "Keep the common bang call inline in this build-only list"
+)]
+pub(super) enum ItemMacroInvocation {
+    Bang(BangMacroCall),
+    AttributeOrDerive {
+        name: String,
+        site: TtSpan,
+        limit_reached: bool,
+    },
+}
+
+#[derive(Debug, Clone)]
+pub(super) struct BangMacroCall {
+    pub(super) site: MacroCallSite,
+    pub(super) state: BangMacroCallState,
     pub(super) has_copy_coverage: bool,
 }
 
-impl MacroDirective {
-    /// Count only this invocation's ancestors. Retries and work from sibling invocations do not
-    /// consume its recursion allowance, and walking the existing links needs no depth table.
-    fn reaches_recursion_limit(&self, directives: &[Self]) -> bool {
-        let mut current = self;
-        for _ in 0..MAX_MACRO_EXPANSION_DEPTH {
-            let MacroCallOrigin::Generated { parent_call } = current.origin else {
-                return false;
-            };
-            current = &directives[parent_call];
+impl ItemMacroExpansion {
+    fn identity(&self) -> &str {
+        match &self.invocation {
+            ItemMacroInvocation::Bang(call) => call.site.identity(),
+            ItemMacroInvocation::AttributeOrDerive { name, .. } => name,
         }
-        true
     }
 }
 
-/// Says whether a queued macro call came from source or from another queued call.
+/// Says whether an invocation came from source or from another expansion.
 ///
-/// Generated calls point back into the same append-only directive list. That one index is enough
+/// Generated calls point back into the append-only expansion list. That one index is enough
 /// to reconstruct a diagnostic chain without retaining a second expansion graph.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum MacroCallOrigin {
@@ -84,12 +101,33 @@ pub(super) enum MacroCallOrigin {
     Generated { parent_call: usize },
 }
 
+impl MacroCallOrigin {
+    pub(super) fn expansion_origin(self, expansions: &[ItemMacroExpansion]) -> ExpansionOrigin {
+        match self {
+            Self::Source => ExpansionOrigin::Rust,
+            Self::Generated { parent_call } => expansions[parent_call].expansion_origin,
+        }
+    }
+
+    /// Retries and siblings do not consume the recursion allowance. Walk the parents
+    /// of this invocation so each independent expansion gets its own depth limit.
+    pub(super) fn reaches_recursion_limit(mut self, expansions: &[ItemMacroExpansion]) -> bool {
+        for _ in 0..MAX_MACRO_EXPANSION_DEPTH {
+            let Self::Generated { parent_call } = self else {
+                return false;
+            };
+            self = expansions[parent_call].origin;
+        }
+        true
+    }
+}
+
 /// Worklist state for an item-shaped macro call seen during def-map construction.
 ///
 /// Scheduling only needs to know when a call can be attempted again. Profiling records expansion
 /// results separately; successful, failed, and skipped calls all finish their work in this queue.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum MacroDirectiveState {
+pub(super) enum BangMacroCallState {
     /// The call has not yet been attempted.
     Pending,
     /// Lookup failed; retry only after imports have been refreshed.
@@ -153,7 +191,7 @@ pub(super) struct MacroCallSite {
     pub(super) enclosing_dollar_crate: Option<CrateRef>,
     pub(super) file_id: FileId,
     pub(super) call_site: TtSpan,
-    pub(super) forwarding: Option<ForwardedMacroInputs>,
+    pub(super) forwarding: Option<crate::macro_copies::ForwardedMacroInputs>,
     pub(super) order: ItemOrder,
     /// Logical filesystem base inherited by declarations emitted from this call.
     pub(super) module_file_context: Arc<ModuleFileContext>,
@@ -185,4 +223,18 @@ impl ItemOrder {
         order.push(index);
         Self(order)
     }
+}
+
+/// Attribute and derive names share module scope and the standard prelude. Neither uses
+/// the textual order rules that apply to unqualified bang invocations.
+fn attribute_definition<'a, E: crate::CrateResolutionEnv + crate::MacroDefinitionEnv>(
+    env: &'a E,
+    module: ModuleRef,
+    path: &rg_ir_model::Path,
+) -> anyhow::Result<Option<crate::MacroDefinitionView<'a>>> {
+    let binding = crate::NameResolver::new(env).attribute_binding(module, path)?;
+    Ok(match binding {
+        Some(binding) => env.macro_definition_view(binding.def)?,
+        None => None,
+    })
 }

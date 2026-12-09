@@ -13,7 +13,7 @@ use rg_item_tree::{
     DeclarationSourceStore, ExpandedItemSyntax, ItemKind, ItemLowering, ItemMacroSpans, ItemNode,
     ItemTreeId, ItemTreeRef, LoweredItem, SourceRole, dollar_crate_from_span,
 };
-use rg_macro_runtime::ExpansionSyntax;
+use rg_macro_runtime::{ExpansionOrigin, ExpansionSyntax};
 use rg_syntax::{
     AstNode as _,
     ast::{self, HasModuleItem as _},
@@ -35,12 +35,14 @@ use crate::{
 /// parse is dropped.
 pub(super) struct GeneratedSourceLowering<'expansion> {
     file_id: FileId,
+    expansion_origin: ExpansionOrigin,
     dollar_crate: Option<CrateRef>,
     fallback_span: TtSpan,
     span_map: &'expansion ExpansionSpanMap,
     locations: DeclarationSourceStore<GeneratedLocation>,
     items: Arena<ItemTreeId, ItemNode>,
     body_items: Vec<(ItemTreeId, Span)>,
+    expander_items: Vec<(ItemTreeId, Span)>,
     raw_spans: &'expansion ExpansionSpanMap,
     forwarding: Option<&'expansion ForwardedMacroInputs>,
 }
@@ -55,6 +57,7 @@ impl GeneratedSourceLowering<'_> {
         forwarding: Option<&ForwardedMacroInputs>,
     ) -> Result<GeneratedSourceData> {
         let ExpansionSyntax {
+            origin: expansion_origin,
             parse,
             span_map,
             item_tokens,
@@ -68,6 +71,7 @@ impl GeneratedSourceLowering<'_> {
             .filter(|inputs| !inputs.is_empty())
             .map(|inputs| inputs.restore_spans(&span_map));
         let mut lowering = GeneratedSourceLowering {
+            expansion_origin,
             file_id,
             dollar_crate,
             fallback_span: call_site,
@@ -75,6 +79,7 @@ impl GeneratedSourceLowering<'_> {
             locations: DeclarationSourceStore::default(),
             items: Arena::new(),
             body_items: Vec::new(),
+            expander_items: Vec::new(),
             raw_spans: &span_map,
             forwarding,
         };
@@ -86,7 +91,9 @@ impl GeneratedSourceLowering<'_> {
                 lowering.locations,
             )),
             expansion: Some(GeneratedItemExpansion {
+                expander_items: lowering.expander_items,
                 syntax: ExpandedItemSyntax {
+                    expansion_origin,
                     tokens: item_tokens.expect("item expansion keeps its expanded tokens"),
                     call_site,
                     dollar_crate,
@@ -105,6 +112,7 @@ impl GeneratedSourceLowering<'_> {
         let span_map = self.span_map;
         let fallback = self.fallback_span;
         let raw_spans = self.raw_spans;
+        let expansion_origin = self.expansion_origin;
         let forwarding = self.forwarding;
         // Only syntax copied from this invocation gets its own selectable occurrence. Template
         // names, mixed-origin ranges, and whole declaration containers navigate to the call.
@@ -115,7 +123,9 @@ impl GeneratedSourceLowering<'_> {
                 GeneratedLocation {
                     origin,
                     editable: true,
-                    copy: {
+                    copy: if expansion_origin.is_from_proc_expander() {
+                        None
+                    } else {
                         // Give a location a copy ID only if it identifies one whole copied
                         // token with the same origin. Rename will look for that token's start
                         // when it opens the full coverage for this expansion.
@@ -191,7 +201,12 @@ impl GeneratedSourceLowering<'_> {
             forwarded.dedup_by_key(|(token, _)| *token);
             input.forwarded = forwarded;
         }
+        let expander_candidate = node.has_macro_attribute || node.has_derive_calls();
         let id = self.items.alloc(node);
+        if expander_candidate {
+            self.expander_items
+                .push((id, Span::from_text_range(item.syntax().text_range())));
+        }
         if let Some(range) = body_range {
             self.body_items.push((id, Span::from_text_range(range)));
         }

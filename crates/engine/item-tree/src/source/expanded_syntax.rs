@@ -3,6 +3,7 @@
 use std::sync::Arc;
 
 use rg_ir_model::{CrateRef, Span};
+use rg_macro_expand::ExpansionOrigin;
 use rg_std::{MemorySize, Shrink};
 use rg_tt::{Span as TtSpan, TopSubtree};
 use wincode::{SchemaRead, SchemaWrite};
@@ -16,6 +17,8 @@ use crate::ItemTreeId;
 /// with the tokens so body lowering can find the right item when it parses the expansion again.
 #[derive(Debug, Clone, PartialEq, Eq, SchemaRead, SchemaWrite, MemorySize, Shrink)]
 pub struct ExpandedItemSyntax {
+    /// Expander output is read-only, including its nested expansions.
+    pub expansion_origin: ExpansionOrigin,
     #[shrink(skip)]
     pub tokens: Arc<TopSubtree>,
     #[memsize(skip)]

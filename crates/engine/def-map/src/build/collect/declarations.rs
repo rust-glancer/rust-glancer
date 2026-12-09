@@ -36,8 +36,9 @@ use crate::{
         MacroSourceFileResolution, MacroSourceFileResolutions,
         crates::CrateBuilder,
         macros::{
-            AssociatedItemInput, AssociatedItemOwner, GeneratedOrigin, ItemOrder, MacroCallOrigin,
-            MacroCallSite, MacroDefinitionRecord, MacroUseImport, PendingGeneratedModule,
+            AssociatedItemInput, AssociatedItemOwner, ExpanderItem, ExpanderItemKind,
+            GeneratedOrigin, ItemOrder, MacroCallOrigin, MacroCallSite, MacroDefinitionRecord,
+            MacroUseImport, PendingGeneratedModule,
         },
     },
     macro_copies::ForwardedMacroInputs,
@@ -243,9 +244,46 @@ impl<'a> DeclarationCollector<'a> {
             if matches!(source.kind, ItemSourceKind::Generated(_)) {
                 metric::GENERATED_ITEMS_SEEN.inc();
             }
+            // A derive adds items beside its owner, so the written item can enter scope
+            // now. An attribute can replace it entirely, so wait for macro resolution
+            // before publishing a name the replacement might remove.
+            if self.state.expanders_in_dependencies
+                && (item.has_macro_attribute || item.has_derive_calls())
+            {
+                let kind = if item.has_macro_attribute {
+                    ExpanderItemKind::Attribute
+                } else {
+                    ExpanderItemKind::Derive
+                };
+                self.state.pending_expander_items.push(ExpanderItem {
+                    module,
+                    source,
+                    order: order.clone(),
+                    context: Arc::clone(&context),
+                    origin: self.origin,
+                    dollar_crate: self.dollar_crate,
+                    kind,
+                });
+                if kind == ExpanderItemKind::Attribute {
+                    continue;
+                }
+            }
             self.collect_item(module, &item, source, order, Arc::clone(&context))?;
         }
         Ok(())
+    }
+
+    /// Publish an attribute owner after its applicable expanders have either forwarded it
+    /// or missed. Going straight to this step prevents scheduling the same owner twice.
+    pub(crate) fn collect_expander_owner(mut self, owner: &ExpanderItem) -> Result<()> {
+        let item = self.item(owner.source);
+        self.collect_item(
+            owner.module,
+            &item,
+            owner.source,
+            owner.order.clone(),
+            Arc::clone(&owner.context),
+        )
     }
 
     fn collect_item(
@@ -757,6 +795,7 @@ impl<'a> DeclarationCollector<'a> {
             source,
             origin_source,
             self.dollar_crate,
+            self.origin.expansion_origin(&self.state.macro_expansions),
             order,
             items,
             |id| self.item(source.with_item(id)).into_owned(),

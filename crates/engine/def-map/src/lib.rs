@@ -16,24 +16,6 @@
 //! point, `BodyMacroExpander`, which reads frozen definitions and returns syntax for body lowering
 //! or source queries without changing the saved item scopes.
 
-mod binding;
-mod body_macros;
-mod build;
-mod import;
-mod item_scope;
-mod local;
-mod macro_copies;
-mod macro_definition;
-mod map;
-mod module;
-mod package;
-mod profile;
-mod query;
-mod source;
-#[doc(hidden)]
-pub mod testonly;
-mod visible;
-
 pub(crate) use self::build::MacroSourceFileRequest;
 pub use self::{
     binding::{NameBinding, NameBindingProvenance, Namespace, NamespaceSet, PerNs, Visibility},
@@ -70,13 +52,31 @@ pub use self::{
         ResolvePathResult,
     },
     source::{
-        BodyItemSourceRef, GeneratedBodySyntax, GeneratedExpansionLocations, GeneratedItemRef,
-        GeneratedItemStore, GeneratedLocation, GeneratedLocations, GeneratedSourceId,
-        GeneratedSourceStore, GeneratedSourceStoreId, ItemMacroCopySource, ItemSource,
-        ItemSourceKind, SourceOccurrenceLocation,
+        BodyItemSourceRef, ExpanderInputNote, ExpanderRead, ExpanderReadTarget,
+        GeneratedBodySyntax, GeneratedExpansionLocations, GeneratedItemRef, GeneratedItemStore,
+        GeneratedLocation, GeneratedLocations, GeneratedSourceId, GeneratedSourceStore,
+        GeneratedSourceStoreId, ItemMacroCopySource, ItemSource, ItemSourceKind,
+        SourceOccurrenceLocation,
     },
     visible::{VisibleScopeDef, VisibleScopeDefs, VisibleScopeOrigin},
 };
 
+mod binding;
+mod body_macros;
+mod build;
+mod import;
+mod item_scope;
+mod local;
+mod macro_copies;
+mod macro_definition;
+mod map;
+mod module;
+mod package;
+mod profile;
+mod query;
+mod source;
+#[doc(hidden)]
+pub mod testonly;
 #[cfg(test)]
 mod tests;
+mod visible;

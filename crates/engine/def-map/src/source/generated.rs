@@ -15,7 +15,9 @@ use wincode::{SchemaRead, SchemaWrite};
 
 use super::{
     GeneratedBodySyntax, GeneratedItemExpansion, GeneratedItemRef, GeneratedSourceId,
-    GeneratedSourceStoreId, ItemMacroCopySource, ItemSource, expansion::SavedItemExpansion,
+    GeneratedSourceStoreId, ItemMacroCopySource, ItemSource,
+    expander_read::{ExpanderBodyExpression, ExpanderInputSources},
+    expansion::SavedItemExpansion,
 };
 
 /// Item-tree-shaped payload produced for one macro expansion or synthetic declaration.
@@ -48,6 +50,8 @@ impl GeneratedSourceData {
 /// accidentally label a source with the semantic owner of one of its declarations.
 #[derive(Debug, Clone, MemorySize, Shrink)]
 pub struct GeneratedItemStore {
+    pub(crate) expander_inputs: ExpanderInputSources,
+    pub(crate) expander_expressions: Vec<(ItemSource, ExpanderBodyExpression)>,
     id: GeneratedSourceStoreId,
     sources: Arena<GeneratedSourceId, GeneratedSourceData>,
     #[memsize(skip)]
@@ -61,6 +65,8 @@ impl GeneratedItemStore {
             id,
             sources: Arena::new(),
             unverified_calls: Vec::new(),
+            expander_inputs: Default::default(),
+            expander_expressions: Vec::new(),
         }
     }
 
@@ -84,21 +90,25 @@ impl GeneratedItemStore {
         for (index, source) in self.sources.into_vec().into_iter().enumerate() {
             if let Some(data) = source.expansion {
                 let id = GeneratedSourceId(index);
-                let has_bodies = !data.syntax.body_items.is_empty();
+                let needs_syntax =
+                    !data.syntax.body_items.is_empty() || !data.expander_items.is_empty();
                 let call_site = data.syntax.call_site;
                 let is_root = data.forwarding.is_none();
+                let expansion_origin = data.syntax.expansion_origin;
                 let output = db.output(("generated expansion", index), Arc::new(data))?;
-                if has_bodies {
+                if needs_syntax {
                     bodies.push((id, output.clone()));
                 }
-                expansions.push((
-                    id,
-                    ItemMacroCopySource {
-                        call_site,
-                        is_root,
-                        expansion: output,
-                    },
-                ));
+                if !expansion_origin.is_from_proc_expander() {
+                    expansions.push((
+                        id,
+                        ItemMacroCopySource {
+                            call_site,
+                            is_root,
+                            expansion: output,
+                        },
+                    ));
+                }
             }
             sources.push(source.locations);
         }
@@ -115,7 +125,39 @@ impl GeneratedItemStore {
                 }),
             )?)
         };
+        let mut expander_inputs = self.expander_inputs;
+        expander_inputs
+            .reads
+            .sort_by_key(|read| (read.file, read.span.start, read.span.end));
+        expander_inputs.reads.dedup();
+        expander_inputs
+            .notes
+            .sort_by_key(|n| (n.file, n.span.start, n.span.end));
+        expander_inputs.notes.dedup();
+        expander_inputs
+            .owners
+            .sort_by_key(|(file, span)| (*file, span.start, span.end));
+        expander_inputs.owners.dedup();
+        // A cursor over a written option only needs its range. Open the captured Rust
+        // expressions separately when lowering a function body.
+        let mut expressions = self.expander_expressions;
+        expressions.sort_by_key(|(owner, _)| owner.file_id);
+        let expander_expressions = if expressions.is_empty() {
+            None
+        } else {
+            Some(db.output("proc-macro function expressions", Arc::new(expressions))?)
+        };
+        let expander_inputs = if expander_inputs.reads.is_empty()
+            && expander_inputs.notes.is_empty()
+            && expander_inputs.owners.is_empty()
+        {
+            None
+        } else {
+            Some(db.output("proc-macro input sources", Arc::new(expander_inputs))?)
+        };
         Ok(GeneratedSourceStore {
+            expander_inputs,
+            expander_expressions,
             sources,
             bodies,
             copy_sources,
@@ -252,6 +294,12 @@ pub enum GeneratedLocations {
 /// tokens through a separate output. Declaration lookups can read just the locations.
 #[derive(Debug, Clone, Default, PartialEq, Eq, SchemaRead, SchemaWrite, MemorySize, Shrink)]
 pub struct GeneratedSourceStore {
+    #[memsize(skip)]
+    #[shrink(skip)]
+    expander_inputs: Option<ajika::Output<ExpanderInputSources>>,
+    #[memsize(skip)]
+    #[shrink(skip)]
+    expander_expressions: Option<ajika::Output<Vec<(ItemSource, ExpanderBodyExpression)>>>,
     sources: Vec<GeneratedLocations>,
     #[memsize(skip)]
     #[shrink(skip)]

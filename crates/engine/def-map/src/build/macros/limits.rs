@@ -6,7 +6,7 @@
 
 use std::collections::HashMap;
 
-use super::{MacroCallOrigin, MacroDirective, MacroDirectiveState};
+use super::{BangMacroCallState, ItemMacroExpansion, ItemMacroInvocation, MacroCallOrigin};
 use crate::MacroExpansionLimitGroup;
 
 // Recursive generated macro calls can otherwise keep the fixed-point loop alive forever. Keep the
@@ -28,7 +28,7 @@ pub(crate) struct PendingMacroExpansionLimitReport {
 impl PendingMacroExpansionLimitReport {
     /// Groups recursion-limited calls while consuming the report-wide group budget.
     pub(crate) fn collect(
-        directives: &[MacroDirective],
+        expansions: &[ItemMacroExpansion],
         remaining_groups: &mut usize,
     ) -> Option<Self> {
         let mut groups = Vec::<PendingMacroExpansionLimitGroup>::new();
@@ -36,13 +36,19 @@ impl PendingMacroExpansionLimitReport {
         let mut omitted_call_count = 0;
         let mut limited_call_count = 0;
 
-        for (call_id, directive) in directives.iter().enumerate() {
-            if directive.state != MacroDirectiveState::RecursionLimitReached {
+        for (call_id, expansion) in expansions.iter().enumerate() {
+            let limit_reached = match &expansion.invocation {
+                ItemMacroInvocation::Bang(call) => {
+                    call.state == BangMacroCallState::RecursionLimitReached
+                }
+                ItemMacroInvocation::AttributeOrDerive { limit_reached, .. } => *limit_reached,
+            };
+            if !limit_reached {
                 continue;
             }
             limited_call_count += 1;
-            let macro_name = directive.call.identity();
-            let generated = matches!(directive.origin, MacroCallOrigin::Generated { .. });
+            let macro_name = expansion.identity();
+            let generated = matches!(expansion.origin, MacroCallOrigin::Generated { .. });
 
             // Repeated calls add counts to one identity. For generated calls, retain the longest
             // ancestry call id because it is usually the most useful explanation of recursion.
@@ -52,7 +58,7 @@ impl PendingMacroExpansionLimitReport {
                 group.skipped_call_count += 1;
                 if generated {
                     group.generated_call_count += 1;
-                    let candidate_depth = Self::visit_ancestry(directives, call_id, |_| {}).0;
+                    let candidate_depth = Self::visit_ancestry(expansions, call_id, |_| {}).0;
                     if candidate_depth > group.example_depth {
                         group.example_call = call_id;
                         group.example_depth = candidate_depth;
@@ -77,7 +83,7 @@ impl PendingMacroExpansionLimitReport {
                 source_call_count: usize::from(!generated),
                 generated_call_count: usize::from(generated),
                 example_call: call_id,
-                example_depth: Self::visit_ancestry(directives, call_id, |_| {}).0,
+                example_depth: Self::visit_ancestry(expansions, call_id, |_| {}).0,
             });
             group_by_identity.insert(macro_name, group_id);
         }
@@ -85,7 +91,7 @@ impl PendingMacroExpansionLimitReport {
         (limited_call_count > 0).then_some(Self {
             groups: groups
                 .into_iter()
-                .map(|group| group.finish(directives))
+                .map(|group| group.finish(expansions))
                 .collect(),
             omitted_call_count,
         })
@@ -93,19 +99,19 @@ impl PendingMacroExpansionLimitReport {
 
     /// Visits one bounded ancestry from leaf to source without allocating rendered identities.
     fn visit_ancestry(
-        directives: &[MacroDirective],
+        expansions: &[ItemMacroExpansion],
         call_id: usize,
-        mut visit: impl FnMut(&MacroDirective),
+        mut visit: impl FnMut(&ItemMacroExpansion),
     ) -> (usize, bool) {
         const MAX_CHAIN_DEPTH: usize = 12;
 
         let mut depth = 0;
         let mut current = call_id;
         let mut truncated = false;
-        while let Some(directive) = directives.get(current) {
-            visit(directive);
+        while let Some(expansion) = expansions.get(current) {
+            visit(expansion);
             depth += 1;
-            let MacroCallOrigin::Generated { parent_call } = directive.origin else {
+            let MacroCallOrigin::Generated { parent_call } = expansion.origin else {
                 break;
             };
             if depth == MAX_CHAIN_DEPTH {
@@ -136,12 +142,12 @@ struct PendingMacroExpansionLimitGroup {
 
 impl PendingMacroExpansionLimitGroup {
     /// Renders the selected ancestry once, after no later call can replace it.
-    fn finish(self, directives: &[MacroDirective]) -> MacroExpansionLimitGroup {
+    fn finish(self, expansions: &[ItemMacroExpansion]) -> MacroExpansionLimitGroup {
         let mut example_chain = Vec::with_capacity(self.example_depth);
         let (_, chain_truncated) = PendingMacroExpansionLimitReport::visit_ancestry(
-            directives,
+            expansions,
             self.example_call,
-            |directive| example_chain.push(directive.call.identity().to_string()),
+            |expansion| example_chain.push(expansion.identity().to_string()),
         );
         example_chain.reverse();
 

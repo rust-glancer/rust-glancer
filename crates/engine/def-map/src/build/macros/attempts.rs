@@ -17,7 +17,7 @@ use rg_macro_runtime::{
 };
 
 use super::{
-    MacroCallSite, MacroDirectiveState,
+    BangMacroCallState, ItemMacroInvocation, MacroCallSite,
     cfg_select::SelectedCfgArm,
     generated::{GeneratedOrigin, PendingInclude},
     resolve::ItemMacroResolver,
@@ -49,6 +49,7 @@ impl MacroExpansionScan {
 
 /// Resolves pending macro calls into concrete attempts for the current scope snapshot.
 pub(crate) fn collect_expansion_attempts<E>(
+    db: &rg_source::QueryContext<'_>,
     env: &E,
     state: &CrateBuilder,
     scan: MacroExpansionScan,
@@ -62,24 +63,28 @@ where
 
     // A generated expansion pass only needs to inspect calls appended after the cursor.
     // Existing unresolved calls are revisited after imports have been refreshed.
-    for (call_id, directive) in state.macro_directives.iter().enumerate().skip(scan.start()) {
-        match directive.state {
-            MacroDirectiveState::Pending => {}
-            MacroDirectiveState::WaitingForImports
+    for (call_id, expansion) in state.macro_expansions.iter().enumerate().skip(scan.start()) {
+        let ItemMacroInvocation::Bang(call) = &expansion.invocation else {
+            continue;
+        };
+        match call.state {
+            BangMacroCallState::Pending => {}
+            BangMacroCallState::WaitingForImports
                 if matches!(scan, MacroExpansionScan::AllPending) => {}
-            MacroDirectiveState::WaitingForImports
-            | MacroDirectiveState::Complete
-            | MacroDirectiveState::RecursionLimitReached => {
+            BangMacroCallState::WaitingForImports
+            | BangMacroCallState::Complete
+            | BangMacroCallState::RecursionLimitReached => {
                 continue;
             }
         }
 
         let attempt = MacroExpansionAttempt::for_call(
+            db,
             env,
             runtime,
             state,
             call_id,
-            &directive.call,
+            &call.site,
             macro_source_file_resolutions,
         )
         .with_context(|| {
@@ -105,26 +110,37 @@ pub(crate) fn apply_expansion_attempts(
     let mut changed = false;
 
     for attempt in attempts {
+        state
+            .generated_items
+            .expander_inputs
+            .notes
+            .extend(attempt.notes);
         // Only lookup misses need another attempt. Collection failures finish the call too.
         // A deferred include hands its remaining work to source loading, which completes the
         // pending operation before the next scan without resolving this call again.
-        if let Some(directive) = state.macro_directives.get_mut(attempt.call_id) {
-            // The selected arm is read as written syntax. Calls inside it have their own
-            // provenance and the surrounding builtin does not reinterpret their tokens.
-            directive.has_copy_coverage = matches!(
+        let expansion = &mut state.macro_expansions[attempt.call_id];
+        let ItemMacroInvocation::Bang(call) = &mut expansion.invocation else {
+            unreachable!("only bang calls are scheduled for expansion")
+        };
+        // The selected arm is read as written syntax. Calls inside it have their own
+        // provenance and the surrounding builtin does not reinterpret their tokens.
+        if let MacroExpansionAttemptOutcome::Generated(syntax) = &attempt.outcome {
+            expansion.expansion_origin = syntax.origin;
+        }
+        call.has_copy_coverage = !expansion.expansion_origin.is_from_proc_expander()
+            && matches!(
                 attempt.outcome,
                 MacroExpansionAttemptOutcome::ItemTreeFragment { .. }
             );
-            directive.state = match &attempt.outcome {
-                MacroExpansionAttemptOutcome::WaitingForImports => {
-                    MacroDirectiveState::WaitingForImports
-                }
-                MacroExpansionAttemptOutcome::RecursionLimitReached => {
-                    MacroDirectiveState::RecursionLimitReached
-                }
-                _ => MacroDirectiveState::Complete,
-            };
-        }
+        call.state = match &attempt.outcome {
+            MacroExpansionAttemptOutcome::WaitingForImports => {
+                BangMacroCallState::WaitingForImports
+            }
+            MacroExpansionAttemptOutcome::RecursionLimitReached => {
+                BangMacroCallState::RecursionLimitReached
+            }
+            _ => BangMacroCallState::Complete,
+        };
 
         let syntax = match attempt.outcome {
             MacroExpansionAttemptOutcome::Complete
@@ -208,6 +224,7 @@ pub(crate) fn apply_expansion_attempts(
 
 /// One inspected macro directive and the work or output still to apply.
 pub(crate) struct MacroExpansionAttempt {
+    notes: Vec<crate::ExpanderInputNote>,
     call_id: usize,
     macro_name: Option<String>,
     origin: GeneratedOrigin,
@@ -285,7 +302,12 @@ impl MacroExpansionAttempt {
         path_text: &str,
     ) -> Self {
         let arm = call.args.as_ref().and_then(|args| {
-            SelectedCfgArm::select(call.builtin.as_ref(), args, state.cfg_evaluator())
+            SelectedCfgArm::select(
+                call.builtin.as_ref(),
+                args,
+                state.cfg_evaluator(),
+                state.macro_expansions[call_id].expansion_origin,
+            )
         });
         let (outcome, record) = match arm {
             Some(SelectedCfgArm::Lowered(items)) => (
@@ -321,24 +343,16 @@ impl MacroExpansionAttempt {
     ) -> Self {
         record.record(macro_name.as_deref().unwrap_or("<unknown>"));
         Self {
+            notes: Vec::new(),
             call_id,
             macro_name,
-            origin: GeneratedOrigin {
-                module: call.module,
-                source: call.source,
-                file_id: call.file_id,
-                call_site: call.call_site,
-                forwarding: call.forwarding.clone(),
-                order: call.order.clone(),
-                dollar_crate: None,
-                parent_call: call_id,
-                module_file_context: Arc::clone(&call.module_file_context),
-            },
+            origin: GeneratedOrigin::for_call(call_id, call, None),
             outcome,
         }
     }
 
     fn for_call<E>(
+        db: &rg_source::QueryContext<'_>,
         env: &E,
         runtime: &mut MacroExpansionRuntime,
         state: &CrateBuilder,
@@ -378,13 +392,16 @@ impl MacroExpansionAttempt {
 
         // Stop only calls that would expand items. A lookup miss still waits for imports, while
         // unsupported macros finish through their ordinary handling below.
-        let expands_items = !resolved.definition.is_proc_macro()
+        let expander_def = resolved.definition.expander_definition(db)?;
+        let expands_items = (!resolved.definition.is_proc_macro() || expander_def.is_some())
             && matches!(
                 resolved.definition.data.builtin,
                 None | Some(BuiltinMacroKind::Include | BuiltinMacroKind::CfgSelect)
             );
         if expands_items
-            && state.macro_directives[call_id].reaches_recursion_limit(&state.macro_directives)
+            && state.macro_expansions[call_id]
+                .origin
+                .reaches_recursion_limit(&state.macro_expansions)
         {
             return Ok(Self::new(
                 call_id,
@@ -395,6 +412,13 @@ impl MacroExpansionAttempt {
             ));
         }
 
+        if state.macro_expansions[call_id]
+            .expansion_origin
+            .is_from_proc_expander()
+            && resolved.definition.data.builtin == Some(BuiltinMacroKind::Include)
+        {
+            return Ok(Self::skipped(call_id, call));
+        }
         if let Some(kind) = resolved.definition.data.builtin {
             return Ok(Self::builtin(
                 kind,
@@ -405,9 +429,44 @@ impl MacroExpansionAttempt {
                 macro_source_file_resolutions,
             ));
         }
+        if let Some(expander_def) = expander_def {
+            let expanded = runtime.expand_proc_macro(
+                resolved.definition.def_ref,
+                &expander_def,
+                rg_proc_macro_expander::ExpanderInput::Function(args),
+                call.call_site,
+                Some(state.cfg_evaluator()),
+            );
+            let (syntax, notes) = if let Some(mut result) = expanded {
+                let notes = crate::ExpanderInputNote::item_notes(
+                    db,
+                    rg_ir_model::ModuleRef::krate(state.crate_ref, call.module),
+                    call.call_site,
+                    call.forwarding.as_ref(),
+                    resolved.definition.def_ref,
+                    std::mem::take(&mut result.notes),
+                )?;
+                (result.syntax(ExpansionParseKind::Items), notes)
+            } else {
+                (None, Vec::new())
+            };
+            let mut attempt = Self::new(
+                call_id,
+                call,
+                Some(path_text.to_owned()),
+                syntax.map_or(
+                    MacroExpansionAttemptOutcome::Complete,
+                    MacroExpansionAttemptOutcome::Generated,
+                ),
+                MacroExpansionAttemptRecord::Expander,
+            );
+            attempt.notes = notes;
+            attempt.origin.dollar_crate = Some(resolved.definition.data.dollar_crate);
+            return Ok(attempt);
+        }
         if resolved.definition.is_proc_macro() {
-            // Proc macros stay visible for lookup, but executing compiler plugin code is outside
-            // DefMap construction. Treat the call as complete so later import waves do not retry it.
+            // Keep the macro visible for lookup. With no matching expander, later import
+            // waves would only retry the same call.
             return Ok(Self::skipped(call_id, call));
         }
 
@@ -415,6 +474,7 @@ impl MacroExpansionAttempt {
         // visibility policy, while the runtime owns compilation, expansion caching, and pending
         // worker-pool jobs.
         let prepared_expansion = runtime.prepare_expansion(MacroExpansionRequest {
+            expansion_origin: state.macro_expansions[call_id].expansion_origin,
             def_ref: resolved.definition.def_ref,
             definition: resolved
                 .definition
@@ -506,6 +566,7 @@ impl MacroExpansionAttempt {
 /// Each attempt has one classification. Declarative calls also carry the runtime's compile and
 /// expansion-cache records; worker results are recorded later when execution finishes.
 enum MacroExpansionAttemptRecord {
+    Expander,
     Skipped,
     RecursionLimitReached,
     Unresolved,
@@ -529,6 +590,7 @@ impl MacroExpansionAttemptRecord {
                 metric::MACRO_CALLS_SKIPPED_BY_LIMIT.inc();
                 return;
             }
+            Self::Expander => return,
             Self::Skipped => {
                 metric::MACRO_CALLS_SKIPPED.inc();
                 return;

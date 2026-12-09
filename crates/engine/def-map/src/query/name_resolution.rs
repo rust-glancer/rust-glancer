@@ -487,6 +487,20 @@ impl<E: CrateResolutionEnv + ?Sized> NameResolver<'_, E> {
         Ok(())
     }
 
+    /// Attributes and derives use the macro namespace without textual bang-macro scoping.
+    pub fn attribute_binding(
+        &self,
+        module: ModuleRef,
+        path: &Path,
+    ) -> Result<Option<NameBinding>, ReadError> {
+        if let Some(name) = path.relative_single_name() {
+            let bindings = self.visible_unqualified_macro_bindings(module, [module], name)?;
+            Ok(bindings.module_scope.or(bindings.standard_prelude))
+        } else {
+            self.macro_binding(module, path)
+        }
+    }
+
     /// Return the selected macro binding when it is visible to the caller.
     pub fn visible_macro_binding(
         &self,

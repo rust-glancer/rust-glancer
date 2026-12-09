@@ -211,7 +211,7 @@ impl DeriveMacroCall {
     /// without losing the original range of each path, including a renamed import.
     /// The expansion's defining crate gives a path like `$crate::Duplicate` its root;
     /// ordinary source lowering has no such origin.
-    fn parse_paths(
+    pub fn parse_paths(
         tokens: ast::TokenTree,
         dollar_crate: Option<CrateRef>,
     ) -> impl Iterator<Item = (Path, TextRange)> {

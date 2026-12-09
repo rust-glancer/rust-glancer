@@ -34,6 +34,7 @@ pub(super) fn collect_crate(
     root_file_id: FileId,
     edition: RustEdition,
     cfg_options: CfgOptions,
+    expanders_in_dependencies: bool,
     item_tree_package: &ItemTrees,
     roots: HashMap<Name, ModuleRef>,
     known_module_files: Arc<KnownModuleFiles>,
@@ -56,6 +57,9 @@ pub(super) fn collect_crate(
     root.user_facing_attrs = root_file.user_facing_attrs;
     let root_module = builder.alloc_module(root);
     let mut state = CrateBuilder {
+        expanders_in_dependencies,
+        expander_work: Default::default(),
+        pending_expander_items: Vec::new(),
         crate_ref,
         crate_name: target.name.clone(),
         root_module,
@@ -69,7 +73,7 @@ pub(super) fn collect_crate(
         prelude: None,
         member_inputs: HashMap::new(),
         macro_scopes: MacroScopeData::default(),
-        macro_directives: Vec::new(),
+        macro_expansions: Vec::new(),
         macro_source_file_requests: Vec::new(),
         pending_generated_modules: Vec::new(),
         pending_includes: Vec::new(),

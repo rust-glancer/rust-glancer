@@ -78,6 +78,7 @@ impl CrateData {
                 manifest.root,
                 package.edition(db)?,
                 package.cfg(db)?.as_ref().clone(),
+                package.expanders_in_dependencies(db)?,
                 sources.trees(),
                 roots
                     .iter()
@@ -106,7 +107,7 @@ impl CrateData {
 }
 
 pub(super) struct TargetCrateSources<'db> {
-    db: &'db rg_source::QueryContext<'db>,
+    pub(super) db: &'db rg_source::QueryContext<'db>,
     package: PackageSlot,
     trees: ItemTrees,
     module_paths: BTreeMap<NativeOsString, FileId>,

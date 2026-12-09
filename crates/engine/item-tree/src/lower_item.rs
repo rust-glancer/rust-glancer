@@ -3,7 +3,7 @@
 use rg_ir_model::{CrateRef, FileId};
 use rg_syntax::{
     AstNode as _, TextRange,
-    ast::{self, HasModuleItem as _},
+    ast::{self, HasAttrs as _, HasModuleItem as _},
 };
 use rg_text::Name;
 use rg_tt::Span as TtSpan;
@@ -40,6 +40,47 @@ pub struct ItemLowering<'a> {
 }
 
 impl ItemLowering<'_> {
+    /// Compiler attributes and derives already have their own lowering. Other paths can
+    /// resolve to proc macros, including an unqualified name imported with an alias.
+    pub fn may_be_macro_attribute(meta: ast::Meta) -> bool {
+        if let ast::Meta::CfgAttrMeta(attr) = meta {
+            return attr.metas().any(Self::may_be_macro_attribute);
+        }
+        meta.path().is_some()
+            && !meta.simple_name().is_some_and(|name| {
+                matches!(
+                    name.as_str(),
+                    "derive"
+                        | "cfg"
+                        | "doc"
+                        | "allow"
+                        | "warn"
+                        | "deny"
+                        | "forbid"
+                        | "expect"
+                        | "inline"
+                        | "cold"
+                        | "repr"
+                        | "test"
+                        | "bench"
+                        | "ignore"
+                        | "should_panic"
+                        | "must_use"
+                        | "deprecated"
+                        | "non_exhaustive"
+                        | "track_caller"
+                        | "path"
+                        | "macro_use"
+                        | "macro_export"
+                        | "proc_macro"
+                        | "proc_macro_attribute"
+                        | "proc_macro_derive"
+                        | "automatically_derived"
+                        | "rustc_builtin_macro"
+                )
+            })
+    }
+
     /// Visit child declarations before lowering the parent header. Each child gets its own
     /// source recording, and the parent refers to it by its allocated item ID.
     pub fn lower_children(
@@ -229,6 +270,10 @@ impl ItemLowering<'_> {
                 name_location,
                 visibility: VisibilityLevel::from_ast(&visibility, ()),
                 cfg,
+                has_macro_attribute: item
+                    .attrs()
+                    .filter_map(|attr| attr.meta())
+                    .any(Self::may_be_macro_attribute),
                 lang_item,
                 docs,
                 user_facing_attrs,

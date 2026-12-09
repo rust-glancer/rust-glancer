@@ -10,24 +10,28 @@ use std::{
     sync::Arc,
 };
 
+use anyhow::Context as _;
 use rg_cfg_eval::{CfgEvaluator, CfgOptions};
 use rg_ir_model::{CrateRef, DefId, FileId, ModuleId, ModuleRef};
+use rg_item_tree::{ItemNode, ItemTreeRef, ItemTrees};
+use rg_macro_runtime::ExpansionOrigin;
 use rg_parse::ModuleFileContext;
 use rg_std::NativeOsString;
 use rg_text::{Name, RustEdition};
+use rg_tt::Span as TtSpan;
 use rg_workspace::TargetKind;
 
 use super::{
     macros::{
-        AssociatedItemInput, AssociatedItemOwner, MacroCallOrigin, MacroCallSite, MacroDirective,
-        MacroDirectiveState, MacroScopeData, PendingGeneratedModule, PendingInclude,
-        PendingMacroExpansionLimitReport,
+        AssociatedItemInput, AssociatedItemOwner, BangMacroCall, BangMacroCallState,
+        ItemMacroExpansion, ItemMacroInvocation, MacroCallOrigin, MacroCallSite, MacroScopeData,
+        PendingGeneratedModule, PendingInclude, PendingMacroExpansionLimitReport,
     },
     output::CrateBuildOutput,
 };
 use crate::{
-    CrateData, DefMapBuilder, GeneratedItemStore, ItemScopeBuilder, MacroExpansionLimitReport,
-    MacroSourceFileRequest, NameBinding, Namespace,
+    CrateData, DefMapBuilder, GeneratedItemStore, ItemScopeBuilder, ItemSource, ItemSourceKind,
+    MacroExpansionLimitReport, MacroSourceFileRequest, NameBinding, Namespace,
 };
 
 /// Collects one crate's declarations and build-only macro work before freezing.
@@ -35,6 +39,9 @@ use crate::{
 /// The DefMap builder owns each module's structure, direct declarations, and resolved imports.
 /// Crate-wide context and pending macro work stay here.
 pub(crate) struct CrateBuilder {
+    pub(super) expander_work: HashMap<usize, usize>,
+    pub(super) pending_expander_items: Vec<super::macros::ExpanderItem>,
+    pub(super) expanders_in_dependencies: bool,
     pub(crate) crate_ref: CrateRef,
     pub(crate) crate_name: String,
     pub(crate) root_module: ModuleId,
@@ -53,7 +60,7 @@ pub(crate) struct CrateBuilder {
     pub(crate) prelude: Option<ModuleRef>,
     pub(crate) member_inputs: HashMap<AssociatedItemOwner, AssociatedItemInput>,
     pub(crate) macro_scopes: MacroScopeData,
-    pub(crate) macro_directives: Vec<MacroDirective>,
+    pub(crate) macro_expansions: Vec<ItemMacroExpansion>,
     /// Requests from the latest expansion batch, cleared after source loading.
     pub(crate) macro_source_file_requests: Vec<MacroSourceFileRequest>,
     /// Generated module declarations waiting for the project boundary to capture their files.
@@ -68,15 +75,42 @@ pub(crate) struct CrateBuilder {
 }
 
 impl CrateBuilder {
+    /// A derive can come from a source file or from another macro's output. Keep the original
+    /// item-tree source alongside the item so the generated impl retains its source provenance.
+    pub(crate) fn source_item<'a>(
+        &'a self,
+        package: &'a ItemTrees,
+        source: ItemSource,
+    ) -> anyhow::Result<Option<(&'a ItemNode, ItemTreeRef)>> {
+        let (item, origin_source) = match source.kind {
+            ItemSourceKind::ItemTree(source) => (package.item(source), source),
+            ItemSourceKind::Generated(source) => {
+                let source_data = self
+                    .generated_items
+                    .source(source.source())
+                    .context("fetch generated macro owner")?;
+                (self.generated_items.item(source), source_data.origin_source)
+            }
+            ItemSourceKind::Synthetic(_) | ItemSourceKind::Body(_) => return Ok(None),
+        };
+        Ok(item.map(|item| (item, origin_source)))
+    }
+
     /// Move settled data into the result and discard build-only work queues.
     /// Generated declarations remain separate because Semantic IR still needs their item syntax.
     /// Deferred owners retain the textual scope needed to resolve their unexpanded member calls.
     pub(crate) fn finish(mut self, package_name: &str) -> CrateBuildOutput {
-        for directive in &self.macro_directives {
-            if !directive.has_copy_coverage && directive.call.forwarding.is_none() {
-                self.generated_items
-                    .record_unverified_call(directive.call.call_site);
-            }
+        for expansion in &self.macro_expansions {
+            let site = match &expansion.invocation {
+                ItemMacroInvocation::Bang(call) => {
+                    if call.has_copy_coverage || call.site.forwarding.is_some() {
+                        continue;
+                    }
+                    call.site.call_site
+                }
+                ItemMacroInvocation::AttributeOrDerive { site, .. } => *site,
+            };
+            self.generated_items.record_unverified_call(site);
         }
         let macro_expansion_limit =
             self.macro_expansion_limit
@@ -129,13 +163,70 @@ impl CrateBuilder {
             .expect("proc-macro root scope exists") = scope;
     }
 
+    /// Charge all descendants of the same written call together. The fixed charge bounds
+    /// the number of tiny expansions; the byte charge bounds large copies.
+    pub(crate) fn reserve_expander_work(&mut self, mut call: usize, cost: usize) -> bool {
+        while let MacroCallOrigin::Generated { parent_call } = self.macro_expansions[call].origin {
+            call = parent_call;
+        }
+        let spent = self.expander_work.entry(call).or_default();
+        *spent = spent.saturating_add(cost);
+        *spent <= 1024 * 1024
+    }
+
     pub(crate) fn push_macro_call(&mut self, call: MacroCallSite, origin: MacroCallOrigin) {
-        self.macro_directives.push(MacroDirective {
-            call,
+        let expansion_origin = origin.expansion_origin(&self.macro_expansions);
+        let state = if self.reserve_generated_call(origin) {
+            BangMacroCallState::Pending
+        } else {
+            BangMacroCallState::RecursionLimitReached
+        };
+        self.macro_expansions.push(ItemMacroExpansion {
+            invocation: ItemMacroInvocation::Bang(BangMacroCall {
+                site: call,
+                state,
+                has_copy_coverage: false,
+            }),
             origin,
-            state: MacroDirectiveState::Pending,
-            has_copy_coverage: false,
+            expansion_origin,
         });
+    }
+
+    /// An attribute or derive already has its output. Record its place in the ancestry so
+    /// calls emitted by that output inherit the same limits and source-editing rules.
+    pub(crate) fn record_expander_output(
+        &mut self,
+        name: String,
+        site: TtSpan,
+        origin: MacroCallOrigin,
+    ) -> Option<usize> {
+        let limit_reached = !self.reserve_generated_call(origin)
+            || origin.reaches_recursion_limit(&self.macro_expansions);
+        let id = self.macro_expansions.len();
+        self.macro_expansions.push(ItemMacroExpansion {
+            invocation: ItemMacroInvocation::AttributeOrDerive {
+                name,
+                site,
+                limit_reached,
+            },
+            origin,
+            expansion_origin: ExpansionOrigin::ProcExpander,
+        });
+        (!limit_reached).then_some(id)
+    }
+
+    fn reserve_generated_call(&mut self, origin: MacroCallOrigin) -> bool {
+        const GENERATED_CALL_COST: usize = 4096;
+        match origin {
+            MacroCallOrigin::Generated { parent_call }
+                if self.macro_expansions[parent_call]
+                    .expansion_origin
+                    .is_from_proc_expander() =>
+            {
+                self.reserve_expander_work(parent_call, GENERATED_CALL_COST)
+            }
+            _ => true,
+        }
     }
 
     pub(crate) fn cfg_evaluator(&self) -> CfgEvaluator<'_> {

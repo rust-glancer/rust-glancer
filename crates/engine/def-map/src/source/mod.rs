@@ -8,18 +8,15 @@
 //! If a reader later needs to lower a function or initializer, it can reopen that item from the
 //! saved expansion tokens.
 
-mod expansion;
-mod generated;
-mod generated_bodies;
-
 use rg_arena::ArenaId;
 use rg_ir_model::{BodyRef, CrateRef, FileId, ImplId, SourceLocation, Span, TraitId};
 use rg_item_tree::{ItemTreeId, ItemTreeRef};
 use rg_std::{MemorySize, Shrink};
 use wincode::{SchemaRead, SchemaWrite};
 
-pub(crate) use self::{expansion::GeneratedItemExpansion, generated::GeneratedSourceData};
-pub use self::{
+use super::{MacroCopyRef, MacroExpansionRef};
+pub use crate::source::{
+    expander_read::{ExpanderInputNote, ExpanderRead, ExpanderReadTarget},
     expansion::ItemMacroCopySource,
     generated::{
         GeneratedExpansionLocations, GeneratedItemStore, GeneratedLocation, GeneratedLocations,
@@ -27,7 +24,12 @@ pub use self::{
     },
     generated_bodies::GeneratedBodySyntax,
 };
-use crate::{MacroCopyRef, MacroExpansionRef};
+pub(crate) use crate::source::{expansion::GeneratedItemExpansion, generated::GeneratedSourceData};
+
+pub(crate) mod expander_read;
+mod expansion;
+mod generated;
+mod generated_bodies;
 
 /// A resolved occurrence and the expansion copy that produced it, when tracked.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

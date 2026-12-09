@@ -88,6 +88,8 @@ pub struct ItemNode {
     pub visibility: VisibilityLevel,
     /// Target-dependent cfg gates attached to the item.
     pub cfg: CfgExpr,
+    /// A possibly active attribute needs macro-namespace lookup before publishing this owner.
+    pub has_macro_attribute: bool,
     /// Recognized compiler identity from a language-item or diagnostic-item attribute.
     pub lang_item: Option<LangItem>,
     /// User-facing documentation lowered from doc comments or `#[doc = "..."]`.
@@ -101,6 +103,14 @@ pub struct ItemNode {
 }
 
 impl ItemNode {
+    pub fn has_derive_calls(&self) -> bool {
+        match &self.kind {
+            ItemKind::Struct(item) => !item.derives.calls.is_empty(),
+            ItemKind::Enum(item) => !item.derives.calls.is_empty(),
+            _ => false,
+        }
+    }
+
     /// Creates a fully-populated item node from already-lowered parts.
     pub fn new(
         kind: ItemKind,
@@ -117,6 +127,7 @@ impl ItemNode {
             name_location,
             visibility,
             cfg: CfgExpr::default(),
+            has_macro_attribute: false,
             lang_item: None,
             docs,
             user_facing_attrs: UserFacingAttrs::default(),
