@@ -138,6 +138,18 @@ impl<'db> ItemSourceView<'db> {
         Ok(inputs.token_span(location.origin))
     }
 
+    pub fn expander_input_store(
+        db: &'db QueryContext<'db>,
+        krate: CrateRef,
+        store: ItemStoreId,
+    ) -> ajika::Result<&'db GeneratedSourceStore> {
+        if store == ItemStoreId::Scope {
+            Self::generated_sources(db, krate, GeneratedSourceStoreId::Target)
+        } else {
+            Self::member_sources(db, krate, store)
+        }
+    }
+
     fn generated_sources(
         db: &'db QueryContext<'db>,
         krate: CrateRef,

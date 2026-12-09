@@ -16,7 +16,7 @@ use wincode::{SchemaRead, SchemaWrite};
 
 use super::{MacroCopyRef, MacroExpansionRef};
 pub use crate::source::{
-    expander_read::{ExpanderInputNote, ExpanderRead, ExpanderReadTarget},
+    expander_read::{AttributeExpression, ExpanderInputNote, ExpanderRead, ExpanderReadTarget},
     expansion::ItemMacroCopySource,
     generated::{
         GeneratedExpansionLocations, GeneratedItemStore, GeneratedLocation, GeneratedLocations,

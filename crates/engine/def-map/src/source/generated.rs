@@ -310,6 +310,30 @@ pub struct GeneratedSourceStore {
 }
 
 impl GeneratedSourceStore {
+    pub fn expander_body_expressions(
+        &self,
+        db: &QueryContext<'_>,
+        owner: ItemSource,
+    ) -> ajika::Result<Vec<super::AttributeExpression>> {
+        let Some(inputs) = &self.expander_expressions else {
+            return Ok(Vec::new());
+        };
+        let entries = inputs.value_ref(db)?;
+        let start = entries.partition_point(|(source, _)| source.file_id < owner.file_id);
+        let mut expressions = Vec::new();
+        for (source, expr) in entries[start..]
+            .iter()
+            .take_while(|(source, _)| source.file_id == owner.file_id)
+        {
+            if *source == owner
+                && let Some(read) = expr.syntax(db)?
+            {
+                expressions.push(read);
+            }
+        }
+        Ok(expressions)
+    }
+
     pub fn macro_copy_sources<'db>(
         &self,
         db: &'db QueryContext<'db>,

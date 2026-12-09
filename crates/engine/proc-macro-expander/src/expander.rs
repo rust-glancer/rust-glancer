@@ -13,7 +13,10 @@ use rg_tt::{
     tt::{Delimiter, DelimiterKind, TopSubtreeBuilder},
 };
 
-use crate::{ExpanderDefinition, ExpanderNote, ReadRole, language::Arm, reads::ParsedReads, tokens};
+use crate::{
+    BodyExpansionSyntax, ExpanderDefinition, ExpanderNote, ReadRole, language::Arm,
+    reads::ParsedReads, tokens,
+};
 
 /// The tokens available to a rule at one call. A function-like macro gets the
 /// contents of its delimiters, and a derive gets the annotated declaration.
@@ -161,5 +164,24 @@ impl ProcExpander {
             }));
         }
         Ok(None)
+    }
+
+    /// Prepare a function-like call for body lowering. For an unfinished expression
+    /// such as `query!("...", user.)`, completion can still use the receiver if the
+    /// rule identifies that argument as an expression.
+    pub fn body_syntax(
+        &self,
+        input: &TopSubtree,
+        site: Span,
+        cfg: Option<CfgEvaluator<'_>>,
+        position: ExpansionParseKind,
+    ) -> Result<Option<BodyExpansionSyntax>> {
+        if let Some(expanded) = self.expand(ExpanderInput::Function(input), site, cfg)?
+            && let Some(syntax) = BodyExpansionSyntax::from_expansion(expanded, site, position)
+        {
+            return Ok(Some(syntax));
+        }
+
+        BodyExpansionSyntax::recover_member(self, input, site, cfg, position)
     }
 }

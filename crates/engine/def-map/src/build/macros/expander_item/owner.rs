@@ -2,13 +2,14 @@ use std::collections::HashSet;
 
 use anyhow::Result;
 use rg_cfg_eval::CfgEvaluator;
-use rg_ir_model::{CrateRef, FileId, PackageSlot, Span};
+use rg_ir_model::{BodySource, CrateRef, FileId, PackageSlot, Span};
 use rg_macro_runtime::{ExpansionParseKind, ExpansionSyntax};
 use rg_source::QueryContext;
 use rg_syntax::{
     AstNode as _, TextRange,
     ast::{self, HasAttrs as _},
 };
+use rg_text::RustEdition;
 use rg_tt::{
     Span as TtSpan, TokenOrigins, TokenOwner, TopSubtree,
     span::ExpanderInputSource,
@@ -38,6 +39,24 @@ pub(crate) struct OwnerSyntax {
 }
 
 impl OwnerSyntax {
+    pub(super) fn written_function(
+        function: ast::Fn,
+        source: BodySource,
+        krate: CrateRef,
+        edition: RustEdition,
+    ) -> Self {
+        Self {
+            item: ast::Item::Fn(function),
+            file: source.file_id,
+            origin: OwnerOrigin::Written(ExpanderInputSource::new(
+                krate.package.0 as u32,
+                source.file_id.as_raw(),
+                source.span.start,
+                rg_parse::syntax_edition(edition),
+            )),
+        }
+    }
+
     pub(crate) fn open(
         source: ItemSource,
         location: rg_ir_model::SourceId,

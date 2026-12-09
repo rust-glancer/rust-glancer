@@ -7,8 +7,8 @@ use rg_std::{MemorySize, Shrink};
 use wincode::{SchemaRead, SchemaWrite};
 
 use super::{
-    BindingData, BodyMacroCallData, BodyOwner, BodySourceItems, ExprData, ExprKind, PatData,
-    PatKind, ScopeData, StmtData, StmtKind,
+    BindingData, BodyMacroCallData, BodyMacros, BodyOwner, BodySourceItems, ExprData, ExprKind,
+    PatData, PatKind, ScopeData, StmtData, StmtKind,
 };
 
 /// Frozen structural IR for a function, const, or static initializer.
@@ -27,7 +27,7 @@ pub struct BodyData {
     fallback_module: ModuleRef,
     source: SourceId,
     source_items: BodySourceItems,
-    macro_calls: Vec<BodyMacroCallData>,
+    macros: Option<Box<BodyMacros>>,
     param_scope: ScopeId,
     root_expr: ExprId,
     function_params: Vec<FunctionParamData>,
@@ -55,7 +55,7 @@ impl BodyData {
         fallback_module: ModuleRef,
         source: SourceId,
         source_items: BodySourceItems,
-        macro_calls: Vec<BodyMacroCallData>,
+        macros: BodyMacros,
         param_scope: ScopeId,
         root_expr: ExprId,
         function_params: Vec<FunctionParamData>,
@@ -78,7 +78,8 @@ impl BodyData {
             fallback_module,
             source,
             source_items,
-            macro_calls,
+            macros: (!macros.calls.is_empty() || !macros.reads.is_empty())
+                .then(|| Box::new(macros)),
             param_scope,
             root_expr,
             function_params,
@@ -114,7 +115,11 @@ impl BodyData {
     }
 
     pub fn macro_calls(&self) -> &[BodyMacroCallData] {
-        &self.macro_calls
+        self.macros.as_deref().map_or(&[], |macros| &macros.calls)
+    }
+
+    pub(crate) fn macro_reads(&self) -> &[ExprId] {
+        self.macros.as_deref().map_or(&[], |macros| &macros.reads)
     }
 
     pub fn param_scope(&self) -> ScopeId {
@@ -376,7 +381,7 @@ mod tests {
             owner_module,
             source(),
             BodySourceItems::default(),
-            Vec::new(),
+            Default::default(),
             param_scope,
             root_expr,
             vec![FunctionParamData {

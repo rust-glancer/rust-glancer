@@ -5,23 +5,26 @@
 //! Body lowering turns the generated syntax into Body IR; source queries can inspect it
 //! directly when they only need the locations of copied input tokens.
 
-use std::{cell::Cell, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+    sync::Arc,
+};
 
 use anyhow::Context as _;
 use rg_ir_model::{BuiltinMacroExprKind, CrateRef, DefMapRef, ModuleId, ModuleRef, Path};
 use rg_item_tree::BuiltinMacroKind;
-use rg_macro_runtime::{CfgSelect, ExpansionParseKind, ExpansionSyntax, MacroExpansionRuntime};
+use rg_macro_runtime::{
+    CfgSelect, ExpansionOrigin, ExpansionParseKind, ExpansionSyntax, MacroExpansionRuntime,
+};
+use rg_proc_macro_expander::ExpanderDefinition;
+use rg_source::QueryContext;
 use rg_syntax::{AstNode, Parse, SyntaxNode, ast};
 use rg_text::Name;
 
-use crate::{DefMapQuery, DefinitionReader, MacroDefinitionView, NameResolutionEnv};
-
-mod call;
-mod expanded;
-mod fragments;
-
 use self::call::{BodyMacroCallee, BodyMacroInvocation, ResolvedBodyMacroCall};
-pub use self::{
+use super::{DefMapQuery, DefinitionReader, MacroDefinitionView, NameResolutionEnv};
+pub use crate::body_macros::{
     call::{BodyMacroCallOrigin, BodyMacroCallSite},
     expanded::{
         BodyMacroExpansionOutcome, BodyMacroExprExpansion, BodyMacroExprExpansionOutcome,
@@ -31,20 +34,29 @@ pub use self::{
     fragments::CopiedArgumentFragments,
 };
 
+mod call;
+mod expanded;
+mod fragments;
+
 const BODY_MACRO_EXPANSION_DEPTH_LIMIT: usize = 64;
 
-/// Keeps a nested expansion's depth active while its generated syntax is lowered.
-///
-/// Keep this guard alive while visiting the generated syntax: it may contain another macro call.
-/// Dropping the guard restores the previous depth, including when visiting stops early.
+/// A deferred local function resumes at the depth where it was declared. Its calls also
+/// count toward the same expander limit as calls already visited in its parent or siblings.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct BodyMacroExpansionState {
+    depth: usize,
+    expander_descendants: Rc<Cell<usize>>,
+}
+
+/// Restore the enclosing expansion after lowering one call and all its immediate output.
 pub struct BodyMacroExpansionScope {
-    depth: Rc<Cell<usize>>,
-    previous: usize,
+    state: Rc<RefCell<BodyMacroExpansionState>>,
+    previous: BodyMacroExpansionState,
 }
 
 impl Drop for BodyMacroExpansionScope {
     fn drop(&mut self) {
-        self.depth.set(self.previous);
+        self.state.replace(self.previous.clone());
     }
 }
 
@@ -53,41 +65,59 @@ impl Drop for BodyMacroExpansionScope {
 /// Declarative macros return generated syntax. Compiler builtins use the same lookup path, but
 /// dispatch to builtin behavior after resolution proves that the callee is a builtin definition.
 pub struct BodyMacroExpander<'db, 'txn> {
+    db: &'txn QueryContext<'db>,
     def_maps: &'txn DefinitionReader<'db>,
     runtime: MacroExpansionRuntime,
-    depth: Rc<Cell<usize>>,
+    state: Rc<RefCell<BodyMacroExpansionState>>,
 }
 
 impl<'db, 'txn> BodyMacroExpander<'db, 'txn> {
-    pub fn new(def_maps: &'txn DefinitionReader<'db>) -> Self {
+    pub fn new(db: &'txn QueryContext<'db>, def_maps: &'txn DefinitionReader<'db>) -> Self {
         Self {
+            db,
             def_maps,
             runtime: MacroExpansionRuntime::default(),
-            depth: Rc::new(Cell::new(0)),
+            state: Rc::default(),
         }
     }
 
     /// Enter one expansion level, or stop at the recursion limit.
     /// Hold the returned guard until all nested calls in this expansion have been visited.
     pub fn expansion_scope(&self) -> Option<BodyMacroExpansionScope> {
-        let depth = self.depth.get();
-        if depth >= BODY_MACRO_EXPANSION_DEPTH_LIMIT {
+        let mut state = self.expansion_state();
+        if state.depth >= BODY_MACRO_EXPANSION_DEPTH_LIMIT {
             return None;
         }
-        Some(self.resume_expansion(depth + 1))
+        state.depth += 1;
+        Some(self.resume_expansion(state))
     }
 
-    pub fn expansion_depth(&self) -> usize {
-        self.depth.get()
+    pub fn expansion_state(&self) -> BodyMacroExpansionState {
+        self.state.borrow().clone()
     }
 
-    /// Restore the depth of a deferred body until its lowering finishes.
-    pub fn resume_expansion(&self, depth: usize) -> BodyMacroExpansionScope {
-        let previous = self.depth.replace(depth);
+    pub fn resume_expansion(&self, state: BodyMacroExpansionState) -> BodyMacroExpansionScope {
+        let previous = self.state.replace(state);
         BodyMacroExpansionScope {
-            depth: Rc::clone(&self.depth),
+            state: Rc::clone(&self.state),
             previous,
         }
+    }
+
+    /// An expander invoked by ordinary Rust starts a new count. Every call produced by that
+    /// expansion shares it, even if a generated function's body is visited later.
+    fn reserve_expander_call(&self, origin: ExpansionOrigin, callee: &BodyMacroCallee<'_>) -> bool {
+        let mut state = self.state.borrow_mut();
+        if origin.is_from_proc_expander() {
+            let used = state.expander_descendants.get();
+            if used >= rg_macro_runtime::expander_limits::MAX_DESCENDANT_CALLS {
+                return false;
+            }
+            state.expander_descendants.set(used + 1);
+        } else if matches!(callee, BodyMacroCallee::ProcExpander(..)) {
+            state.expander_descendants = Rc::default();
+        }
+        true
     }
 
     /// Resolves one expression-position macro call to generated syntax or a builtin marker.
@@ -103,69 +133,65 @@ impl<'db, 'txn> BodyMacroExpander<'db, 'txn> {
         ast_call: &ast::MacroCall,
     ) -> anyhow::Result<Option<BodyMacroExprExpansionOutcome>> {
         let query = DefMapQuery::new(self.def_maps);
-        let Some(resolved_call) = Self::resolve_body_macro_call(&query, &site, ast_call)? else {
+        let Some(resolved_call) = self.resolve_body_macro_call(&query, &site, ast_call)? else {
             return Ok(None);
         };
         let definition = resolved_call.definition();
+        if !self.reserve_expander_call(site.expansion_origin(), &resolved_call.callee) {
+            return Ok(Some(BodyMacroExpansionOutcome::new(definition, None)));
+        }
 
-        let expansion = match &resolved_call.callee {
-            BodyMacroCallee::Declarative(resolved) => resolved_call
-                .invocation(&site, ast_call)
-                .and_then(|invocation| {
-                    self.expand_declarative_call(&invocation, *resolved, ExpansionParseKind::Expr)
-                })
-                .and_then(|expanded| expanded.cast_root_or_child::<ast::Expr>())
-                .map(BodyMacroExprExpansion::Expanded),
-            BodyMacroCallee::Builtin {
-                kind: BuiltinMacroKind::Expr(kind),
-                ..
-            } => {
-                let arguments = match kind {
-                    BuiltinMacroExprKind::Assert
-                    | BuiltinMacroExprKind::FormatArgs
-                    | BuiltinMacroExprKind::FormatArgsNl => resolved_call
-                        .invocation(&site, ast_call)
-                        .and_then(|invocation| {
-                            let expansion =
-                                ExpansionSyntax::from_builtin_arguments(invocation.args());
-                            ExpandedBodyMacro::from_expansion(
-                                expansion,
-                                invocation.input_sources(),
-                                invocation.call_site(),
-                                site.dollar_crate_for_expansion()?,
-                            )
-                            .cast_root_or_child::<ast::FormatArgsExpr>()
-                        }),
-                    _ => None,
-                };
-                Some(BodyMacroExprExpansion::builtin(
-                    *kind,
-                    arguments,
-                    *kind == BuiltinMacroExprKind::Assert
-                        && site.assert_formats_single_message(ast_call),
-                ))
-            }
-            BodyMacroCallee::Builtin {
-                kind: BuiltinMacroKind::CfgSelect,
-                ..
-            } => resolved_call
-                .invocation(&site, ast_call)
-                .and_then(|invocation| {
-                    Self::expand_cfg_select(&invocation, &site, ExpansionParseKind::Expr)
-                })
-                .and_then(|expanded| expanded.cast_root_or_child::<ast::Expr>())
-                .map(BodyMacroExprExpansion::Expanded),
-            BodyMacroCallee::Builtin {
-                kind:
-                    BuiltinMacroKind::Include
-                    | BuiltinMacroKind::Derive(_)
-                    | BuiltinMacroKind::IgnoredByDefMap
-                    | BuiltinMacroKind::Unsupported,
-                ..
-            } => None,
+        if let BodyMacroCallee::Builtin {
+            kind: BuiltinMacroKind::Expr(kind),
+            ..
+        } = &resolved_call.callee
+        {
+            let arguments = match kind {
+                BuiltinMacroExprKind::Assert
+                | BuiltinMacroExprKind::FormatArgs
+                | BuiltinMacroExprKind::FormatArgsNl => resolved_call
+                    .invocation(&site, ast_call)
+                    .and_then(|invocation| {
+                        let expansion = ExpansionSyntax::from_builtin_arguments(
+                            invocation.args(),
+                            site.expansion_origin(),
+                        )?;
+                        let mapped = ExpandedBodyMacro::from_expansion(
+                            expansion,
+                            invocation.input_sources(),
+                            invocation.call_site(),
+                            site.dollar_crate_for_expansion()?,
+                        );
+                        mapped.cast_root_or_child::<ast::FormatArgsExpr>()
+                    }),
+                _ => None,
+            };
+            let expansion = BodyMacroExprExpansion::builtin(
+                *kind,
+                arguments,
+                *kind == BuiltinMacroExprKind::Assert
+                    && site.assert_formats_single_message(ast_call),
+            );
+            return Ok(Some(BodyMacroExpansionOutcome::new(
+                definition,
+                Some(expansion),
+            )));
+        }
+
+        let Some(expanded) = self.expand_resolved_syntax::<ast::Expr>(
+            &resolved_call,
+            &site,
+            ast_call,
+            ExpansionParseKind::Expr,
+        ) else {
+            return Ok(Some(BodyMacroExpansionOutcome::new(definition, None)));
         };
-
-        Ok(Some(BodyMacroExpansionOutcome::new(definition, expansion)))
+        Ok(Some(BodyMacroExpansionOutcome {
+            definition,
+            expansion: expanded.expansion.map(BodyMacroExprExpansion::Expanded),
+            notes: expanded.notes,
+            reads: expanded.reads,
+        }))
     }
 
     /// Expands one statement-position macro call to generated statement-list syntax.
@@ -212,66 +238,69 @@ impl<'db, 'txn> BodyMacroExpander<'db, 'txn> {
         self.expand_call_syntax_as(&site, call, ExpansionParseKind::Type)
     }
 
-    /// Unlike `expand_expr_call`, this does not classify expression builtins. It only expands
-    /// declarative macros plus `cfg_select!` when a caller provides cfg context.
+    /// Statements, patterns and types all consume generated syntax in their own position.
     fn expand_call_syntax_as<N: AstNode>(
         &mut self,
         site: &BodyMacroCallSite<'_>,
         call: &ast::MacroCall,
         parse_kind: ExpansionParseKind,
     ) -> anyhow::Result<Option<BodyMacroExpansionOutcome<ExpandedBodyMacro<N>>>> {
-        let Some(outcome) = self.expand_call_syntax(site, call, parse_kind)? else {
+        let query = DefMapQuery::new(self.def_maps);
+        let Some(resolved) = self.resolve_body_macro_call(&query, site, call)? else {
             return Ok(None);
         };
-
-        Ok(Some(BodyMacroExpansionOutcome::new(
-            outcome.definition,
-            outcome
-                .expansion
-                .and_then(|expanded| expanded.cast_root_or_child::<N>()),
-        )))
+        let empty = BodyMacroExpansionOutcome::new(resolved.definition(), None);
+        if !self.reserve_expander_call(site.expansion_origin(), &resolved.callee) {
+            return Ok(Some(empty));
+        }
+        Ok(Some(
+            self.expand_resolved_syntax(&resolved, site, call, parse_kind)
+                .unwrap_or(empty),
+        ))
     }
 
-    fn expand_call_syntax(
+    /// Once lookup and the recursion check succeed, all four body positions expand
+    /// the same invocation and keep its original input spans.
+    fn expand_resolved_syntax<N: AstNode>(
         &mut self,
+        resolved: &ResolvedBodyMacroCall<'_>,
         site: &BodyMacroCallSite<'_>,
-        ast_call: &ast::MacroCall,
+        call: &ast::MacroCall,
         parse_kind: ExpansionParseKind,
-    ) -> anyhow::Result<Option<BodyMacroExpansionOutcome<ExpandedBodyMacro<Parse<SyntaxNode>>>>>
-    {
-        let query = DefMapQuery::new(self.def_maps);
-        let Some(resolved_call) = Self::resolve_body_macro_call(&query, site, ast_call)? else {
-            return Ok(None);
-        };
-        let definition = resolved_call.definition();
-
-        let expanded = match &resolved_call.callee {
-            BodyMacroCallee::Declarative(resolved) => resolved_call
-                .invocation(site, ast_call)
-                .and_then(|invocation| {
-                    self.expand_declarative_call(&invocation, *resolved, parse_kind)
-                }),
+    ) -> Option<BodyMacroExpansionOutcome<ExpandedBodyMacro<N>>> {
+        let invocation = || resolved.invocation(site, call);
+        let syntax = match &resolved.callee {
+            BodyMacroCallee::ProcExpander(definition, expander) => {
+                return self.expand_proc_macro_body(
+                    &invocation()?,
+                    site,
+                    *definition,
+                    expander,
+                    parse_kind,
+                );
+            }
+            BodyMacroCallee::Declarative(definition) => self.expand_call_output(
+                &invocation()?,
+                site.expansion_origin(),
+                *definition,
+                parse_kind,
+            )?,
             BodyMacroCallee::Builtin {
                 kind: BuiltinMacroKind::CfgSelect,
                 ..
-            } => resolved_call
-                .invocation(site, ast_call)
-                .and_then(|invocation| Self::expand_cfg_select(&invocation, site, parse_kind)),
-            BodyMacroCallee::Builtin {
-                kind:
-                    BuiltinMacroKind::Expr(_)
-                    | BuiltinMacroKind::Derive(_)
-                    | BuiltinMacroKind::Include
-                    | BuiltinMacroKind::IgnoredByDefMap
-                    | BuiltinMacroKind::Unsupported,
-                ..
-            } => None,
+            } => Self::expand_cfg_select(&invocation()?, site, parse_kind)?,
+            BodyMacroCallee::Builtin { .. } | BodyMacroCallee::ProcMacroWithoutExpander(_) => {
+                return None;
+            }
         };
-
-        Ok(Some(BodyMacroExpansionOutcome::new(definition, expanded)))
+        Some(BodyMacroExpansionOutcome::new(
+            resolved.definition(),
+            syntax.cast_root_or_child::<N>(),
+        ))
     }
 
     fn resolve_body_macro_call<'a>(
+        &self,
         query: &'a DefMapQuery<&DefinitionReader<'_>>,
         site: &BodyMacroCallSite<'_>,
         call: &ast::MacroCall,
@@ -296,6 +325,10 @@ impl<'db, 'txn> BodyMacroExpander<'db, 'txn> {
                 def_ref: resolved.def_ref,
                 kind,
             },
+            None if resolved.is_proc_macro() => match resolved.expander_definition(self.db)? {
+                Some(definition) => BodyMacroCallee::ProcExpander(resolved, definition),
+                None => BodyMacroCallee::ProcMacroWithoutExpander(resolved.def_ref),
+            },
             None => BodyMacroCallee::Declarative(resolved),
         };
 
@@ -313,7 +346,9 @@ impl<'db, 'txn> BodyMacroExpander<'db, 'txn> {
             .arms()
             .iter()
             .find(|arm| cfg.is_predicate_enabled(&arm.predicate))?;
-        let expansion = ExpansionSyntax::from_token_tree(arm.payload.clone(), parse_kind);
+        let expansion = site
+            .expansion_origin()
+            .parse(arm.payload.clone(), parse_kind)?;
 
         Some(ExpandedBodyMacro::from_expansion(
             expansion,
@@ -323,9 +358,71 @@ impl<'db, 'txn> BodyMacroExpander<'db, 'txn> {
         ))
     }
 
-    fn expand_declarative_call(
+    /// Keep typed reads and generated syntax separate until body lowering can put
+    /// both in the caller's lexical scope. Only the generated syntax determines the result.
+    fn expand_proc_macro_body<N: AstNode>(
         &mut self,
         invocation: &BodyMacroInvocation,
+        site: &BodyMacroCallSite<'_>,
+        resolved: MacroDefinitionView<'_>,
+        definition: &Arc<ExpanderDefinition>,
+        position: ExpansionParseKind,
+    ) -> Option<BodyMacroExpansionOutcome<ExpandedBodyMacro<N>>> {
+        let expander = self.runtime.expander(resolved.def_ref, definition)?;
+        let syntax = expander
+            .body_syntax(
+                invocation.args(),
+                invocation.call_site(),
+                site.cfg(),
+                position,
+            )
+            .ok()??;
+        let mapped = |syntax| {
+            ExpandedBodyMacro::from_expansion(
+                syntax,
+                invocation.input_sources(),
+                invocation.call_site(),
+                resolved.data.dollar_crate,
+            )
+        };
+        Some(BodyMacroExpansionOutcome {
+            definition: resolved.def_ref,
+            expansion: syntax
+                .output
+                .map(mapped)
+                .and_then(|output| output.cast_root_or_child::<N>()),
+            notes: syntax
+                .notes
+                .into_iter()
+                .filter_map(|note| {
+                    if !crate::macro_copies::is_argument_origin(invocation.call_site(), note.token)
+                    {
+                        return None;
+                    }
+                    let span = invocation.input_sources().span(note.token)?;
+                    site.source().span.contains_span(span).then(|| {
+                        crate::ExpanderInputNote::new(
+                            site.module(),
+                            site.source().file_id,
+                            span,
+                            resolved.def_ref,
+                            note,
+                        )
+                    })
+                })
+                .collect(),
+            reads: syntax
+                .reads
+                .into_iter()
+                .map(|s| mapped(s).cast_root_or_child::<ast::Expr>())
+                .collect::<Option<Vec<_>>>()?,
+        })
+    }
+
+    fn expand_call_output(
+        &mut self,
+        invocation: &BodyMacroInvocation,
+        expansion_origin: ExpansionOrigin,
         resolved: MacroDefinitionView<'_>,
         parse_kind: ExpansionParseKind,
     ) -> Option<ExpandedBodyMacro<Parse<SyntaxNode>>> {
@@ -333,6 +430,7 @@ impl<'db, 'txn> BodyMacroExpander<'db, 'txn> {
             resolved.def_ref,
             resolved.declarative_definition()?,
             parse_kind,
+            expansion_origin,
         );
         let expansion = self.runtime.expand_now(request)?;
 

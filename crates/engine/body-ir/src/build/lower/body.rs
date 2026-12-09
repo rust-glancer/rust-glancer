@@ -2,8 +2,9 @@
 
 use rg_cfg_eval::CfgEvaluator;
 use rg_def_map::{
-    BodyMacroCallOrigin, BodyMacroExprExpansion, CopiedArgumentFragments, ExpandedBodyMacro,
-    GeneratedBodySyntax, MacroCopyRef, MacroExpansionRef,
+    AttributeExpression, BodyMacroCallOrigin, BodyMacroExpansionOutcome, BodyMacroExprExpansion,
+    CopiedArgumentFragments, ExpandedBodyMacro, GeneratedBodySyntax, MacroCopyRef,
+    MacroExpansionRef,
 };
 use rg_ir_model::{CrateRef, ExprId, LocalDefRef, ModuleRef, ScopeId, SourceId, Span};
 use rg_item_tree::{RecordSource, SourceRole};
@@ -61,11 +62,21 @@ impl<'a> BodyLowering<'a> {
         mut self,
         function: ast::Fn,
         body: ast::BlockExpr,
+        reads: Vec<AttributeExpression>,
     ) -> LoweredBodyData {
         // Parameters live in the function's outer lexical scope. The body block gets a child scope
         // so locals do not appear before the function boundary.
         let param_scope = self.builder.alloc_scope(None);
         let function_params = self.lower_params(function.param_list(), param_scope);
+        // Lower reads before entering the body block so a later local cannot shadow a
+        // parameter in #[instrument(fields(value = %value.name()))].
+        for AttributeExpression {
+            source,
+            syntax: read,
+        } in reads
+        {
+            self.lower_macro_read(source, read, param_scope);
+        }
         let root_expr = self.lower_block_expr(body, param_scope);
 
         self.builder.finish(
@@ -254,7 +265,8 @@ impl BodyLowering<'_> {
         let previous = self.generated_context.take();
         // Exact locations can survive parser recovery or an incomplete parent expansion.
         // Keep those locations for navigation and leave copy coverage unknown.
-        let invocation = if !expanded_context.has_parse_errors()
+        let invocation = if !expanded_context.expansion_origin().is_from_proc_expander()
+            && !expanded_context.has_parse_errors()
             && previous
                 .as_ref()
                 .is_none_or(|context| context.invocation.is_some())
@@ -325,7 +337,7 @@ impl BodyLowering<'_> {
                     ),
                     invocation: context.invocation,
                 }),
-                depth: self.macro_expansion.expansion_depth(),
+                expansion_state: self.macro_expansion.expansion_state(),
             },
         );
     }
@@ -335,7 +347,7 @@ impl BodyLowering<'_> {
     /// A nested invocation copied from an argument is still user-written syntax, while helper
     /// invocations introduced by the template stay hidden. Keep the definition selected by
     /// expansion so source queries use the same macro as lowering.
-    pub(super) fn record_source_macro_call(
+    fn record_source_macro_call(
         &mut self,
         call_source: BodySource,
         call: &ast::MacroCall,
@@ -372,6 +384,35 @@ impl BodyLowering<'_> {
         });
     }
 
+    /// Give a captured input its own expression root in the written scope.
+    fn lower_macro_read(
+        &mut self,
+        source: BodySource,
+        read: ExpandedBodyMacro<ast::Expr>,
+        scope: ScopeId,
+    ) {
+        let expr =
+            self.with_expanded_macro(source, read, |this, syntax| this.lower_expr(syntax, scope));
+        self.builder.macros.reads.push(expr);
+    }
+
+    /// Record the source-side results of expansion before lowering any generated Rust.
+    pub(super) fn record_macro_outcome<T>(
+        &mut self,
+        source: BodySource,
+        call: &ast::MacroCall,
+        origin: BodyMacroCallOrigin,
+        scope: ScopeId,
+        outcome: BodyMacroExpansionOutcome<T>,
+    ) -> Option<T> {
+        self.builder.sources.macro_notes.extend(outcome.notes);
+        self.record_source_macro_call(source, call, origin, outcome.definition);
+        for read in outcome.reads {
+            self.lower_macro_read(source, read, scope);
+        }
+        outcome.expansion
+    }
+
     /// Resolve an expression-position macro call from its original source location.
     ///
     /// Example: `let value = make_expr!(input);` expands to syntax and is lowered in the current
@@ -396,10 +437,7 @@ impl BodyLowering<'_> {
             .expand_expr_call(module, call_source, origin.clone(), call)
             .ok()
             .flatten()?;
-        self.record_source_macro_call(call_source, call, origin, outcome.definition);
-        let expansion = outcome.expansion?;
-
-        match expansion {
+        match self.record_macro_outcome(call_source, call, origin, scope, outcome)? {
             BodyMacroExprExpansion::Expanded(expanded) => {
                 // The macro call remains the fallback range for generated syntax. Leaf syntax that
                 // the expansion span map can trace back to invocation input gets a narrower source

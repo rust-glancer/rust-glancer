@@ -21,9 +21,9 @@ pub use self::{
     binding::{NameBinding, NameBindingProvenance, Namespace, NamespaceSet, PerNs, Visibility},
     body_macros::{
         BodyMacroCallOrigin, BodyMacroCallSite, BodyMacroExpander, BodyMacroExpansionOutcome,
-        BodyMacroExpansionScope, BodyMacroExprExpansion, BodyMacroExprExpansionOutcome,
-        BodyMacroPatExpansionOutcome, BodyMacroStmtExpansionOutcome, BodyMacroTypeExpansionOutcome,
-        CopiedArgumentFragments, ExpandedBodyMacro,
+        BodyMacroExpansionScope, BodyMacroExpansionState, BodyMacroExprExpansion,
+        BodyMacroExprExpansionOutcome, BodyMacroPatExpansionOutcome, BodyMacroStmtExpansionOutcome,
+        BodyMacroTypeExpansionOutcome, CopiedArgumentFragments, ExpandedBodyMacro,
     },
     build::{
         AssociatedItemInput, AssociatedItemOwner, CrateBuildOutput, CrateDependencies,
@@ -52,11 +52,11 @@ pub use self::{
         ResolvePathResult,
     },
     source::{
-        BodyItemSourceRef, ExpanderInputNote, ExpanderRead, ExpanderReadTarget,
-        GeneratedBodySyntax, GeneratedExpansionLocations, GeneratedItemRef, GeneratedItemStore,
-        GeneratedLocation, GeneratedLocations, GeneratedSourceId, GeneratedSourceStore,
-        GeneratedSourceStoreId, ItemMacroCopySource, ItemSource, ItemSourceKind,
-        SourceOccurrenceLocation,
+        AttributeExpression, BodyItemSourceRef, ExpanderInputNote, ExpanderRead,
+        ExpanderReadTarget, GeneratedBodySyntax, GeneratedExpansionLocations, GeneratedItemRef,
+        GeneratedItemStore, GeneratedLocation, GeneratedLocations, GeneratedSourceId,
+        GeneratedSourceStore, GeneratedSourceStoreId, ItemMacroCopySource, ItemSource,
+        ItemSourceKind, SourceOccurrenceLocation,
     },
     visible::{VisibleScopeDef, VisibleScopeDefs, VisibleScopeOrigin},
 };

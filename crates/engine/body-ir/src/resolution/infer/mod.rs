@@ -193,6 +193,26 @@ where
         let expected = self.return_target.expected;
         self.infer_expr(self.body.root_expr(), &expected)
             .context("infer root expression")?;
+        let reads = self.body.macro_reads();
+        if !reads.is_empty() {
+            // These expressions share the body's binding types. A return in a read
+            // is independent of the return type of the function being analyzed.
+            let unknown = self.cx.unknown();
+            self.with_return_target(
+                ReturnTarget {
+                    expected: unknown,
+                    values: None,
+                },
+                |inference| -> anyhow::Result<()> {
+                    for &read in reads {
+                        inference
+                            .infer_expr(read, &unknown)
+                            .context("infer macro input")?;
+                    }
+                    Ok(())
+                },
+            )?;
+        }
         // The last subtree may have supplied evidence for earlier operations. Complete those
         // before choosing the declarations that editor queries will see.
         self.fulfill_pending().context("complete body inference")?;

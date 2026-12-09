@@ -43,7 +43,7 @@ impl BodyLowering<'_> {
 
     fn lower_self_param(&mut self, param: ast::SelfParam, scope: ScopeId) -> FunctionParamData {
         let source = self.source_id(param.syntax());
-        let annotation = param.ty().map(|ty| self.lower_type_ref(ty));
+        let annotation = param.ty().map(|ty| self.lower_type_ref(ty, scope));
         let self_kind = if annotation.is_some() {
             SelfParamKind::Explicit
         } else if param.amp_token().is_some() {
@@ -76,7 +76,7 @@ impl BodyLowering<'_> {
 
     fn lower_param(&mut self, param: ast::Param, scope: ScopeId) -> FunctionParamData {
         let source = self.source_id(param.syntax());
-        let annotation = param.ty().map(|ty| self.lower_type_ref(ty));
+        let annotation = param.ty().map(|ty| self.lower_type_ref(ty, scope));
         let (pat, bindings) = match param.pat() {
             Some(pat) => self.lower_pat(pat, scope, BindingKind::Param, annotation.clone()),
             None => (
@@ -105,9 +105,9 @@ impl BodyLowering<'_> {
         block: ast::BlockExpr,
         parent_scope: ScopeId,
     ) -> ExprId {
-        let kind = self.lower_block_kind(&block);
-        let block_scope = self.builder.alloc_scope(Some(parent_scope));
         let mut statements = Vec::new();
+        let kind = self.lower_block_kind(&block, parent_scope);
+        let block_scope = self.builder.alloc_scope(Some(parent_scope));
         let mut tail = None;
 
         if let Some(stmt_list) = block.stmt_list() {
@@ -158,7 +158,7 @@ impl BodyLowering<'_> {
     }
 
     // Read block modifier tokens directly so `move` stays attached to async/gen blocks.
-    fn lower_block_kind(&mut self, block: &ast::BlockExpr) -> ExprBlockKind {
+    fn lower_block_kind(&mut self, block: &ast::BlockExpr, scope: ScopeId) -> ExprBlockKind {
         let move_capture = block.move_token().is_some();
 
         if block.gen_token().is_some() {
@@ -182,7 +182,7 @@ impl BodyLowering<'_> {
         {
             return ExprBlockKind::Try {
                 bikeshed: modifier.bikeshed_token().is_some(),
-                result_ty: modifier.ty().map(|ty| self.lower_type_ref(ty)),
+                result_ty: modifier.ty().map(|ty| self.lower_type_ref(ty, scope)),
             };
         }
 
@@ -296,10 +296,13 @@ impl BodyLowering<'_> {
         else {
             return false;
         };
-        let Some(expanded) = outcome.expansion else {
+        if outcome.expansion.is_none() && outcome.reads.is_empty() && outcome.notes.is_empty() {
             return false;
+        }
+        let Some(expanded) = self.record_macro_outcome(call_source, &call, origin, scope, outcome)
+        else {
+            return true;
         };
-        self.record_source_macro_call(call_source, &call, origin, outcome.definition);
 
         // The invocation remains the fallback range for generated statements. Individual argument
         // tokens keep their precise source locations while these statements are lowered.
@@ -324,7 +327,7 @@ impl BodyLowering<'_> {
         true
     }
 
-    fn alloc_expr_statement(
+    pub(super) fn alloc_expr_statement(
         &mut self,
         source: BodySource,
         expr: Option<ExprId>,
@@ -364,7 +367,7 @@ impl BodyLowering<'_> {
             .let_else()
             .and_then(|else_branch| else_branch.block_expr())
             .map(|block| self.lower_block_expr(block, scope));
-        let annotation = statement.ty().map(|ty| self.lower_type_ref(ty));
+        let annotation = statement.ty().map(|ty| self.lower_type_ref(ty, scope));
         let bindings = statement
             .pat()
             .map(|pat| self.lower_pat(pat, scope, BindingKind::Let, annotation.clone()))

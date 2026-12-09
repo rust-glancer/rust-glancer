@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use rg_ir_model::{BodySource, BuiltinMacroExprKind, CrateRef, LocalDefRef, Span};
 use rg_item_tree::{DeclarationSourceStore, dollar_crate_from_span};
-use rg_macro_runtime::ExpansionSyntax;
+use rg_macro_runtime::{ExpansionOrigin, ExpansionSyntax};
 use rg_syntax::{AstNode, Parse, SyntaxError, SyntaxNode, TextRange, ast};
 use rg_tt::{
     Span as TtSpan,
@@ -32,6 +32,7 @@ pub struct ExpandedBodyMacro<T> {
     input_sources: BodyMacroInputSources,
     call_site: TtSpan,
     dollar_crate: CrateRef,
+    expansion_origin: ExpansionOrigin,
     parse_errors: Vec<SyntaxError>,
     transformed_inputs: Arc<[TtSpan]>,
 }
@@ -43,6 +44,7 @@ impl<T> ExpandedBodyMacro<T> {
         input_sources: BodyMacroInputSources,
         call_site: TtSpan,
         dollar_crate: CrateRef,
+        expansion_origin: ExpansionOrigin,
     ) -> Self {
         Self {
             syntax,
@@ -50,13 +52,19 @@ impl<T> ExpandedBodyMacro<T> {
             input_sources,
             call_site,
             dollar_crate,
+            expansion_origin,
             parse_errors: Vec::new(),
             transformed_inputs: Arc::default(),
         }
     }
 
+    pub fn expansion_origin(&self) -> ExpansionOrigin {
+        self.expansion_origin
+    }
+
     pub fn call_origin(&self) -> BodyMacroCallOrigin {
         BodyMacroCallOrigin::Generated {
+            expansion_origin: self.expansion_origin,
             dollar_crate: self.dollar_crate,
             source_map: Arc::clone(&self.source_map),
             input_sources: self.input_sources.clone(),
@@ -148,6 +156,7 @@ impl<T: AstNode> ExpandedBodyMacro<T> {
             input_sources,
             call_site,
             dollar_crate,
+            expansion_origin,
             parse_errors,
             transformed_inputs,
         } = self;
@@ -160,6 +169,7 @@ impl<T: AstNode> ExpandedBodyMacro<T> {
                 input_sources,
                 call_site,
                 dollar_crate,
+                expansion_origin,
                 parse_errors,
                 transformed_inputs,
             },
@@ -246,7 +256,7 @@ impl ExpandedBodyMacro<SyntaxNode> {
 }
 
 impl ExpandedBodyMacro<Parse<SyntaxNode>> {
-    pub(super) fn from_expansion(
+    pub(crate) fn from_expansion(
         expansion: ExpansionSyntax,
         input_sources: BodyMacroInputSources,
         call_site: TtSpan,
@@ -260,13 +270,15 @@ impl ExpandedBodyMacro<Parse<SyntaxNode>> {
                 input_sources,
                 call_site,
                 dollar_crate,
+                expansion.origin,
             )
         }
     }
 
-    pub(super) fn cast_root_or_child<N: AstNode>(self) -> Option<ExpandedBodyMacro<N>> {
+    pub(crate) fn cast_root_or_child<N: AstNode>(self) -> Option<ExpandedBodyMacro<N>> {
         let Self {
             syntax: parse,
+            expansion_origin,
             source_map,
             input_sources,
             call_site,
@@ -282,6 +294,7 @@ impl ExpandedBodyMacro<Parse<SyntaxNode>> {
             input_sources,
             call_site,
             dollar_crate,
+            expansion_origin,
             parse_errors: parse.parse_errors().to_vec(),
             transformed_inputs,
         })
@@ -346,7 +359,7 @@ impl BodyMacroInputMap {
 
 /// Expression-position macro call result after body macro lookup.
 pub enum BodyMacroExprExpansion {
-    /// Declarative macro expansion produced syntax that body lowering should lower recursively.
+    /// Generated Rust syntax to lower in place of the call.
     Expanded(ExpandedBodyMacro<ast::Expr>),
     /// Compiler-provided expression macro that has no declarative transcriber to execute.
     Builtin {
@@ -401,6 +414,9 @@ pub struct BodyMacroExpansionOutcome<T> {
     pub definition: LocalDefRef,
     /// Syntax or builtin marker produced for the specific body position.
     pub expansion: Option<T>,
+    /// Source expressions consumed alongside generated syntax.
+    pub reads: Vec<ExpandedBodyMacro<ast::Expr>>,
+    pub notes: Vec<crate::ExpanderInputNote>,
 }
 
 impl<T> BodyMacroExpansionOutcome<T> {
@@ -408,6 +424,8 @@ impl<T> BodyMacroExpansionOutcome<T> {
         Self {
             definition,
             expansion,
+            reads: Vec::new(),
+            notes: Vec::new(),
         }
     }
 }

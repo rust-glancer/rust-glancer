@@ -7,10 +7,12 @@
 use rg_cfg_eval::CfgEvaluator;
 use rg_def_map::{
     BodyMacroCallOrigin, BodyMacroCallSite, BodyMacroExpander as DefMapBodyMacroExpander,
-    BodyMacroExpansionScope, BodyMacroExprExpansionOutcome, BodyMacroPatExpansionOutcome,
-    BodyMacroStmtExpansionOutcome, BodyMacroTypeExpansionOutcome, DefinitionReader,
+    BodyMacroExpansionScope, BodyMacroExpansionState, BodyMacroExprExpansionOutcome,
+    BodyMacroPatExpansionOutcome, BodyMacroStmtExpansionOutcome, BodyMacroTypeExpansionOutcome,
+    DefinitionReader,
 };
 use rg_ir_model::ModuleRef;
+use rg_source::QueryContext;
 use rg_syntax::ast;
 
 use crate::body::BodySource;
@@ -22,8 +24,7 @@ pub(crate) trait BodyMacroExpansionContext {
     /// produces another `recurse!()`, nested lowering asks for another scope until the cap is hit
     /// and the caller keeps the original macro as an unknown expression or statement.
     fn expansion_scope(&self) -> Option<BodyMacroExpansionScope>;
-    fn expansion_depth(&self) -> usize;
-    fn resume_expansion(&self, depth: usize) -> BodyMacroExpansionScope;
+    fn expansion_state(&self) -> BodyMacroExpansionState;
 
     /// Expand an expression macro call or classify a known compiler builtin.
     ///
@@ -79,24 +80,25 @@ pub(crate) trait BodyMacroExpansionContext {
 /// Keeps macro expansion cache and recursion policy out of the mechanical body lowering context.
 pub(crate) struct BodyMacroExpansion<'ctx, 'db> {
     edition: rg_text::RustEdition,
-    expander: DefMapBodyMacroExpander<'db, 'ctx>,
+    pub(super) expander: DefMapBodyMacroExpander<'db, 'ctx>,
     cfg: CfgEvaluator<'ctx>,
 }
 
 impl<'ctx, 'db> BodyMacroExpansion<'ctx, 'db> {
     pub(crate) fn new(
+        db: &'ctx QueryContext<'db>,
         edition: rg_text::RustEdition,
         def_maps: &'ctx DefinitionReader<'db>,
         cfg: CfgEvaluator<'ctx>,
     ) -> Self {
         Self {
             edition,
-            expander: DefMapBodyMacroExpander::new(def_maps),
+            expander: DefMapBodyMacroExpander::new(db, def_maps),
             cfg,
         }
     }
 
-    fn call_site(
+    pub(super) fn call_site(
         &self,
         module: ModuleRef,
         source: BodySource,
@@ -111,12 +113,8 @@ impl BodyMacroExpansionContext for BodyMacroExpansion<'_, '_> {
         self.expander.expansion_scope()
     }
 
-    fn expansion_depth(&self) -> usize {
-        self.expander.expansion_depth()
-    }
-
-    fn resume_expansion(&self, depth: usize) -> BodyMacroExpansionScope {
-        self.expander.resume_expansion(depth)
+    fn expansion_state(&self) -> BodyMacroExpansionState {
+        self.expander.expansion_state()
     }
 
     fn expand_expr_call(

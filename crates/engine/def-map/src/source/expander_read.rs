@@ -4,15 +4,21 @@
 use std::sync::Arc;
 
 use rg_ir_model::{
-    CrateRef, FileId, LocalDefRef, ModuleId, ModuleRef, PackageSlot, Path, Span,
+    BodySource, CrateRef, FileId, LocalDefRef, ModuleId, ModuleRef, PackageSlot, Path, Span,
 };
+use rg_macro_runtime::{ExpansionOrigin, ExpansionParseKind};
 use rg_proc_macro_expander::ExpanderNote;
 use rg_source::QueryContext;
 use rg_std::{MemorySize, Shrink};
+use rg_syntax::ast;
 use rg_tt::{Span as TtSpan, TopSubtree};
 use wincode::{SchemaRead, SchemaWrite};
 
-use crate::macro_copies::{ForwardedMacroInputs, expansion_argument_origin};
+use crate::{
+    ExpandedBodyMacro,
+    body_macros::BodyMacroInputSources,
+    macro_copies::{ForwardedMacroInputs, expansion_argument_origin},
+};
 
 #[derive(Debug, Clone, PartialEq, Eq, MemorySize, Shrink, SchemaRead, SchemaWrite)]
 pub struct ExpanderRead {
@@ -107,6 +113,11 @@ pub(crate) struct ExpanderInputSources {
     pub(crate) owners: Vec<(FileId, Span)>,
 }
 
+pub struct AttributeExpression {
+    pub source: BodySource,
+    pub syntax: ExpandedBodyMacro<ast::Expr>,
+}
+
 /// Keep a function attribute's captured expression with its tokens and written origins.
 /// Body lowering opens these only when the annotated function is analyzed.
 #[derive(Debug, Clone, PartialEq, Eq, MemorySize, Shrink, SchemaRead, SchemaWrite)]
@@ -117,4 +128,43 @@ pub(crate) struct ExpanderBodyExpression {
     #[shrink(skip)]
     pub(crate) site: TtSpan,
     pub(crate) defining_crate: CrateRef,
+}
+
+impl ExpanderBodyExpression {
+    pub(crate) fn syntax(
+        &self,
+        db: &QueryContext<'_>,
+    ) -> ajika::Result<Option<AttributeExpression>> {
+        let file = FileId::from_raw(self.site.anchor.file_id.raw_file_id());
+        let inputs = rg_item_tree::file_declarations(
+            db,
+            PackageSlot(self.site.anchor.package as usize),
+            file,
+        )?
+        .sources
+        .value(db)?;
+        let Some(span) = inputs.token_span(self.site) else {
+            return Ok(None);
+        };
+        let Some(syntax) =
+            ExpansionOrigin::ProcExpander.parse((*self.tokens).clone(), ExpansionParseKind::Expr)
+        else {
+            return Ok(None);
+        };
+        if !syntax.parse.parse_errors().is_empty() {
+            return Ok(None);
+        }
+        let expanded = ExpandedBodyMacro::from_expansion(
+            syntax,
+            BodyMacroInputSources::Declaration(inputs),
+            self.site,
+            self.defining_crate,
+        );
+        Ok(expanded
+            .cast_root_or_child()
+            .map(|syntax| AttributeExpression {
+                source: BodySource::macro_generated(file, span),
+                syntax,
+            }))
+    }
 }

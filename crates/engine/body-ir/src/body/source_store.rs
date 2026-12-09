@@ -23,6 +23,7 @@ pub struct BodySourceStore {
     // Only tracked macro arguments need a link to the expansion's copy inventory.
     argument_uses: Vec<MacroArgumentUse>,
     format_captures: Vec<FormatCaptureSource>,
+    pub(crate) macro_notes: Vec<rg_def_map::ExpanderInputNote>,
 }
 
 impl BodySourceStore {
@@ -54,6 +55,10 @@ impl BodySourceStore {
             None
         };
         Some(SourceOccurrenceLocation { location, copy })
+    }
+
+    pub fn macro_notes(&self) -> &[rg_def_map::ExpanderInputNote] {
+        &self.macro_notes
     }
 
     pub fn span(&self, id: SourceId) -> Span {

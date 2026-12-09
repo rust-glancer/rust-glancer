@@ -27,10 +27,12 @@ use rg_text::{Name, RustEdition};
 use wincode::{SchemaRead, SchemaWrite};
 
 pub use self::{
+    body::BodyExpansionSyntax,
     expander::{ExpanderInput, ExpanderOutput, ProcExpander},
     reads::{ExpanderNote, ReadRole, ReadRoleKind},
 };
 
+mod body;
 mod expander;
 mod language;
 mod reads;

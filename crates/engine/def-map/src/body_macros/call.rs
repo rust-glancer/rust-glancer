@@ -3,12 +3,15 @@ use std::sync::Arc;
 use rg_cfg_eval::CfgEvaluator;
 use rg_ir_model::{BodySource, CrateRef, FileId, LocalDefRef, ModuleRef, PackageSlot, Span};
 use rg_item_tree::BuiltinMacroKind;
-use rg_macro_runtime::{DeclarativeMacroDefinition, ExpansionParseKind, MacroExpansionRequest};
+use rg_macro_runtime::{
+    DeclarativeMacroDefinition, ExpansionOrigin, ExpansionParseKind, MacroExpansionRequest,
+};
 use rg_parse::syntax_edition;
+use rg_proc_macro_expander::ExpanderDefinition;
 use rg_syntax::{AstNode as _, SyntaxNode, TextRange, ast, utils::normalized_syntax_text};
 use rg_text::RustEdition;
 use rg_tt::{
-    Span as TtSpan, TokenOrigins, TokenOwner, TopSubtree,
+    Span as TtSpan, TokenOrigins, TopSubtree,
     syntax_bridge::{ExpansionSpanMap, SpanFactory, syntax_node_to_token_tree_with_span},
 };
 
@@ -25,6 +28,7 @@ pub enum BodyMacroCallOrigin {
     Source,
     /// A call found in expanded syntax, including calls copied from invocation arguments.
     Generated {
+        expansion_origin: ExpansionOrigin,
         dollar_crate: CrateRef,
         /// Maps offsets in the parent expansion's text back to original token spans.
         source_map: Arc<ExpansionSpanMap>,
@@ -99,6 +103,33 @@ impl<'cfg> BodyMacroCallSite<'cfg> {
         }
     }
 
+    /// Local item imports become available when the enclosing body has been collected.
+    pub fn local_function_inputs(
+        &self,
+        function: ast::Fn,
+        fallback: ModuleRef,
+        definitions: &dyn crate::DefMapSource,
+        expander: &mut super::BodyMacroExpander<'_, '_>,
+    ) -> anyhow::Result<(
+        Vec<crate::AttributeExpression>,
+        Vec<crate::ExpanderInputNote>,
+    )> {
+        let Some(cfg) = self.cfg else {
+            return Ok(Default::default());
+        };
+        crate::build::ExpanderEvaluation::local_function_inputs(
+            function,
+            self.source,
+            self.module,
+            fallback,
+            self.edition,
+            cfg,
+            expander.db,
+            definitions,
+            &mut expander.runtime,
+        )
+    }
+
     pub(super) fn crate_ref(&self) -> Option<CrateRef> {
         self.module.origin.as_crate_ref()
     }
@@ -125,6 +156,15 @@ impl<'cfg> BodyMacroCallSite<'cfg> {
 
     pub fn source(&self) -> BodySource {
         self.source
+    }
+
+    pub(super) fn expansion_origin(&self) -> ExpansionOrigin {
+        match self.origin {
+            BodyMacroCallOrigin::Generated {
+                expansion_origin, ..
+            } => expansion_origin,
+            BodyMacroCallOrigin::Source => ExpansionOrigin::Rust,
+        }
     }
 
     pub(super) fn path_text(&self, call: &ast::MacroCall) -> Option<String> {
@@ -199,7 +239,9 @@ impl<'a> ResolvedBodyMacroCall<'a> {
 
 /// Macro implementation selected for one body call.
 pub(super) enum BodyMacroCallee<'a> {
+    ProcMacroWithoutExpander(LocalDefRef),
     Declarative(MacroDefinitionView<'a>),
+    ProcExpander(MacroDefinitionView<'a>, Arc<ExpanderDefinition>),
     Builtin {
         def_ref: LocalDefRef,
         kind: BuiltinMacroKind,
@@ -209,8 +251,8 @@ pub(super) enum BodyMacroCallee<'a> {
 impl BodyMacroCallee<'_> {
     pub(super) fn def_ref(&self) -> LocalDefRef {
         match self {
-            Self::Declarative(resolved) => resolved.def_ref,
-            Self::Builtin { def_ref, .. } => *def_ref,
+            Self::Declarative(resolved) | Self::ProcExpander(resolved, _) => resolved.def_ref,
+            Self::Builtin { def_ref, .. } | Self::ProcMacroWithoutExpander(def_ref) => *def_ref,
         }
     }
 }
@@ -239,10 +281,9 @@ impl BodyMacroInvocation {
     ) -> Option<Self> {
         let args = call.token_tree()?;
 
-        let span_factory = SpanFactory::new(
+        let span_factory = SpanFactory::body(
             u32::try_from(package.0).expect("package slot fits macro origins"),
             file_id.as_raw(),
-            TokenOwner::Body,
             syntax_edition(edition),
         );
         let mut sources = BodyMacroInputMap::default();
@@ -314,8 +355,10 @@ impl BodyMacroInvocation {
         def_ref: LocalDefRef,
         definition: DeclarativeMacroDefinition<'a>,
         parse_kind: ExpansionParseKind,
+        expansion_origin: ExpansionOrigin,
     ) -> MacroExpansionRequest<'a> {
         MacroExpansionRequest {
+            expansion_origin,
             def_ref,
             definition,
             path_text: &self.path_text,

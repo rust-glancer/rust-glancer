@@ -7,21 +7,24 @@ use std::{
 
 use anyhow::Result;
 use rg_cfg_eval::CfgEvaluator;
-use rg_ir_model::{CrateRef, LocalDefRef, ModuleRef, Path, ProcMacroKind, Span};
+use rg_ir_model::{
+    BodySource, CrateRef, DefMapRef, LocalDefRef, ModuleRef, Path, ProcMacroKind, Span,
+};
 use rg_item_tree::{DeriveMacroCall, ItemLowering};
-use rg_macro_runtime::{ExpansionParseKind, ExpansionSyntax};
+use rg_macro_runtime::{ExpansionParseKind, ExpansionSyntax, MacroExpansionRuntime};
 use rg_proc_macro_expander::{ExpanderDefinition, ExpanderInput, ExpanderOutput, ReadRoleKind};
 use rg_source::QueryContext;
 use rg_syntax::{
     AstNode as _, TextRange,
     ast::{self, HasAttrs as _},
 };
+use rg_text::RustEdition;
 use rg_tt::Span as TtSpan;
 
-use super::{owner::OwnerSyntax, reads::InputReadResolver};
+use super::{attribute_definition, owner::OwnerSyntax, reads::InputReadResolver};
 use crate::{
-    ExpanderInputNote, ExpanderRead, ExpanderReadTarget, GeneratedItemStore, ItemSource,
-    MacroDefinitionView,
+    AttributeExpression, DefMapQuery, DefMapSource, ExpanderInputNote, ExpanderRead,
+    ExpanderReadTarget, GeneratedItemStore, ItemSource, MacroDefinitionView,
     source::expander_read::ExpanderBodyExpression,
 };
 
@@ -178,6 +181,51 @@ impl ExpanderEvaluation {
         Ok(result)
     }
 
+    /// Block-local functions share the item matcher. Their imports become known only
+    /// after collecting the enclosing body's local declarations.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn local_function_inputs(
+        function: ast::Fn,
+        source: BodySource,
+        module: ModuleRef,
+        fallback: ModuleRef,
+        edition: RustEdition,
+        cfg: CfgEvaluator<'_>,
+        db: &QueryContext<'_>,
+        definitions: &dyn DefMapSource,
+        runtime: &mut MacroExpansionRuntime,
+    ) -> Result<(Vec<AttributeExpression>, Vec<ExpanderInputNote>)> {
+        let owner =
+            OwnerSyntax::written_function(function, source, module.origin.origin_crate(), edition);
+        let defs = DefMapQuery::new(definitions);
+        let result = Self::run(
+            &owner,
+            module,
+            None,
+            true,
+            db,
+            cfg,
+            |path| {
+                attribute_definition(
+                    &defs,
+                    defs.name_resolver()
+                        .attribute_scope(module, fallback, path)?,
+                    path,
+                )
+            },
+            |id, expander, input, site| {
+                runtime.expand_proc_macro(id, expander, input, site, Some(cfg))
+            },
+        )?;
+        let mut expressions = Vec::new();
+        if result.replacement.is_none() {
+            for expr in result.expressions {
+                expressions.extend(expr.syntax(db)?);
+            }
+        }
+        Ok((expressions, result.notes))
+    }
+
     /// A replacement must parse before its declarations or input locations count.
     /// A forwarding attribute can also contribute expressions to the written function body.
     #[allow(clippy::too_many_arguments)]
@@ -239,7 +287,12 @@ impl ExpanderEvaluation {
             match role.kind {
                 ReadRoleKind::Parameter => {
                     if let Some(read) = resolver.parameter(&role.tokens)? {
-                        self.reads.push(read);
+                        // A nested function's parameter lives in its body source table.
+                        if forwards_function && matches!(module.origin, DefMapRef::Body(_)) {
+                            self.expressions.push(body_expression(role.tokens));
+                        } else {
+                            self.reads.push(read);
+                        }
                     }
                 }
                 ReadRoleKind::Expr if forwards_function => {

@@ -8,7 +8,7 @@ use rg_item_tree::{ItemNode, ItemTreeId};
 
 use super::GeneratedBodyTask;
 use crate::body::{
-    BindingData, BodyData, BodyMacroCallData, BodyOwner, BodySource, BodySourceItems,
+    BindingData, BodyData, BodyMacroCallData, BodyMacros, BodyOwner, BodySource, BodySourceItems,
     BodySourceStore, ExprData, FunctionParamData, PatData, ScopeData, StmtData,
 };
 
@@ -71,7 +71,7 @@ pub(crate) enum PendingBindingResolution {
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub(super) struct BodyBuilder {
     pub(super) source_items: BodySourceItems,
-    pub(super) macro_calls: Vec<BodyMacroCallData>,
+    pub(super) macros: BodyMacros,
     pub(super) sources: BodySourceStore,
     pub(super) generated_bodies: HashMap<SourceId, GeneratedBodyTask>,
     pub(super) scopes: Arena<ScopeId, ScopeData>,
@@ -98,7 +98,7 @@ impl BodyBuilder {
     ) -> LoweredBodyData {
         let Self {
             source_items,
-            macro_calls,
+            macros,
             mut sources,
             generated_bodies,
             scopes,
@@ -119,7 +119,7 @@ impl BodyBuilder {
                 fallback_module,
                 source,
                 source_items,
-                macro_calls,
+                macros,
                 param_scope,
                 root_expr,
                 function_params,
@@ -146,7 +146,7 @@ impl BodyBuilder {
     }
 
     pub(super) fn push_macro_call(&mut self, data: BodyMacroCallData) {
-        self.macro_calls.push(data);
+        self.macros.calls.push(data);
     }
 
     /// Some items do not directly belong to a scope, e.g. contents of `impl` block.

@@ -39,7 +39,7 @@ impl BodyStoreBuilder<'_> {
         // `body_local_items` is the cursor into `lowered_bodies`: each collected slot means that
         // body has its local DefMap/item store ready. Nested lowering may extend `lowered_bodies`,
         // so the loop stops only once every appended body has been collected too.
-        let mut macro_expansion = BodyMacroExpansion::new(self.edition, def_map, cfg);
+        let mut macro_expansion = BodyMacroExpansion::new(self.db, self.edition, def_map, cfg);
         while self.body_local_items.len() < self.lowered_bodies.bodies().len() {
             self.db.check_cancelled()?;
             let body = self.body_local_items.next_id();
@@ -69,7 +69,16 @@ impl BodyStoreBuilder<'_> {
                     cfg,
                     &self.cancellation,
                 )
-                .lower_tasks(&mut nested_tasks, &mut macro_expansion)?;
+                .lower_tasks(
+                    &mut nested_tasks,
+                    &mut macro_expansion,
+                    &BodyBuildQuerySource::new(
+                        def_map,
+                        semantic_ir,
+                        self.key,
+                        &self.body_local_items,
+                    ),
+                )?;
             }
         }
 
@@ -150,6 +159,7 @@ impl BodyStoreBuilder<'_> {
                 owner: BodyOwner::Function(function_ref),
                 owner_module,
                 fallback_module,
+                item: function_data.source,
                 source: source_for(function_data.source.file_id, function_data.location)?,
             });
         }
@@ -168,6 +178,7 @@ impl BodyStoreBuilder<'_> {
                 owner: BodyOwner::Const(const_ref),
                 owner_module,
                 fallback_module,
+                item: const_data.source,
                 source: source_for(const_data.source.file_id, const_data.location)?,
             });
         }
@@ -190,6 +201,7 @@ impl BodyStoreBuilder<'_> {
                 owner: BodyOwner::Static(static_ref),
                 owner_module: static_data.owner,
                 fallback_module,
+                item: static_data.source,
                 source: source_for(static_data.source.file_id, static_data.location)?,
             });
         }

@@ -76,7 +76,7 @@ impl GeneratedBodySyntax {
             syntax,
             expansion: parsed.expansion.clone(),
             source: parsed.source,
-            invocation,
+            invocation: invocation.filter(|_| !data.expansion_origin.is_from_proc_expander()),
         }))
     }
 }
@@ -120,6 +120,7 @@ fn body_expansion(
         BodyMacroInputSources::Declaration(inputs),
         data.call_site,
         data.dollar_crate.unwrap_or(krate),
+        data.expansion_origin,
     );
     Ok(ParsedBodyExpansion {
         root,

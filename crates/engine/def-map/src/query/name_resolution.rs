@@ -487,6 +487,42 @@ impl<E: CrateResolutionEnv + ?Sized> NameResolver<'_, E> {
         Ok(())
     }
 
+    /// A block can import its own name for an attribute, shadowing the surrounding
+    /// function's module. Qualified names start in the type namespace.
+    pub fn attribute_scope(
+        &self,
+        module: ModuleRef,
+        fallback: ModuleRef,
+        path: &Path,
+    ) -> Result<ModuleRef, ReadError> {
+        if module == fallback {
+            return Ok(module);
+        }
+        let Some(first) = path
+            .segments()
+            .first()
+            .filter(|_| path.root() == PathRoot::Relative)
+        else {
+            return Ok(fallback);
+        };
+        let namespace = if path.segments().len() == 1 {
+            Namespace::Macros
+        } else {
+            Namespace::Types
+        };
+        let mut scope = Some(module);
+        while let Some(current) = scope {
+            if self
+                .binding_in_module(module, current, first.as_str(), namespace)?
+                .is_some()
+            {
+                return Ok(current);
+            }
+            scope = self.env.parent_module(current)?;
+        }
+        Ok(fallback)
+    }
+
     /// Attributes and derives use the macro namespace without textual bang-macro scoping.
     pub fn attribute_binding(
         &self,
