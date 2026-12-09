@@ -118,8 +118,9 @@ pub(super) fn match_<'t>(
     ctx_edition: impl Copy + Fn(SyntaxContext) -> Edition,
     pattern: &'t MetaTemplate,
     input: &'t tt::TopSubtree,
+    budget: &mut usize,
 ) -> Match<'t> {
-    let mut res = match_loop(ctx_edition, pattern, input);
+    let mut res = match_loop(ctx_edition, pattern, input, budget);
     res.bound_count = count(res.bindings.bindings());
     return res;
 
@@ -387,6 +388,7 @@ fn match_loop_inner<'t>(
     eof_items: &mut SmallVec<[MatchState<'t>; 1]>,
     error_items: &mut SmallVec<[MatchState<'t>; 1]>,
     delim_span: tt::DelimSpan,
+    budget: &mut usize,
 ) {
     macro_rules! try_push {
         ($items: expr, $it:expr) => {
@@ -399,6 +401,10 @@ fn match_loop_inner<'t>(
     }
 
     while let Some(mut item) = cur_items.pop() {
+        if *budget == 0 {
+            return;
+        }
+        *budget -= 1;
         while item.dot.is_eof() {
             match item.stack.pop() {
                 Some(frame) => {
@@ -647,6 +653,7 @@ fn match_loop<'t>(
     ctx_edition: impl Copy + Fn(SyntaxContext) -> Edition,
     pattern: &'t MetaTemplate,
     src: &'t tt::TopSubtree,
+    budget: &mut usize,
 ) -> Match<'t> {
     let span = src.top_subtree().delimiter.delim_span();
     let mut src = src.iter();
@@ -689,7 +696,12 @@ fn match_loop<'t>(
             &mut eof_items,
             &mut error_items,
             span,
+            budget,
         );
+        if *budget == 0 {
+            res.err = Some(ExpandError::new(span.open, ExpandErrorKind::LimitExceeded));
+            return res;
+        }
         stdx::always!(cur_items.is_empty());
 
         if !error_items.is_empty() {

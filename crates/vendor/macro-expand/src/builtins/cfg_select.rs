@@ -55,13 +55,13 @@ pub struct CfgSelectArm {
 impl CfgSelectArm {
     /// Parses the arm as items, keeping each token's original source span.
     pub fn parse_items(&self) -> Option<(ast::MacroItems, ExpansionSpanMap)> {
-        let expansion =
-            ExpansionSyntax::from_token_tree(self.payload.clone(), ExpansionParseKind::Items);
-        if !expansion.parse.parse_errors().is_empty() {
+        let (parse, spans) =
+            ExpansionSyntax::parse_token_tree(&self.payload, ExpansionParseKind::Items);
+        if !parse.parse_errors().is_empty() {
             return None;
         }
-        let items = ast::MacroItems::cast(expansion.parse.syntax_node())?;
-        Some((items, expansion.span_map))
+        let items = ast::MacroItems::cast(parse.syntax_node())?;
+        Some((items, spans))
     }
 }
 
@@ -202,7 +202,7 @@ mod tests {
     use rg_cfg_eval::{CfgEvaluator, CfgOptions};
     use rg_syntax::{AstNode as _, ast};
     use rg_tt::{
-        TokenOwner, TopSubtree,
+        TopSubtree,
         span::Edition,
         syntax_bridge::{SpanFactory, TokenSourceMap, syntax_node_to_token_tree},
     };
@@ -282,7 +282,7 @@ cfg_select! {
             .expect("macro call fixture should have arguments");
         syntax_node_to_token_tree(
             &args,
-            SpanFactory::new(0, 0, TokenOwner::Body, Edition::CURRENT),
+            SpanFactory::body(0, 0, Edition::CURRENT),
             &mut TokenSourceMap::default(),
         )
     }

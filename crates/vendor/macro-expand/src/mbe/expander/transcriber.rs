@@ -133,15 +133,19 @@ pub(super) fn transcribe(
     bindings: &Bindings<'_>,
     marker: impl Fn(&mut Span) + Copy,
     call_site: Span,
+    budget: &mut usize,
 ) -> ExpandResult<Transcription> {
     let mut ctx = ExpandCtx {
         bindings,
+        remaining: *budget,
         nesting: Vec::new(),
         call_site,
         transformed_inputs: Vec::new(),
     };
     let mut builder = tt::TopSubtreeBuilder::new(tt::Delimiter::invisible_spanned(ctx.call_site));
-    expand_subtree(&mut ctx, template, &mut builder, marker).map(|()| Transcription {
+    let result = expand_subtree(&mut ctx, template, &mut builder, marker);
+    *budget = ctx.remaining;
+    result.map(|()| Transcription {
         tokens: builder.build(),
         transformed_inputs: ctx.transformed_inputs,
     })
@@ -160,6 +164,7 @@ struct NestingState {
 
 #[derive(Debug)]
 struct ExpandCtx<'a> {
+    remaining: usize,
     bindings: &'a Bindings<'a>,
     nesting: Vec<NestingState>,
     call_site: Span,
@@ -198,6 +203,13 @@ fn expand_subtree(
 ) -> ExpandResult<()> {
     let mut err = None;
     'ops: for op in template.iter() {
+        if ctx.remaining == 0 {
+            return ExpandResult::only_err(ExpandError::new(
+                ctx.call_site,
+                ExpandErrorKind::LimitExceeded,
+            ));
+        }
+        ctx.remaining -= 1;
         match op {
             Op::Literal(it) => builder.push(tt::Leaf::from({
                 let mut it = it.clone();
@@ -327,15 +339,23 @@ fn expand_subtree(
                 span: concat_span,
             } => {
                 let mut concatenated = String::new();
+                // Concatenation copies actual text. Charge the bytes before allocating
+                // a string, including when a short template repeats a long captured name.
+                let mut append = |text: &str| {
+                    let Some(left) = ctx.remaining.checked_sub(text.len()) else {
+                        return false;
+                    };
+                    ctx.remaining = left;
+                    concatenated.push_str(text);
+                    true
+                };
                 for element in elements {
-                    match element {
-                        ConcatMetaVarExprElem::Ident(ident) => {
-                            concatenated.push_str(ident.sym.as_str())
-                        }
+                    let fits = match element {
+                        ConcatMetaVarExprElem::Ident(ident) => append(ident.sym.as_str()),
                         ConcatMetaVarExprElem::Literal(lit) => {
                             // FIXME: This isn't really correct wrt. escaping, but that's what rustc does and anyway
                             // escaping is used most of the times for characters that are invalid in identifiers.
-                            concatenated.push_str(lit.text())
+                            append(lit.text())
                         }
                         ConcatMetaVarExprElem::Var(var) => {
                             // Handling of repetitions in `${concat}` isn't fleshed out in rustc, so we currently
@@ -386,8 +406,15 @@ fn expand_subtree(
                             // The resulting identifier carries the template's span. Preserve
                             // which inputs affect its spelling for source edits.
                             ctx.transformed_inputs.push(span);
-                            concatenated.push_str(value);
+                            append(value)
                         }
+                    };
+                    if !fits {
+                        ctx.remaining = 0;
+                        return ExpandResult::only_err(ExpandError::new(
+                            ctx.call_site,
+                            ExpandErrorKind::LimitExceeded,
+                        ));
                     }
                 }
 
@@ -439,6 +466,21 @@ fn expand_var(
 
     match ctx.bindings.get_fragment(v, id, &mut ctx.nesting, marker) {
         Ok(fragment) => {
+            let count = match &fragment {
+                Fragment::Tokens { tree, .. } | Fragment::Expr(tree) | Fragment::Path(tree) => {
+                    tree.len()
+                }
+                Fragment::TokensOwned(tree) => tree.view().token_trees().len(),
+                Fragment::Empty => 0,
+            };
+            let Some(remaining) = ctx.remaining.checked_sub(count) else {
+                ctx.remaining = 0;
+                return ExpandResult::only_err(ExpandError::new(
+                    ctx.call_site,
+                    ExpandErrorKind::LimitExceeded,
+                ));
+            };
+            ctx.remaining = remaining;
             match fragment {
                 // rustc spacing is not like ours. Ours is like proc macros', it dictates how puncts will actually be joined.
                 // rustc uses them mostly for pretty printing. So we have to deviate a bit from what rustc does here.
@@ -542,6 +584,13 @@ fn expand_repeat(
     loop {
         let ExpandResult { value: (), err: e } =
             expand_subtree_with_delimiter(ctx, template, builder, None, marker);
+        if ctx.remaining == 0 {
+            err = Some(ExpandError::new(
+                ctx.call_site,
+                ExpandErrorKind::LimitExceeded,
+            ));
+            break;
+        }
         let nesting_state = ctx.nesting.last_mut().unwrap();
         if nesting_state.at_end || !nesting_state.hit {
             break;

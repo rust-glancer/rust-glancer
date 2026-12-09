@@ -92,7 +92,12 @@ impl MacroExpansionWork {
     pub(crate) fn expand_syntax(self) -> MacroExpansionSyntax {
         let generated_syntax = self
             .macro_
-            .expand_call_tokens(&self.args, self.call_site, self.parse_kind)
+            .expand_call_tokens(
+                &self.args,
+                self.call_site,
+                self.parse_kind,
+                self.key.expansion_origin,
+            )
             .ok();
 
         MacroExpansionSyntax {

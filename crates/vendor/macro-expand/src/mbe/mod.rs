@@ -4,10 +4,6 @@
 //! `macro_rules` macros. It uses `TokenTree` from the local `tt` module as its
 //! interface.
 
-mod expander;
-mod macro_call_style;
-mod parser;
-
 use std::{fmt, sync::Arc};
 
 use rg_tt::{
@@ -16,8 +12,12 @@ use rg_tt::{
     tt::{DelimSpan, iter::TtIter},
 };
 
-pub use self::macro_call_style::MacroCallStyle;
 use self::parser::MetaTemplate;
+pub use crate::mbe::macro_call_style::MacroCallStyle;
+
+pub(crate) mod expander;
+mod macro_call_style;
+mod parser;
 
 #[derive(Debug, PartialEq, Eq, Clone)]
 pub enum ParseError {
@@ -122,6 +122,17 @@ pub struct DeclarativeMacro {
 }
 
 impl DeclarativeMacro {
+    pub(crate) fn single_rule(
+        pattern: &tt::TopSubtree,
+        template: &tt::TopSubtree,
+    ) -> Result<Rule, ParseError> {
+        Ok(Rule {
+            style: MacroCallStyle::FnLike,
+            lhs: MetaTemplate::parse_pattern(SyntaxContext::edition, pattern.iter())?,
+            rhs: MetaTemplate::parse_template(SyntaxContext::edition, template.iter())?,
+        })
+    }
+
     /// The old, `macro_rules! m {}` flavor.
     pub fn parse_macro_rules(
         tt: &tt::TopSubtree,
@@ -200,7 +211,7 @@ impl DeclarativeMacro {
 
     pub(super) fn bind_dollar_crate(&mut self, package: u32, target: u32) {
         for rule in &mut self.rules {
-            rule.rhs.bind_dollar_crate(package, target);
+            rule.bind_dollar_crate(package, target);
         }
     }
 
@@ -211,13 +222,22 @@ impl DeclarativeMacro {
         call_style: MacroCallStyle,
         call_site: Span,
         ctx_edition: impl Copy + Fn(SyntaxContext) -> Edition,
+        budget: usize,
     ) -> ExpandResult<(Transcription, MatchedArmIndex)> {
-        expander::expand_rules(&self.rules, tt, marker, call_style, call_site, ctx_edition)
+        expander::expand_rules(
+            &self.rules,
+            tt,
+            marker,
+            call_style,
+            call_site,
+            ctx_edition,
+            budget,
+        )
     }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct Rule {
+pub(crate) struct Rule {
     /// Is this a normal fn-like rule, an `attr()` rule, or a `derive()` rule?
     style: MacroCallStyle,
     lhs: MetaTemplate,
@@ -225,6 +245,10 @@ struct Rule {
 }
 
 impl Rule {
+    pub(super) fn bind_dollar_crate(&mut self, package: u32, target: u32) {
+        self.rhs.bind_dollar_crate(package, target);
+    }
+
     fn parse(
         edition: impl Copy + Fn(SyntaxContext) -> Edition,
         src: &mut TtIter<'_>,

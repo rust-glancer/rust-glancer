@@ -8,6 +8,7 @@ use std::{sync::Mutex, time::Duration};
 
 use anyhow::Context as _;
 use rg_ir_model::{CrateRef, LocalDefRef};
+use rg_macro_expand::ExpansionOrigin;
 use rg_tt::TopSubtree;
 
 use super::{
@@ -48,14 +49,7 @@ impl MacroExpansionRuntime {
             };
         };
 
-        let prepared_expansion = self.cache.prepare_expansion(
-            request.def_ref,
-            macro_,
-            request.path_text,
-            request.args,
-            request.call_site,
-            request.parse_kind,
-        );
+        let prepared_expansion = self.cache.prepare_expansion(request, macro_);
 
         let expansion = match prepared_expansion.expansion {
             CachedPreparedMacroExpansion::Syntax(syntax) => PreparedMacroExpansion::Syntax(syntax),
@@ -235,6 +229,8 @@ impl DeclarativeMacroDefinition<'_> {
 
 /// A macro call after the caller has resolved the callee definition.
 pub struct MacroExpansionRequest<'a> {
+    /// Nested calls inherit the expander's matcher, transcriber and output limits.
+    pub expansion_origin: ExpansionOrigin,
     pub def_ref: LocalDefRef,
     pub definition: DeclarativeMacroDefinition<'a>,
     pub path_text: &'a str,

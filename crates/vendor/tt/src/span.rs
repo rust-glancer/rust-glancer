@@ -17,12 +17,9 @@ use wincode::{
 
 /// Where a macro token came from, independent of where expanded syntax places it.
 ///
-/// `origins` contains occurrence IDs in the table selected by `anchor`. These are not byte
-/// offsets. The parser can give an expanded token a new position without changing its origin,
-/// and a source reader can resolve that origin against the input's position table later.
-///
-/// This differs from the engine's physical `Span`, which is a range of file byte offsets.
-/// Template tokens and copied arguments keep their own anchors when expansion mixes them.
+/// The anchor identifies the input. Most tokens address a table of source occurrences.
+/// A declaration passed to an expander already has written byte ranges in the caller's source snapshot.
+/// Both keep their original coordinates as the parser moves tokens around.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, SchemaRead, SchemaWrite)]
 pub struct Span {
     pub origins: TokenOrigins,
@@ -31,6 +28,17 @@ pub struct Span {
 }
 
 impl Span {
+    /// Recover the written range of an expander input. A template can join or reorder tokens,
+    /// so a synthetic endpoint or an end preceding the start has no single written range.
+    pub fn expander_input_range(self) -> Option<TextRange> {
+        if !matches!(self.anchor.owner, TokenOwner::ExpanderInput(_)) {
+            return None;
+        }
+        let start = self.origins.first();
+        let end = self.origins.last()?;
+        (start <= end).then(|| TextRange::new(start.into(), end.into()))
+    }
+
     /// Assign the defining crate of a template's synthesized `$crate` token. Keep an existing
     /// assignment when that token was forwarded into another macro's template.
     pub fn bind_dollar_crate(&mut self, package: u32, target: u32) {
@@ -58,6 +66,32 @@ impl fmt::Debug for Span {
     }
 }
 
+/// Written tokens of one declaration passed to an expander. Its source snapshot supplies byte ranges
+/// directly, so capturing the input does not require allocating a table of token positions.
+#[derive(Clone, Copy)]
+pub struct ExpanderInputSource(SpanAnchor);
+
+impl ExpanderInputSource {
+    pub fn new(package: u32, file: u32, owner: u32, edition: Edition) -> Self {
+        Self(SpanAnchor {
+            owner: TokenOwner::ExpanderInput(owner),
+            package,
+            file_id: EditionedFileId::new(file, edition),
+        })
+    }
+
+    pub fn span(self, range: TextRange) -> Span {
+        Span {
+            origins: TokenOrigins {
+                first: range.start().into(),
+                last: Some(range.end().into()),
+            },
+            anchor: self.0,
+            ctx: SyntaxContext::root(self.0.file_id.edition()),
+        }
+    }
+}
+
 /// Describes what a macro token's anchor identifies. Body inputs use the table for one expansion
 /// request. Declaration inputs can be reopened through the file's owner table. A synthesized
 /// `$crate` carries a crate identity directly.
@@ -68,6 +102,8 @@ pub enum TokenOwner {
     /// Token origin IDs select entries in the macro invocation's transient input map.
     /// The caller must keep that map alongside any expansion that still refers to it.
     Body,
+    /// Byte endpoints in the source snapshot for a declaration passed to an expander.
+    ExpanderInput(u32),
     /// A synthesized `$crate` token. The anchor's package and this target ID select its
     /// defining crate. It does not address a physical source table.
     DollarCrate(u32),
@@ -76,15 +112,15 @@ pub enum TokenOwner {
     Forwarded,
 }
 
-/// Endpoints in a source-occurrence table, never text offsets. A merged parser token can
-/// originate in two input tokens. Keep both endpoints even when expansion reorders them.
+/// Two compact endpoints interpreted by the span's anchor. Most inputs use occurrence IDs.
+/// Only [`ExpanderInputSource`] writes byte ranges, read through [`Span::expander_input_range`].
 ///
 /// For example, the parser may join two `:` punctuation tokens into `::`. The two IDs locate
 /// their original ranges; covering those ranges gives the physical span of the joined token.
 /// The endpoints need not be consecutive or numerically increasing, and they do not describe
 /// all the entries between them.
 ///
-/// A normal single token uses the same ID for both endpoints. A synthetic token keeps a first
+/// A single table entry uses the same ID for both endpoints. A synthetic token keeps a first
 /// ID for provenance but has no last endpoint, so readers cannot resolve it to editable input.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, SchemaRead, SchemaWrite)]
 pub struct TokenOrigins {
@@ -149,7 +185,7 @@ impl TokenOrigins {
 ///
 /// Expansion can mix tokens from several packages. Keep the package context even when two
 /// packages share the same canonical file.
-/// Together with `owner`, this selects the table in which [`TokenOrigins`] must be interpreted.
+/// Together with `owner`, this selects the coordinate system for [`TokenOrigins`].
 /// Matching numeric occurrence IDs without matching their anchors does not establish shared origin.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, SchemaRead, SchemaWrite)]
 pub struct SpanAnchor {
@@ -270,6 +306,28 @@ impl fmt::Debug for SyntaxContext {
 #[cfg(test)]
 mod tests {
     use super::{Edition, EditionedFileId, SyntaxContext};
+
+    #[test]
+    fn written_expander_ranges_require_ordered_source_endpoints() {
+        use super::{ExpanderInputSource, TextRange, TokenOrigins};
+        let source = ExpanderInputSource::new(1, 2, 3, Edition::Edition2024);
+        let first = source.span(TextRange::new(2.into(), 6.into()));
+        let second = source.span(TextRange::new(9.into(), 12.into()));
+        for (origins, expected) in [
+            (first.origins, Some(2..6)),
+            (first.origins.join(second.origins), Some(2..12)),
+            (second.origins.join(first.origins), None),
+            (TokenOrigins::synthetic(2), None),
+        ] {
+            let token = super::Span { origins, ..first };
+            assert_eq!(
+                token
+                    .expander_input_range()
+                    .map(std::ops::Range::<u32>::from),
+                expected
+            );
+        }
+    }
 
     #[test]
     fn wincode_preserves_syntax_context_edition() {

@@ -112,7 +112,15 @@ pub struct SpanFactory {
 }
 
 impl SpanFactory {
-    pub fn new(package: u32, file_id: u32, owner: TokenOwner, edition: Edition) -> Self {
+    pub fn body(package: u32, file_id: u32, edition: Edition) -> Self {
+        Self::new(package, file_id, TokenOwner::Body, edition)
+    }
+
+    pub fn declaration(package: u32, file_id: u32, owner: u32, edition: Edition) -> Self {
+        Self::new(package, file_id, TokenOwner::Declaration(owner), edition)
+    }
+
+    fn new(package: u32, file_id: u32, owner: TokenOwner, edition: Edition) -> Self {
         Self {
             anchor: SpanAnchor {
                 owner,
@@ -183,6 +191,55 @@ pub fn syntax_node_to_token_tree_with_span(
     let mut builder = tt::TopSubtreeBuilder::new(delimiter);
     push_token_tree_children(&mut builder, tree, span_for_range);
     builder.build()
+}
+
+/// Capture a balanced piece of ordinary Rust syntax as macro input. A derive receives an
+/// entire declaration rather than an existing token-tree node. Projected fields and types
+/// use the same conversion, so their punctuation and source origins survive substitution.
+pub fn syntax_range_to_token_tree(
+    node: &SyntaxNode,
+    range: TextRange,
+    root: Span,
+    mut span: impl FnMut(TextRange) -> Span,
+) -> Option<tt::TopSubtree> {
+    let mut builder = tt::TopSubtreeBuilder::new(tt::Delimiter::invisible_spanned(root));
+    let mut delimiters = Vec::new();
+    let mut token = node.first_token();
+    while let Some(current) = token {
+        if current.text_range().start() >= range.end() {
+            break;
+        }
+        token = current.next_token();
+        if !range.contains_range(current.text_range()) {
+            continue;
+        }
+        let (kind, open) = match current.kind() {
+            T!['('] => (DelimiterKind::Parenthesis, true),
+            T!['['] => (DelimiterKind::Bracket, true),
+            T!['{'] => (DelimiterKind::Brace, true),
+            T![')'] => (DelimiterKind::Parenthesis, false),
+            T![']'] => (DelimiterKind::Bracket, false),
+            T!['}'] => (DelimiterKind::Brace, false),
+            _ => {
+                let adjacent = token.as_ref().is_some_and(|next| {
+                    next.kind().is_punct()
+                        && next.text_range().start() == current.text_range().end()
+                });
+                push_token(&mut builder, &current, &mut span, adjacent);
+                continue;
+            }
+        };
+        if open {
+            delimiters.push(kind);
+            builder.open(kind, span(current.text_range()));
+        } else {
+            if delimiters.pop() != Some(kind) {
+                return None;
+            }
+            builder.close(span(current.text_range()));
+        }
+    }
+    delimiters.is_empty().then(|| builder.build())
 }
 
 /// Parses an expanded token tree without first rendering it to Rust source text.

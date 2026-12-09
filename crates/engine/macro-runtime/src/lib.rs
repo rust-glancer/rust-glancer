@@ -9,7 +9,9 @@ mod cache;
 mod executor;
 mod runtime;
 
-pub use rg_macro_expand::{CfgSelect, ExpansionParseKind, ExpansionSyntax};
+pub use rg_macro_expand::{
+    CfgSelect, ExpansionOrigin, ExpansionParseKind, ExpansionSyntax, expander_limits,
+};
 
 pub use self::{
     cache::{MacroCompileRecord, MacroExpandRecord},

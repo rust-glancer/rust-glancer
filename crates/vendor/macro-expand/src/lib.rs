@@ -6,9 +6,6 @@
 
 extern crate ra_ap_rustc_lexer as rustc_lexer;
 
-mod builtins;
-mod mbe;
-
 use std::sync::Arc;
 
 use rg_syntax::{Parse, SyntaxNode};
@@ -19,7 +16,15 @@ use rg_tt::{
     tt::{Delimiter, DelimiterKind, Ident, Leaf, Punct, Spacing, TopSubtree, TopSubtreeBuilder},
 };
 
-pub use self::builtins::{CfgSelect, CfgSelectArm};
+pub use self::{
+    builtins::{CfgSelect, CfgSelectArm},
+    origin::ExpansionOrigin,
+};
+
+mod builtins;
+pub mod expander_limits;
+mod mbe;
+mod origin;
 
 /// Parser entry point used for a successful macro expansion.
 ///
@@ -44,6 +49,33 @@ impl ExpansionParseKind {
             Self::Pattern => parser::TopEntryPoint::Pattern,
             Self::Type => parser::TopEntryPoint::Type,
         }
+    }
+}
+
+/// One strict matcher and transcriber used by a proc-macro expander. Both inputs are
+/// parsed in full. Ordinary declarative definitions keep Rust's existing arm selection.
+#[derive(Debug, Clone)]
+pub struct ExpanderRule(self::mbe::Rule);
+
+impl ExpanderRule {
+    pub fn bind_dollar_crate(&mut self, package: u32, target: u32) {
+        self.0.bind_dollar_crate(package, target);
+    }
+
+    pub fn compile(pattern: &TopSubtree, template: &TopSubtree) -> anyhow::Result<Self> {
+        self::mbe::DeclarativeMacro::single_rule(pattern, template)
+            .map(Self)
+            .map_err(|error| anyhow::anyhow!("{error}"))
+    }
+
+    pub fn expand(
+        &self,
+        args: &TopSubtree,
+        site: rg_tt::Span,
+    ) -> anyhow::Result<Option<TopSubtree>> {
+        self::mbe::expander::expand_expander_rule(&self.0, args, site)
+            .map(|value| value.map(|output| output.tokens))
+            .map_err(|error| anyhow::anyhow!("{error}"))
     }
 }
 
@@ -81,13 +113,23 @@ impl DeclarativeMacro {
         args: &TopSubtree,
         call_site: rg_tt::Span,
         parse_kind: ExpansionParseKind,
+        origin: ExpansionOrigin,
     ) -> anyhow::Result<ExpansionSyntax> {
+        anyhow::ensure!(
+            !origin.is_from_proc_expander() || expander_limits::within_limits(args),
+            "expander input limit exceeded"
+        );
         let expanded = self.inner.expand(
             args,
             |_| {},
             mbe::MacroCallStyle::FnLike,
             call_site,
             move |ctx| ctx.edition(),
+            if origin.is_from_proc_expander() {
+                expander_limits::MAX_WORK
+            } else {
+                usize::MAX
+            },
         );
 
         if let Some(err) = expanded.err {
@@ -95,7 +137,9 @@ impl DeclarativeMacro {
         }
 
         let transcription = expanded.value.0;
-        let mut expansion = ExpansionSyntax::from_token_tree(transcription.tokens, parse_kind);
+        let mut expansion = origin
+            .parse(transcription.tokens, parse_kind)
+            .ok_or_else(|| anyhow::anyhow!("unsupported expander output"))?;
         expansion.transformed_inputs = transcription.transformed_inputs;
         Ok(expansion)
     }
@@ -104,6 +148,7 @@ impl DeclarativeMacro {
 /// Parsed syntax produced by a successful declarative macro expansion.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExpansionSyntax {
+    pub origin: ExpansionOrigin,
     /// Generated syntax parsed directly from the expanded token tree.
     pub parse: Parse<SyntaxNode>,
     /// Offset-to-span map for generated tokens.
@@ -120,7 +165,7 @@ impl ExpansionSyntax {
     /// Both `format_args!(template, values...)` and `assert!(condition, message...)` fit the
     /// parser's `builtin#format_args` grammar. Wrapping tokens keeps their original source spans,
     /// including expressions forwarded through declarative macros.
-    pub fn from_builtin_arguments(args: &TopSubtree) -> Self {
+    pub fn from_builtin_arguments(args: &TopSubtree, origin: ExpansionOrigin) -> Option<Self> {
         let delimiter = args.top_subtree().delimiter;
         let mut generated = delimiter.open;
         // Wrapper names are parser scaffolding. Mark their origins as synthetic so the body
@@ -137,18 +182,7 @@ impl ExpansionSyntax {
         builder.open(DelimiterKind::Parenthesis, delimiter.open);
         builder.extend_with_tt(args.view().token_trees());
         builder.close(delimiter.close);
-        Self::from_token_tree(builder.build(), ExpansionParseKind::Expr)
-    }
-
-    /// Parses an expanded token tree using the requested syntax entry point.
-    pub fn from_token_tree(token_tree: TopSubtree, parse_kind: ExpansionParseKind) -> Self {
-        let (parse, span_map) = Self::parse_token_tree(&token_tree, parse_kind);
-        Self {
-            parse,
-            span_map,
-            item_tokens: (parse_kind == ExpansionParseKind::Items).then(|| Arc::new(token_tree)),
-            transformed_inputs: Vec::new(),
-        }
+        origin.parse(builder.build(), ExpansionParseKind::Expr)
     }
 
     pub fn parse_token_tree(
@@ -168,12 +202,46 @@ mod tests {
     use expect_test::{Expect, expect};
     use rg_syntax::{AstNode as _, ast};
     use rg_tt::{
-        TokenOwner,
         span::Edition,
         syntax_bridge::{SpanFactory, TokenSourceMap, syntax_node_to_token_tree},
     };
 
-    use super::*;
+    use super::{ExpansionOrigin, *};
+
+    #[test]
+    fn a_nested_call_inherits_expander_limits_before_parsing_ordinary_macro_output() {
+        let file = ast::SourceFile::parse("macro_rules! repeat { ($payload:tt; $($n:ident)*) => { sink! { $( $n $payload )* } }; }", Edition::CURRENT).tree();
+        let definition = file
+            .syntax()
+            .descendants()
+            .find_map(ast::MacroRules::cast)
+            .unwrap();
+        let mut sources = TokenSourceMap::default();
+        let macro_ = compile_macro_rules(&definition, 1, 1, &mut sources);
+        let input = format!(
+            "repeat!(({}); {});",
+            "token ".repeat(200),
+            "row ".repeat(200)
+        );
+        let file = ast::SourceFile::parse(&input, Edition::CURRENT).tree();
+        let call = file
+            .syntax()
+            .descendants()
+            .find_map(ast::MacroCall::cast)
+            .unwrap();
+        let (args, site) = stored_call_args(&call, 2, 2, &mut sources);
+        for (origin, expected) in [
+            (ExpansionOrigin::ProcExpander, false),
+            (ExpansionOrigin::Rust, true),
+        ] {
+            assert_eq!(
+                macro_
+                    .expand_call_tokens(&args, site, ExpansionParseKind::Expr, origin)
+                    .is_ok(),
+                expected
+            );
+        }
+    }
 
     #[test]
     fn nested_expansion_preserves_each_tokens_package_and_file() {
@@ -205,7 +273,12 @@ mod tests {
         let mut caller_sources = TokenSourceMap::default();
         let (args, call_site) = stored_call_args(&call, 0, 7, &mut caller_sources);
         let expanded = outer
-            .expand_call_tokens(&args, call_site, ExpansionParseKind::Expr)
+            .expand_call_tokens(
+                &args,
+                call_site,
+                ExpansionParseKind::Expr,
+                ExpansionOrigin::Rust,
+            )
             .expect("outer macro should expand");
         let nested = expanded
             .parse
@@ -221,7 +294,12 @@ mod tests {
                 .expect("expanded tokens have source spans")
         });
         let expanded = inner
-            .expand_call_tokens(&args, call_site, ExpansionParseKind::Expr)
+            .expand_call_tokens(
+                &args,
+                call_site,
+                ExpansionParseKind::Expr,
+                ExpansionOrigin::Rust,
+            )
             .expect("inner macro should expand");
 
         // All three files use slot 7. The output still identifies the original file for each token.
@@ -290,7 +368,12 @@ forward! {
         let mac = compile_macro_rules(&definition, 0, 0, &mut sources);
         let (args, call_site) = stored_call_args(&call, 0, 0, &mut sources);
         let expansion = mac
-            .expand_call_tokens(&args, call_site, ExpansionParseKind::Items)
+            .expand_call_tokens(
+                &args,
+                call_site,
+                ExpansionParseKind::Items,
+                ExpansionOrigin::Rust,
+            )
             .expect("documented item should expand");
         assert!(expansion.parse.errors().is_empty());
         let module = expansion
@@ -373,7 +456,12 @@ documented! {
             let mac = compile_macro_rules(&definition, 0, 0, &mut sources);
             let (args, call_site) = stored_call_args(&call, 0, 0, &mut sources);
             let expanded = mac
-                .expand_call_tokens(&args, call_site, ExpansionParseKind::Expr)
+                .expand_call_tokens(
+                    &args,
+                    call_site,
+                    ExpansionParseKind::Expr,
+                    ExpansionOrigin::Rust,
+                )
                 .expect("identity macro should retain malformed expression tokens");
 
             assert!(
@@ -545,7 +633,12 @@ expand_params!("RAND", param: value.clone());
         let mac = compile_macro_rules(&macro_rules, 0, 0, &mut TokenSourceMap::default());
         let (args, call_site) = stored_call_args(&call, 0, 0, &mut TokenSourceMap::default());
         let error = mac
-            .expand_call_tokens(&args, call_site, ExpansionParseKind::Expr)
+            .expand_call_tokens(
+                &args,
+                call_site,
+                ExpansionParseKind::Expr,
+                ExpansionOrigin::Rust,
+            )
             .expect_err("invalid macro input should fail to expand");
 
         assert!(
@@ -617,7 +710,12 @@ outer!();
         let mac = compile_macro_rules(&macro_rules, 0, 0, &mut TokenSourceMap::default());
         let (args, call_site) = stored_call_args(&call, 0, 0, &mut TokenSourceMap::default());
         let expanded = mac
-            .expand_call_tokens(&args, call_site, ExpansionParseKind::Items)
+            .expand_call_tokens(
+                &args,
+                call_site,
+                ExpansionParseKind::Items,
+                ExpansionOrigin::Rust,
+            )
             .expect("macro should expand");
         let generated_call = expanded
             .parse
@@ -662,7 +760,7 @@ outer!();
         let mac = compile_macro_rules(&macro_rules, 0, 0, &mut TokenSourceMap::default());
         let (args, call_site) = stored_call_args(&call, 0, 0, &mut TokenSourceMap::default());
         let expanded = mac
-            .expand_call_tokens(&args, call_site, parse_kind)
+            .expand_call_tokens(&args, call_site, parse_kind, ExpansionOrigin::Rust)
             .expect("macro should expand");
 
         expected.assert_eq(&expanded.parse.syntax_node().text().to_string());
@@ -699,7 +797,12 @@ import_thing!();
         let mac = compile_macro_rules(&macro_rules, 0, 0, &mut TokenSourceMap::default());
         let (args, call_site) = stored_call_args(&call, 0, 0, &mut TokenSourceMap::default());
         let expanded = mac
-            .expand_call_tokens(&args, call_site, ExpansionParseKind::Items)
+            .expand_call_tokens(
+                &args,
+                call_site,
+                ExpansionParseKind::Items,
+                ExpansionOrigin::Rust,
+            )
             .expect("macro should expand");
 
         assert_eq!(
@@ -717,7 +820,7 @@ import_thing!();
         let body = definition
             .token_tree()
             .expect("macro_rules fixture should have a body");
-        let factory = SpanFactory::new(package, file, TokenOwner::Declaration(0), Edition::CURRENT);
+        let factory = SpanFactory::declaration(package, file, 0, Edition::CURRENT);
         let body = syntax_node_to_token_tree(&body, factory, sources);
         DeclarativeMacro::from_macro_rules_tokens(&body)
     }
@@ -728,7 +831,7 @@ import_thing!();
         file: u32,
         sources: &mut TokenSourceMap,
     ) -> (TopSubtree, rg_tt::Span) {
-        let span_factory = SpanFactory::new(package, file, TokenOwner::Body, Edition::CURRENT);
+        let span_factory = SpanFactory::body(package, file, Edition::CURRENT);
         let call_site = sources.record(span_factory, call.syntax().text_range());
         let args = call
             .token_tree()

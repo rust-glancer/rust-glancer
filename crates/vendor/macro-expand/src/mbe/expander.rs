@@ -19,6 +19,28 @@ use super::{
     Transcription, parser::MetaVarKind,
 };
 
+/// An expander tries its next arm only on a complete matcher miss. Once an input matches,
+/// an invalid template discards that invocation.
+pub(crate) fn expand_expander_rule(
+    rule: &Rule,
+    args: &tt::TopSubtree,
+    site: Span,
+) -> Result<Option<Transcription>, ExpandError> {
+    let mut budget = crate::expander_limits::MAX_WORK;
+    let matched = matcher::match_(SyntaxContext::edition, &rule.lhs, args, &mut budget);
+    if let Some(error) = matched.err {
+        if error.inner.1 == ExpandErrorKind::LimitExceeded {
+            return Err(error);
+        }
+        return Ok(None);
+    }
+    let result = transcriber::transcribe(&rule.rhs, &matched.bindings, |_| {}, site, &mut budget);
+    match result.err {
+        Some(error) => Err(error),
+        None => Ok(Some(result.value)),
+    }
+}
+
 pub(crate) fn expand_rules(
     rules: &[Rule],
     input: &tt::TopSubtree,
@@ -26,6 +48,7 @@ pub(crate) fn expand_rules(
     call_style: MacroCallStyle,
     call_site: Span,
     ctx_edition: impl Copy + Fn(SyntaxContext) -> Edition,
+    mut budget: usize,
 ) -> ExpandResult<(Transcription, MatchedArmIndex)> {
     let mut match_: Option<(matcher::Match<'_>, &Rule, usize)> = None;
     for (idx, rule) in rules.iter().enumerate() {
@@ -34,8 +57,14 @@ pub(crate) fn expand_rules(
             continue;
         }
 
-        let new_match = matcher::match_(ctx_edition, &rule.lhs, input);
+        let new_match = matcher::match_(ctx_edition, &rule.lhs, input, &mut budget);
 
+        if budget == 0 {
+            return ExpandResult::new(
+                (Transcription::empty(call_site), None),
+                ExpandError::new(call_site, ExpandErrorKind::LimitExceeded),
+            );
+        }
         if new_match.err.is_none() {
             // If we find a rule that applies without errors, we're done.
             // Unconditionally returning the transcription here makes the
@@ -43,7 +72,13 @@ pub(crate) fn expand_rules(
             let ExpandResult {
                 value,
                 err: transcribe_err,
-            } = transcriber::transcribe(&rule.rhs, &new_match.bindings, marker, call_site);
+            } = transcriber::transcribe(
+                &rule.rhs,
+                &new_match.bindings,
+                marker,
+                call_site,
+                &mut budget,
+            );
             if transcribe_err.is_none() {
                 return ExpandResult::ok((value, Some(idx as u32)));
             }
@@ -80,7 +115,7 @@ pub(crate) fn expand_rules(
         let ExpandResult {
             value,
             err: transcribe_err,
-        } = transcriber::transcribe(&rule.rhs, &bindings, marker, call_site);
+        } = transcriber::transcribe(&rule.rhs, &bindings, marker, call_site, &mut budget);
         ExpandResult {
             value: (value, idx.try_into().ok()),
             err: transcribe_err,
