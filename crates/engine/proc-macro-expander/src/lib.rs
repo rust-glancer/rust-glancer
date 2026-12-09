@@ -2,6 +2,12 @@
 //! running the macros. A rule can describe the Rust that a call generates, the
 //! input it uses, or both.
 //!
+//! A proc-macro crate can export several macros. A `.rge` file describes one of
+//! them, such as the `instrument` attribute. During workspace loading,
+//! [`registry::Registry`] selects an [`ExpanderDefinition`] for each supported
+//! export. Once a call resolves to that macro, [`ProcExpander`] matches its input
+//! against the selected rule.
+//!
 //! For example, consider this rule for `#[instrument(skip(request))]` on a function.
 //!
 //! ```text
@@ -28,6 +34,7 @@ pub use self::{
 mod expander;
 mod language;
 mod reads;
+pub mod registry;
 mod structured;
 mod tokens;
 

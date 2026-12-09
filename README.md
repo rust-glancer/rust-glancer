@@ -12,6 +12,23 @@ See [the project docs](https://rust-glancer.github.io/docs) for more details.
 
 Covered in [docs](https://rust-glancer.github.io/docs/usage/INSTALL.html).
 
+## Procedural macro expanders
+
+Rust Glancer ships declarative proc-macro expanders that work offline. An expander describes one macro export in a `.rge` file. For example, the expander for `derive_more::Constructor` gives the editor the signature of the generated `new` method. Expanders for a package can be released together in an expander bundle.
+
+To try a newer rule or use private expanders, put `.rust-glancer/proc-macros.toml` in your Cargo workspace. Paths are relative to the workspace root. For each macro, the server checks your bundles first, then the listed registries in order, then its bundled expanders.
+
+```toml
+bundles = ["editor-expanders/my-fix"]
+registries = ["../proc-macro-registry"]
+```
+
+A registry can also be a local `.rgpack` file. The [registry guide](https://github.com/rust-glancer/proc-macro-registry#use-a-workspace-override) covers overrides and how to disable an individual expander.
+
+After editing local expander rules or registry configuration, reindex the workspace or restart the editor to load the changes.
+
+Use a Rust Glancer binary compatible with your registry. When editing a rule, run `rust-glancer registry check . <bundle-path>` from the registry checkout. Omit the bundle path to run every expander test.
+
 ## AI use disclaimer
 
 This project is being built with heavy use of LLMs.

@@ -1,0 +1,143 @@
+//! Workspace overrides and selection within one source.
+
+use std::{collections::BTreeMap, sync::Arc};
+
+use anyhow::{Context as _, Result};
+use cargo_metadata::semver::VersionReq;
+use rg_ir_model::ProcMacroKind;
+use rg_std::MemorySize;
+use rg_text::Name;
+use toml_edit::TableLike;
+
+use super::{
+    PackageIdentity, Registry,
+    files::Files,
+    manifest::{BundleManifest, BundleManifestHeader, check_keys, string},
+    requirements::PackageSource,
+};
+use crate::ExpanderDefinition;
+
+/// The rule and hover documentation chosen for one macro export.
+#[derive(Debug, Clone, PartialEq, Eq, MemorySize)]
+pub struct SelectedExpander {
+    pub definition: Arc<ExpanderDefinition>,
+    pub documentation: Arc<Vec<String>>,
+}
+
+/// A workspace can turn off one export for a range of upstream Cargo versions.
+pub(super) struct DisabledExport {
+    package: String,
+    source: PackageSource,
+    version: VersionReq,
+    kind: ProcMacroKind,
+    export: Name,
+}
+
+impl DisabledExport {
+    pub(super) fn parse(table: &dyn TableLike) -> Result<Self> {
+        check_keys(table, &["package", "source", "version", "kind", "export"])?;
+        Ok(Self {
+            package: string(table, "package")?.into(),
+            source: string(table, "source")?.into(),
+            version: string(table, "version")?.parse()?,
+            kind: ProcMacroKind::try_from(string(table, "kind")?)?,
+            export: string(table, "export")?.into(),
+        })
+    }
+}
+
+impl Registry {
+    /// Earlier sources supply their exports first. If two bundles in the same source
+    /// match an export that still needs a rule, the workspace reports the conflict.
+    pub fn select(&self, package: PackageIdentity<'_>) -> Result<Vec<SelectedExpander>> {
+        let disabled: Vec<_> = self
+            .disables
+            .iter()
+            .filter(|rule| {
+                rule.package == package.name
+                    && rule.version.matches(package.version)
+                    && rule.source.matches(&self.workspace, &package)
+            })
+            .collect();
+        let mut selected = BTreeMap::new();
+        let bundles = self.bundles.iter().map(|files| (files, ""));
+        self.select_source(package, bundles, &disabled, &mut selected)
+            .context("select from workspace bundles")?;
+        for snapshot in &self.registries {
+            let bundles = snapshot
+                .index
+                .get(package.name)
+                .into_iter()
+                .flatten()
+                .map(|dir| (&snapshot.files, dir.as_str()));
+            self.select_source(package, bundles, &disabled, &mut selected)
+                .with_context(|| format!("select from registry {}", snapshot.name))?;
+        }
+        Ok(selected.into_values().collect())
+    }
+
+    fn select_source<'a>(
+        &self,
+        package: PackageIdentity<'_>,
+        bundles: impl Iterator<Item = (&'a Files, &'a str)>,
+        disabled: &[&DisabledExport],
+        selected: &mut BTreeMap<(ProcMacroKind, Name), SelectedExpander>,
+    ) -> Result<()> {
+        // Keep this source's claims separate so a workspace override can replace a rule
+        // from another source while two matching bundles in this source report a conflict.
+        let mut rules: BTreeMap<_, (_, &Files, &str)> = BTreeMap::new();
+        for (files, dir) in bundles {
+            let bundle_path = || files.bundle_path(dir);
+            let header = BundleManifestHeader::open(files, dir)
+                .with_context(|| format!("read bundle {}", bundle_path()))?;
+            if !header.package.matches(&self.workspace, &package) {
+                continue;
+            }
+            let manifest = BundleManifest::parse(&header.document, header.package)
+                .with_context(|| format!("parse bundle {}", bundle_path()))?;
+            for entry in &manifest.macros {
+                let key = (entry.kind, entry.export.clone());
+                if selected.contains_key(&key)
+                    || !entry.requirements.matches(&package)
+                    || disabled
+                        .iter()
+                        .any(|rule| (rule.kind, &rule.export) == (key.0, &key.1))
+                {
+                    continue;
+                }
+                if let Some((_, previous_files, previous_dir)) = rules.get(&key) {
+                    anyhow::bail!(
+                        "conflicting expanders for {}::{} at {} in {} and {}",
+                        package.name,
+                        entry.export,
+                        package.version,
+                        previous_files.bundle_path(previous_dir),
+                        bundle_path()
+                    );
+                }
+                let text = manifest
+                    .check_language()
+                    .and_then(|()| entry.read_rule(files, dir))
+                    .with_context(|| {
+                        format!(
+                            "read expander {}::{} in {}",
+                            package.name,
+                            entry.export,
+                            bundle_path()
+                        )
+                    })?;
+                let expander = SelectedExpander {
+                    definition: Arc::new(manifest.definition(entry, text)),
+                    documentation: Arc::clone(&manifest.documentation),
+                };
+                rules.insert(key, (expander, files, dir));
+            }
+        }
+        selected.extend(
+            rules
+                .into_iter()
+                .map(|(key, (expander, _, _))| (key, expander)),
+        );
+        Ok(())
+    }
+}

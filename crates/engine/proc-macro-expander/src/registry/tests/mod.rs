@@ -1,0 +1,433 @@
+mod utils;
+
+use std::{fmt::Write as _, fs};
+
+use self::utils::{RegistryFixture, export_names, select};
+use crate::registry::{CONFIG_PATH, Registry, SelectedExpander};
+
+const PROVIDER_SELECTOR: &str = r#"
+package = "provider"
+source = "crates-io"
+export = "Primary"
+kind = "derive"
+version = ">=2"
+"#;
+
+fn layered_registry() -> RegistryFixture {
+    let fixture = RegistryFixture::new(
+        r#"
+//- /.rust-glancer/proc-macros.toml
+bundles = ["local"]
+registries = ["central"]
+
+//- /central/index.toml
+format = 1
+[packages]
+provider = ["one", "two"]
+"#,
+    );
+    fixture.derive_bundle("local", "provider", "Primary");
+    fixture.derive_bundle("central/one", "provider", "Primary");
+    fixture.derive_bundle("central/two", "provider", "Sibling");
+    fixture
+}
+
+fn workspace_bundle(export: &str) -> RegistryFixture {
+    let fixture = RegistryFixture::new(
+        r#"
+//- /.rust-glancer/proc-macros.toml
+bundles = ["local"]
+"#,
+    );
+    fixture.derive_bundle("local", "provider", export);
+    fixture
+}
+
+fn select_provider(fixture: &RegistryFixture) -> anyhow::Result<Vec<SelectedExpander>> {
+    select(&fixture.load(), "provider", "2.1.0", "crates-io")
+}
+
+#[test]
+fn bundles_apply_to_the_defining_package_version_and_source() {
+    let fixture = layered_registry();
+    let registry = fixture.load();
+
+    for (version, source, expected) in [
+        ("1.1.99", "crates-io", &[][..]),
+        ("1.2.0", "crates-io", &["Primary", "Sibling"]),
+        ("7.0.0", "crates-io", &["Primary", "Sibling"]),
+        ("7.1.0-beta.1", "crates-io", &[]),
+        ("7.0.0", "registry+https://private.example", &[]),
+    ] {
+        let selection = select(&registry, "provider", version, source).unwrap();
+        assert_eq!(
+            export_names(&selection),
+            expected,
+            "{version} from {source}"
+        );
+    }
+}
+
+#[test]
+fn workspace_rules_win_and_disables_apply_to_all_sources() {
+    let fixture = layered_registry();
+    fixture.write(
+        "local/rules.rge",
+        "macro_rules! Primary { derive() ($item:item) => { struct Local; }; }",
+    );
+    // The lower priority rule is unnecessary even if its file cannot be read.
+    fs::remove_file(fixture.path("central/one/rules.rge")).unwrap();
+
+    let enabled = select_provider(&fixture).unwrap();
+    assert_eq!(export_names(&enabled), ["Primary", "Sibling"]);
+    assert!(enabled[0].definition.rules.contains("struct Local;"));
+
+    fixture.append(CONFIG_PATH, &format!("\n[[disable]]\n{PROVIDER_SELECTOR}"));
+    let disabled = select_provider(&fixture).unwrap();
+    assert_eq!(export_names(&disabled), ["Sibling"]);
+}
+
+#[test]
+fn raw_export_spellings_share_selection_and_configuration() {
+    let fixture = workspace_bundle("r#Primary");
+    assert_eq!(
+        export_names(&select_provider(&fixture).unwrap()),
+        ["Primary"]
+    );
+
+    fixture.append(CONFIG_PATH, &format!("\n[[disable]]\n{PROVIDER_SELECTOR}"));
+    assert!(select_provider(&fixture).unwrap().is_empty());
+}
+
+#[test]
+fn a_raw_export_conflicts_with_its_plain_spelling() {
+    let fixture = workspace_bundle("Primary");
+    fixture.append(
+        "local/bundle.toml",
+        r#"
+[[macros]]
+kind = "derive"
+export = "r#Primary"
+rules = "rules.rge"
+"#,
+    );
+
+    let error = select_provider(&fixture).unwrap_err();
+    assert!(format!("{error:#}").contains("duplicate export Primary"));
+}
+
+#[test]
+fn workspace_registries_are_explicit_and_override_individual_bundled_exports() {
+    let fixture = RegistryFixture::new(
+        r#"
+//- /private/index.toml
+format = 1
+[packages]
+derive_more-impl = ["ctor"]
+"#,
+    );
+    fixture.derive_bundle("private/ctor", "derive_more-impl", "Constructor");
+
+    let selected = || {
+        let registry = Registry::load(&fixture.path("consumer")).unwrap();
+        select(&registry, "derive_more-impl", "2.2.0", "crates-io").unwrap()
+    };
+    let shipped = selected();
+    assert!(export_names(&shipped).contains(&"Constructor"));
+    assert!(export_names(&shipped).contains(&"From"));
+
+    Registry::pack(
+        &fixture.path("private"),
+        &fixture.path("consumer/.rust-glancer/central.rgpack"),
+    )
+    .unwrap();
+    assert_eq!(selected(), shipped, "the archive is not configured yet");
+
+    fixture.write(
+        "private/ctor/rules.rge",
+        "macro_rules! Constructor { derive() ($item:item) => { struct Edited; }; }",
+    );
+    let mut winners = String::new();
+    for (label, paths) in [
+        ("archive only", "['.rust-glancer/central.rgpack']"),
+        ("directory only", "['../private']"),
+        (
+            "directory first",
+            "['../private', '.rust-glancer/central.rgpack']",
+        ),
+        (
+            "archive first",
+            "['.rust-glancer/central.rgpack', '../private']",
+        ),
+    ] {
+        fixture.write(
+            "consumer/.rust-glancer/proc-macros.toml",
+            format!("registries = {paths}"),
+        );
+        let selection = selected();
+        assert_eq!(export_names(&selection), export_names(&shipped), "{label}");
+        for (expander, original) in selection.iter().zip(&shipped) {
+            if expander.definition.export == "Constructor" {
+                writeln!(winners, "{label}\n  {}", expander.definition.rules.trim())
+                    .expect("writing to a string succeeds");
+            } else {
+                assert_eq!(expander, original, "{label}");
+            }
+        }
+    }
+    expect_test::expect![[r#"
+        archive only
+          macro_rules! Constructor { derive() ($item:item) => { struct Made; }; }
+        directory only
+          macro_rules! Constructor { derive() ($item:item) => { struct Edited; }; }
+        directory first
+          macro_rules! Constructor { derive() ($item:item) => { struct Edited; }; }
+        archive first
+          macro_rules! Constructor { derive() ($item:item) => { struct Made; }; }
+    "#]]
+    .assert_eq(&winners);
+}
+
+#[test]
+fn an_incompatible_export_can_be_disabled() {
+    let fixture = workspace_bundle("Primary");
+    let path = "local/bundle.toml";
+    fixture.write(
+        path,
+        format!("expander-language = '2.0'\n{}", fixture.read(path)),
+    );
+    fs::remove_file(fixture.path("local/rules.rge")).unwrap();
+
+    let error = select_provider(&fixture).unwrap_err();
+    assert!(format!("{error:#}").contains("unsupported expander-language"));
+
+    fixture.append(CONFIG_PATH, &format!("\n[[disable]]\n{PROVIDER_SELECTOR}"));
+    assert!(select_provider(&fixture).unwrap().is_empty());
+}
+
+#[test]
+fn matching_bundles_in_one_source_report_a_conflict() {
+    let fixture = layered_registry();
+    fixture.configure("registries = ['central']");
+    fixture.derive_bundle("central/two", "provider", "Primary");
+
+    let error = format!("{:#}", select_provider(&fixture).unwrap_err());
+    for expected in [
+        "conflicting expanders for provider::Primary",
+        "central/one",
+        "central/two",
+    ] {
+        assert!(error.contains(expected), "{error}");
+    }
+}
+
+#[test]
+fn publishing_checks_overlaps_even_when_no_test_uses_the_conflicting_version() {
+    let fixture = RegistryFixture::new(
+        r#"
+//- /index.toml
+format = 1
+[packages]
+provider = ["one", "two"]
+"#,
+    );
+    for directory in ["one", "two"] {
+        fixture.derive_bundle(directory, "provider", "Primary");
+    }
+    let template = fixture.read("one/bundle.toml");
+    let write = |directory: &str, version: &str, requirements: &str| {
+        let manifest = template.replace(">=1.2", version);
+        fixture.write(
+            &format!("{directory}/bundle.toml"),
+            format!("{manifest}{requirements}\n"),
+        );
+    };
+    let root = fixture.path("");
+
+    for (left, right, req_left, req_right, conflict) in [
+        (
+            ">1.2, <2",
+            "1.*",
+            "features = ['x']",
+            "features = ['y']",
+            Some("1.3.0"),
+        ),
+        (">=1, <2", "^2.0", "", "", None),
+        (
+            ">1.2.3-alpha, <1.2.3",
+            ">=1.2.3-alpha, <1.2.3",
+            "",
+            "",
+            Some("1.2.3-alpha.0"),
+        ),
+        (
+            ">=1, <2",
+            ">=1",
+            "target = { target_os = 'none' }",
+            "target = { target_os = 'linux' }",
+            None,
+        ),
+        (
+            "~1.2",
+            "=1.2.9",
+            "target = { target_feature = 'avx' }",
+            "target = { target_feature = 'sse' }",
+            Some("1.2.9"),
+        ),
+    ] {
+        write("one", left, req_left);
+        write("two", right, req_right);
+        let result = Registry::pack(&root, &fixture.path("registry.rgpack"));
+        if let Some(version) = conflict {
+            let error = result.unwrap_err().to_string();
+            assert!(
+                error.contains(&format!("claim provider::Primary at {version}")),
+                "{error}"
+            );
+        } else {
+            result.unwrap();
+        }
+    }
+}
+
+#[test]
+fn publishing_checks_treat_a_crate_directory_and_its_manifest_as_the_same_source() {
+    let fixture = RegistryFixture::new(
+        r#"
+//- /index.toml
+format = 1
+[packages]
+provider = ["one", "two"]
+"#,
+    );
+    for (bundle, source) in [
+        ("one", "path:provider"),
+        ("two", "path:provider/Cargo.toml"),
+    ] {
+        fixture.derive_bundle(bundle, "provider", "Primary");
+        let path = format!("{bundle}/bundle.toml");
+        fixture.write(&path, fixture.read(&path).replace("crates-io", source));
+    }
+
+    let error = Registry::pack(&fixture.path(""), &fixture.path("registry.rgpack")).unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("bundles one and two both claim provider::Primary")
+    );
+}
+
+#[test]
+fn cases_cover_conditional_exports_and_their_rust_positions() {
+    let fixture = RegistryFixture::new(
+        r#"
+//- /index.toml
+format = 1
+[packages]
+provider = ["expanders/provider/v1"]
+
+//- /upstream/provider/v1/Cargo.lock
+[[package]]
+name = "provider"
+version = "1.0.0"
+
+//- /expanders/provider/v1/bundle.toml
+format = 1
+edition = "2024"
+[applies]
+package = "provider"
+source = "registry+https://company.example/index"
+version = ">=1"
+[[macros]]
+kind = "function"
+export = "value"
+rules = "value.rge"
+[[macros]]
+kind = "function"
+export = "item"
+rules = "item.rge"
+version = ">=2"
+features = ["enabled"]
+target = { target_os = "none" }
+
+//- /expanders/provider/v1/value.rge
+macro_rules! value { () => { 1 }; }
+//- /expanders/provider/v1/item.rge
+macro_rules! item { () => { struct Generated; }; }
+
+//- /expanders/provider/v1/test_cases.toml
+version = "1.0.0"
+source = "registry+https://company.example/index"
+[[case]]
+name = "value"
+export = "value"
+input = ""
+contains = ["1"]
+"#,
+    );
+    let root = fixture.path("");
+
+    let error = format!("{:#}", Registry::check(&root, &[]).unwrap_err());
+    assert!(
+        error.contains("expanders/provider/v1") && error.contains("untested exports"),
+        "{error}"
+    );
+
+    fixture.append(
+        "expanders/provider/v1/test_cases.toml",
+        r#"
+[[case]]
+name = "item on embedded targets"
+export = "item"
+version = "2.0.0"
+features = ["enabled"]
+target = { target_os = "none" }
+position = "items"
+input = ""
+contains = ["structGenerated;"]
+"#,
+    );
+    assert_eq!(Registry::check(&root, &[]).unwrap(), 2);
+}
+
+#[test]
+fn a_targeted_check_skips_unrelated_bundles() {
+    let fixture = RegistryFixture::new(
+        r#"
+//- /index.toml
+format = 1
+[packages]
+provider = ["good"]
+unrelated = ["broken"]
+
+//- /good/test_cases.toml
+version = "1.2.0"
+editor_only_reason = "This fixture tests registry selection."
+[[case]]
+export = "Primary"
+input = "struct Example;"
+contains = ["structMade;"]
+"#,
+    );
+    fixture.derive_bundle("good", "provider", "Primary");
+    fixture.derive_bundle("broken", "unrelated", "Broken");
+    fixture.write("broken/rules.rge", "invalid rule");
+
+    let root = fixture.path("");
+    assert_eq!(Registry::check(&root, &["good".into()]).unwrap(), 1);
+    for error in [
+        Registry::check(&root, &[]).unwrap_err(),
+        Registry::pack(&root, &fixture.path("registry.rgpack")).unwrap_err(),
+    ] {
+        assert!(format!("{error:#}").contains("invalid expander Broken"));
+    }
+}
+
+#[test]
+fn every_bundled_expander_compiles() {
+    let workspace = tempfile::tempdir().unwrap();
+    let registry = Registry::load(workspace.path()).unwrap();
+    for snapshot in &registry.registries {
+        snapshot.visit_checked_bundles(&[], |_, _| Ok(())).unwrap();
+    }
+}

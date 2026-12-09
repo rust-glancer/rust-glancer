@@ -1,0 +1,4 @@
+# Source: https://github.com/rust-glancer/proc-macro-registry
+# Copy registry.rgpack and its published SHA-256 from the same commit.
+revision = "7a733b9cf20cb26abcb320cef4fa976fb6a0274e"
+sha256 = "8b86ab18d57ae5878297e21046c7c5548b70457932af195d8fa15ed89ae67f17"
