@@ -290,16 +290,18 @@ impl<'a, 'db> DeclarationDetailsView<'a, 'db> {
         let Some(module) = self.db.module_data(module_ref)? else {
             return Ok(None);
         };
+        let path = PathView::new(self.db, self.edition).module_path(module_ref)?;
         let name = context
             .module_display_name
             .as_deref()
             .or(module.name.as_deref())
+            .or(path.as_deref())
             .unwrap_or("crate");
         let name = SyntaxRenderer::new(self.edition).identifier(name);
         Ok(Some(DeclarationDetails {
             kind: SymbolKind::Module,
-            path: PathView::new(self.db, self.edition).module_path(module_ref)?,
             signature: Some(format!("mod {name}")),
+            path,
             docs: self
                 .db
                 .module_docs(module_ref)?

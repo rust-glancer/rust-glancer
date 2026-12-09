@@ -4,15 +4,22 @@
 //! rules that turn paths, declaration refs, and body resolutions into canonical declaration
 //! identities.
 
-use rg_def_map::{DefMapQuery, DefMapSource, NamespaceSet};
+use rg_def_map::{DefMapQuery, DefMapSource, Namespace, NamespaceSet};
 use rg_ir_model::{
     BodyRef, DefId, FieldKey, LocalDefRef, ModuleRef, Path, ScopeId,
     identity::{DeclarationRef, ExprRef},
 };
-use rg_semantic_ir::{ItemStoreQuery, TypePathContext, TypePathResolution};
+use rg_semantic_ir::{AssociatedItemFilter, ItemStoreQuery, TypePathContext, TypePathResolution};
+use rg_std::ExpectedUnique;
 use rg_ty::lookup::ItemPathQuery;
 
-use crate::{IndexedViewDb, body::BodyResolutionView, source::IndexedTypePathScope};
+use crate::{
+    IndexedViewDb,
+    body::BodyResolutionView,
+    member::{MemberAssociatedItem, MemberView},
+    source::IndexedTypePathScope,
+    ty::TyView,
+};
 
 /// Turns indexed resolution facts into canonical declaration refs.
 pub struct ResolutionView<'a, 'db>(&'a IndexedViewDb<'db>);
@@ -92,14 +99,14 @@ impl<'a, 'db> ResolutionView<'a, 'db> {
     }
 
     /// Convert a DefMap result into declaration refs.
-    fn declarations_for_def(&self, def: DefId) -> anyhow::Result<Vec<DeclarationRef>> {
+    pub(crate) fn declaration_for_def(&self, def: DefId) -> anyhow::Result<Option<DeclarationRef>> {
         match def {
-            DefId::Module(module) => Ok(vec![DeclarationRef::module(module)]),
+            DefId::Module(module) => Ok(Some(DeclarationRef::module(module))),
             DefId::Local(local_def) => {
                 let declaration = self
                     .declaration_for_local_def(local_def)?
                     .unwrap_or_else(|| self.fallback_name_def(local_def));
-                Ok(vec![declaration])
+                Ok(Some(declaration))
             }
             DefId::EnumVariant(variant_def) => {
                 let item_query = ItemStoreQuery::new(self.0);
@@ -107,9 +114,9 @@ impl<'a, 'db> ResolutionView<'a, 'db> {
                     && let Some(variant_ref) = item_query
                         .enum_variant_ref_for_local_enum_variant(variant_def, variant_def_data)?
                 {
-                    Ok(vec![DeclarationRef::EnumVariant(variant_ref)])
+                    Ok(Some(DeclarationRef::EnumVariant(variant_ref)))
                 } else {
-                    Ok(Vec::new())
+                    Ok(None)
                 }
             }
         }
@@ -127,6 +134,47 @@ impl<'a, 'db> ResolutionView<'a, 'db> {
         Ok(Some(DeclarationRef::from(item)))
     }
 
+    /// An item-level reference can name either a declaration in a module or an associated
+    /// item such as `Policies::choose`. Only expose an unambiguous destination.
+    pub(crate) fn declaration_for_module_path(
+        &self,
+        module: ModuleRef,
+        path: &Path,
+        namespaces: NamespaceSet,
+    ) -> anyhow::Result<Option<DeclarationRef>> {
+        let defs = DefMapQuery::new(self.0);
+        let resolved = defs
+            .name_resolver()
+            .resolve_path(module, path, namespaces)?;
+        if resolved.unresolved_at.is_none() && !resolved.resolved.is_empty() {
+            return match resolved.resolved.as_slice() {
+                [def] => self.declaration_for_def(*def),
+                _ => Ok(None),
+            };
+        }
+        let Some((prefix, name)) = path.split_prefix_name() else {
+            return Ok(None);
+        };
+        let ty = TyView::new(self.0).ty_for_type_path(TypePathContext::module(module), &prefix)?;
+        let mut target = ExpectedUnique::new();
+        for candidate in MemberView::new(self.0).associated_item_candidates_for_module(
+            module,
+            &prefix,
+            &ty,
+            AssociatedItemFilter::Named(name),
+        )? {
+            let item = candidate.item();
+            let namespace = match item {
+                MemberAssociatedItem::TypeAlias(_) => Namespace::Types,
+                _ => Namespace::Values,
+            };
+            if namespaces.contains(namespace) {
+                target.push(item.declaration_ref());
+            }
+        }
+        Ok(target.into_option())
+    }
+
     /// Resolve a normal use-path from a module.
     pub fn declarations_for_use_path(
         &self,
@@ -140,7 +188,7 @@ impl<'a, 'db> ResolutionView<'a, 'db> {
             .resolve_path(module, path, NamespaceSet::ALL)?
             .resolved
         {
-            declarations.extend(self.declarations_for_def(def)?);
+            declarations.extend(self.declaration_for_def(def)?);
         }
         Ok(declarations)
     }

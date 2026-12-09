@@ -27,6 +27,7 @@ use super::scan::{
 use crate::{
     IndexedViewDb,
     item::declaration::DeclarationView,
+    lookup::resolution::ResolutionView,
     source::{ReferenceMacroTargets, ReferenceSourceSelection},
 };
 
@@ -355,7 +356,7 @@ impl IndexedTypePath {
 /// // crate query retains the declaration, `input`, `consume`, and the second `user`
 /// ```
 pub struct SourceOccurrenceView<'a, 'db> {
-    db: &'a IndexedViewDb<'db>,
+    pub(super) db: &'a IndexedViewDb<'db>,
 }
 
 impl<'a, 'db> SourceOccurrenceView<'a, 'db> {
@@ -412,6 +413,12 @@ impl<'a, 'db> SourceOccurrenceView<'a, 'db> {
         }
         occurrences
             .extend(self.declaration_occurrences(crate_ref, SourceSelection::at(file_id, offset))?);
+        occurrences.extend(self.expander_occurrences(
+            crate_ref,
+            Some(file_id),
+            Some(offset),
+            None,
+        )?);
         Ok(occurrences)
     }
 
@@ -516,6 +523,7 @@ impl<'a, 'db> SourceOccurrenceView<'a, 'db> {
             }
         }
 
+        occurrences.extend(self.expander_occurrences(crate_ref, file_id, None, None)?);
         Ok(occurrences)
     }
 
@@ -529,6 +537,101 @@ impl<'a, 'db> SourceOccurrenceView<'a, 'db> {
         for candidate in BodySourceScanner::new(self.db, None, &[owner]).scan()? {
             if let Some(occurrence) = self.body_occurrence(owner.krate, candidate, None)? {
                 occurrences.push(occurrence);
+            }
+        }
+        occurrences.extend(self.expander_occurrences(owner.krate, None, None, Some(owner))?);
+        Ok(occurrences)
+    }
+
+    /// Resolve a consumed name from its declared context. These references can participate
+    /// in navigation and reference searches. An expander cannot vouch for a complete rename.
+    fn expander_occurrences(
+        &self,
+        krate: CrateRef,
+        file: Option<FileId>,
+        offset: Option<u32>,
+        body: Option<BodyKey>,
+    ) -> anyhow::Result<Vec<IndexedSourceOccurrence>> {
+        use rg_def_map::{DefMapQuery, ExpanderReadTarget, NameResolver, NamespaceSet};
+        if !self.db.has_expanders(krate)? {
+            return Ok(Vec::new());
+        }
+        let env = DefMapQuery::new(&self.db.def_map);
+        let resolver = NameResolver::new(&env);
+        let mut occurrences = Vec::new();
+        let owner_range = body
+            .map(|key| self.db.body_declaration(key))
+            .transpose()?
+            .flatten();
+        if body.is_some() && owner_range.is_none() {
+            return Ok(occurrences);
+        }
+        let selection = match (file, offset, owner_range) {
+            (_, _, Some((file, range))) => SourceSelection::in_range(file, range),
+            (Some(file), Some(offset), _) => SourceSelection::at(file, offset),
+            (Some(file), _, _) => SourceSelection::AllInFile(file),
+            _ => SourceSelection::All,
+        };
+        for read in self
+            .db
+            .expander_reads(krate, selection, body.map(|key| key.owner.store()))?
+        {
+            if offset.is_some_and(|offset| !read.span.contains(offset)) {
+                continue;
+            }
+            let module = ModuleRef::krate(krate, read.module);
+            let target = match &read.target {
+                ExpanderReadTarget::Parameter { declaration } => {
+                    if owner_range.is_some_and(|(file, range)| {
+                        file != read.file || !range.contains_span(*declaration)
+                    }) {
+                        continue;
+                    }
+                    BodyCursorScanner::new(self.db, krate, read.file, declaration.start)
+                        .scan()?
+                        .into_iter()
+                        .find_map(|candidate| {
+                            let BodySourceCandidate::Binding {
+                                body: binding_body,
+                                binding,
+                                ..
+                            } = candidate
+                            else {
+                                return None;
+                            };
+                            if body.is_some_and(|key| key != binding_body.key()) {
+                                return None;
+                            }
+                            Some(DeclarationRef::body_binding(BodyBindingRef {
+                                body: binding_body,
+                                binding,
+                            }))
+                        })
+                }
+                _ if body.is_some() => None,
+                ExpanderReadTarget::Module(path) => resolver
+                    .import_module(module, path)?
+                    .map(DeclarationRef::module),
+                ExpanderReadTarget::Type(path) | ExpanderReadTarget::Value(path) => {
+                    let namespace = if matches!(read.target, ExpanderReadTarget::Type(_)) {
+                        NamespaceSet::TYPES
+                    } else {
+                        NamespaceSet::VALUES
+                    };
+                    ResolutionView::new(self.db)
+                        .declaration_for_module_path(module, path, namespace)?
+                }
+            };
+            if let Some(target) = target {
+                occurrences.push(IndexedSourceOccurrence {
+                    fact: IndexedSourceFact::Declaration(target),
+                    crate_ref: krate,
+                    file_id: read.file,
+                    span: read.span,
+                    role: IndexedSourceRole::Reference,
+                    surface: IndexedSourceSurface::Plain,
+                    provenance: IndexedSourceProvenance::MacroArgument { copy: None },
+                });
             }
         }
         Ok(occurrences)

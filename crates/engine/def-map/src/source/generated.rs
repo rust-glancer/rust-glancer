@@ -6,7 +6,7 @@
 use std::{collections::HashSet, sync::Arc};
 
 use rg_arena::Arena;
-use rg_ir_model::{CrateRef, FileId, PackageSlot, SourceId};
+use rg_ir_model::{CrateRef, FileId, PackageSlot, SourceId, Span};
 use rg_item_tree::{DeclarationSourceStore, ItemNode, ItemTreeId, ItemTreeRef};
 use rg_source::QueryContext;
 use rg_std::{MemorySize, Shrink};
@@ -310,6 +310,25 @@ pub struct GeneratedSourceStore {
 }
 
 impl GeneratedSourceStore {
+    /// A declaration can look entirely written while a derive has inspected it.
+    /// Only its original spelling is known; the expander may have omitted other uses.
+    pub fn expander_covers_edit(
+        &self,
+        db: &QueryContext<'_>,
+        file: FileId,
+        edit: Span,
+    ) -> ajika::Result<bool> {
+        let Some(output) = &self.expander_inputs else {
+            return Ok(false);
+        };
+        let owners = &output.value_ref(db)?.owners;
+        let start = owners.partition_point(|(id, _)| *id < file);
+        Ok(owners[start..]
+            .iter()
+            .take_while(|(id, range)| *id == file && range.start <= edit.start)
+            .any(|(_, span)| span.contains_span(edit)))
+    }
+
     pub fn expander_body_expressions(
         &self,
         db: &QueryContext<'_>,
@@ -332,6 +351,40 @@ impl GeneratedSourceStore {
             }
         }
         Ok(expressions)
+    }
+
+    pub fn expander_notes_at<'db>(
+        &self,
+        db: &'db QueryContext<'db>,
+        file: FileId,
+        offset: u32,
+    ) -> ajika::Result<&'db [super::ExpanderInputNote]> {
+        let Some(inputs) = &self.expander_inputs else {
+            return Ok(&[]);
+        };
+        let notes = &inputs.value_ref(db)?.notes;
+        // Every note is attached to one complete token. Tokens in a file cannot partially overlap.
+        let begin =
+            notes.partition_point(|n| n.file < file || n.file == file && n.span.end <= offset);
+        let end = notes.partition_point(|n| (n.file, n.span.start) <= (file, offset));
+        Ok(&notes[begin..end])
+    }
+
+    pub fn expander_reads<'db>(
+        &self,
+        db: &'db QueryContext<'db>,
+        file: Option<FileId>,
+    ) -> ajika::Result<&'db [super::ExpanderRead]> {
+        let Some(output) = &self.expander_inputs else {
+            return Ok(&[]);
+        };
+        let reads = output.value_ref(db)?.reads.as_slice();
+        Ok(if let Some(file) = file {
+            &reads[reads.partition_point(|r| r.file < file)
+                ..reads.partition_point(|r| r.file <= file)]
+        } else {
+            reads
+        })
     }
 
     pub fn macro_copy_sources<'db>(

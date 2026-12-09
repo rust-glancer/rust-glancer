@@ -445,12 +445,38 @@ impl<'a, 'analysis, 'db> MacroArgumentEdits<'a, 'analysis, 'db> {
         }
     }
 
+    /// A written name may also be input to a proc macro in another target of the
+    /// same package. A derive could build method names from that spelling. One
+    /// affected target is enough to make the proposed rename incomplete.
+    fn accepts_written(&self, krate: CrateRef, file: FileId, edit: Span) -> anyhow::Result<bool> {
+        for (target, _) in self
+            .resolver
+            .analysis
+            .workspace
+            .targets_for_package(krate.package)
+        {
+            if self
+                .resolver
+                .analysis
+                .view_db()
+                .expander_covers_edit(target, file, edit)?
+            {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
     fn accepts_declaration(&mut self, declaration: &Declaration) -> anyhow::Result<bool> {
         let location = declaration
             .exact_name_location()
             .expect("rename subject has an exact name location");
         if location.kind != SourceLocationKind::MacroArgument {
-            return Ok(true);
+            return self.accepts_written(
+                declaration.crate_ref(),
+                declaration.file_id(),
+                location.span,
+            );
         }
         // A direct use can point to a declaration whose name came from a macro input.
         let index = SourceSymbolIndex::new(self.resolver.analysis.view_db());
@@ -475,7 +501,9 @@ impl<'a, 'analysis, 'db> MacroArgumentEdits<'a, 'analysis, 'db> {
     #[rg_std::cancelable("macro argument rename", token = self.resolver.analysis)]
     fn accepts(&mut self, symbol: &SourceSymbol) -> anyhow::Result<bool> {
         let selected_copy = match symbol.provenance() {
-            IndexedSourceProvenance::Direct => return Ok(true),
+            IndexedSourceProvenance::Direct => {
+                return self.accepts_written(symbol.crate_ref(), symbol.file_id(), symbol.span());
+            }
             IndexedSourceProvenance::MacroArgument { copy: Some(copy) } => copy,
             IndexedSourceProvenance::MacroArgument { copy: None } => return Ok(false),
         };

@@ -28,7 +28,7 @@ pub struct IndexedViewDb<'db> {
     pub(crate) def_map: DefinitionReader<'db>,
     pub(crate) semantic_ir: ItemReader<'db>,
     pub(crate) body_ir: BodyReader<'db>,
-    queries: &'db QueryContext<'db>,
+    pub(crate) queries: &'db QueryContext<'db>,
     cancellation: CancellationToken,
 }
 
@@ -74,6 +74,82 @@ impl<'db> IndexedViewDb<'db> {
             queries,
             cancellation,
         }
+    }
+
+    pub(crate) fn has_expanders(&self, krate: CrateRef) -> Result<bool, ReadError> {
+        PackageInput::at(krate.package)
+            .expanders_in_dependencies(self.queries)
+            .map_err(ReadError::Query)
+    }
+
+    pub(crate) fn expander_reads(
+        &self,
+        krate: CrateRef,
+        selection: SourceSelection,
+        owner: Option<rg_ir_model::ItemStoreId>,
+    ) -> anyhow::Result<Vec<&'db rg_def_map::ExpanderRead>> {
+        let mut reads = Vec::new();
+        for store in rg_semantic_ir::ItemSourceView::expander_input_stores(
+            self.queries,
+            krate,
+            selection,
+            owner,
+        )? {
+            reads.extend(store.expander_reads(self.queries, selection.file())?);
+        }
+        Ok(reads)
+    }
+
+    pub(crate) fn expander_notes_at(
+        &self,
+        krate: CrateRef,
+        file: FileId,
+        offset: u32,
+    ) -> anyhow::Result<Vec<&'db rg_def_map::ExpanderInputNote>> {
+        let mut notes = Vec::new();
+        for store in rg_semantic_ir::ItemSourceView::expander_input_stores(
+            self.queries,
+            krate,
+            SourceSelection::at(file, offset),
+            None,
+        )? {
+            notes.extend(store.expander_notes_at(self.queries, file, offset)?);
+        }
+        Ok(notes)
+    }
+
+    pub fn expander_covers_edit(
+        &self,
+        krate: CrateRef,
+        file: FileId,
+        edit: Span,
+    ) -> anyhow::Result<bool> {
+        if self.has_expanders(krate)? {
+            for store in rg_semantic_ir::ItemSourceView::expander_input_stores(
+                self.queries,
+                krate,
+                SourceSelection::all_at(file, edit.start),
+                None,
+            )? {
+                if store.expander_covers_edit(self.queries, file, edit)? {
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(false)
+    }
+
+    pub(crate) fn body_declaration(
+        &self,
+        key: rg_ir_model::BodyKey,
+    ) -> anyhow::Result<Option<(FileId, Span)>> {
+        let Some(owner) = rg_semantic_ir::body_owner(self.queries, key)? else {
+            return Ok(None);
+        };
+        let location =
+            self.body_ir
+                .declaration_location(key.krate, owner.source, owner.location)?;
+        Ok(Some((owner.file, location.span)))
     }
 
     pub fn sources(&self) -> SourceReader<'db> {

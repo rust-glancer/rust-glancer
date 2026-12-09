@@ -41,7 +41,7 @@ impl<'a, 'db> FormatStringSourceView<'a, 'db> {
         let mut scan = FormatStringScan {
             db: self.db,
             config: &config,
-            expander: BodyMacroExpander::new(&self.db.def_map),
+            expander: BodyMacroExpander::new(self.db.queries, &self.db.def_map),
             spans: Vec::new(),
         };
         scan.scan_file(crate_ref, file, syntax, range)?;
@@ -136,18 +136,21 @@ impl FormatStringScan<'_, '_> {
             .and_then(|node| node.parent())
             .is_some_and(|node| ast::ExprStmt::can_cast(node.kind()));
         if statement
-            && let Some(expanded) = self
-                .expander
-                .expand_stmt_call(site.clone(), call)?
-                .and_then(|outcome| outcome.expansion)
+            && let Some(outcome) = self.expander.expand_stmt_call(site.clone(), call)?
+            && let Some(expanded) = outcome.expansion
         {
+            for read in outcome.reads {
+                self.collect_expanded_format_strings(&site, read)?;
+            }
             return self.collect_expanded_format_strings(&site, expanded);
         }
-        let Some(expansion) = self
-            .expander
-            .expand_expr_call(site.clone(), call)?
-            .and_then(|outcome| outcome.expansion)
-        else {
+        let Some(outcome) = self.expander.expand_expr_call(site.clone(), call)? else {
+            return Ok(());
+        };
+        for read in outcome.reads {
+            self.collect_expanded_format_strings(&site, read)?;
+        }
+        let Some(expansion) = outcome.expansion else {
             return Ok(());
         };
         match expansion {
