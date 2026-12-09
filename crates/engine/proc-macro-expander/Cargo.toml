@@ -1,0 +1,28 @@
+[package]
+name = "rg_proc_macro_expander"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Declarative proc-macro expanders for Rust Glancer."
+
+[dependencies]
+anyhow.workspace = true
+proc-macro2.workspace = true
+rg_cfg_eval.workspace = true
+rg_ir_model.workspace = true
+quote.workspace = true
+rg_macro_expand.workspace = true
+rg_std.workspace = true
+rg_syntax.workspace = true
+rg_text.workspace = true
+rg_tt.workspace = true
+syn = { workspace = true, features = ["full"] }
+wincode.workspace = true
+
+[dev-dependencies]
+expect-test.workspace = true
+
+[lints]
+workspace = true

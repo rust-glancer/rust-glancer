@@ -317,6 +317,30 @@ impl<'a> CfgEvaluator<'a> {
         }
     }
 
+    /// Flatten nested cfg_attr in written order. A missing predicate contributes no
+    /// attributes. Return the number visited so callers with a work budget can charge it.
+    pub fn collect_active_metas(
+        cfg: Option<Self>,
+        meta: ast::Meta,
+        out: &mut Vec<ast::Meta>,
+    ) -> usize {
+        let ast::Meta::CfgAttrMeta(conditional) = meta else {
+            out.push(meta);
+            return 1;
+        };
+        let mut visited = 1;
+        if let Some(cfg) = cfg
+            && conditional
+                .cfg_predicate()
+                .is_some_and(|p| cfg.is_predicate_enabled(&CfgPredicate::from_ast(p)))
+        {
+            for meta in conditional.metas() {
+                visited += Self::collect_active_metas(Some(cfg), meta, out);
+            }
+        }
+        visited
+    }
+
     /// Returns whether all gates admit the syntax for this target.
     pub fn is_enabled(&self, cfg: &CfgExpr) -> bool {
         cfg.gates.iter().all(|gate| self.evaluate_gate(gate))
