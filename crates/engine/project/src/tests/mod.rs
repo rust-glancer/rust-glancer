@@ -1,19 +1,3 @@
-mod body_locations;
-mod cargo_build_outputs;
-mod declaration_locations;
-mod demand_driven;
-mod editor_analysis;
-mod editor_snapshots;
-mod file_queries;
-mod format_captures;
-mod generated_modules;
-mod initializers;
-mod lazy_members;
-mod macro_queries;
-mod macro_rename;
-mod member_identity;
-mod utils;
-
 use std::{
     collections::BTreeSet,
     sync::{Arc, Mutex},
@@ -30,6 +14,23 @@ use crate::{
     AnalysisChangeSummary, Project, ProjectMemoryHooks, ProjectMemoryPurgePoint, SavedFileChange,
     testonly::{ProjectFixture, ProjectSourceFixture},
 };
+
+mod body_locations;
+mod cargo_build_outputs;
+mod declaration_locations;
+mod demand_driven;
+mod editor_analysis;
+mod editor_snapshots;
+mod file_queries;
+mod format_captures;
+mod generated_modules;
+mod initializers;
+mod lazy_members;
+mod macro_queries;
+mod macro_rename;
+mod member_identity;
+mod proc_macro_expanders;
+mod utils;
 
 #[derive(Debug)]
 struct RecordingMemoryHooks {

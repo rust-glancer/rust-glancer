@@ -1,0 +1,282 @@
+use rg_analysis::{CompletionQuery, HoverInfo, NavigationTarget, ReferenceQuery};
+use rg_source::CapturedSource;
+use rg_std::CancellationToken;
+use test_fixture::testonly::MarkedText;
+
+use super::attribute_fixture_spec;
+use crate::{FileContext, ProjectSnapshot, testonly::ProjectFixture};
+
+/// Exercise expander support through the same Project queries the editor uses.
+/// The fixture is a Cargo workspace with a proc-macro crate and a local bundle.
+/// Cargo resolves the dependency under the name `provider`, while the bundle
+/// belongs to `macro-provider`, the package that actually defines the exports.
+///
+/// The `$marker$` positions in the fixture are the places an editor request would
+/// start. Some are uses of generated items, such as the constructor from a
+/// re-exported derive. Others are inputs to an expander, such as a parameter in
+/// `skip(...)`, a path in a string, or an option with a hover note.
+///
+/// The checks share one indexed workspace. They show which names become
+/// visible, which written scopes resolve inputs, and when the editor has
+/// enough information to rename a name it can navigate to.
+#[test]
+fn resolved_expanders_contribute_declarations_and_consumed_references() {
+    let fixture = ProjectFixture::build(include_str!("editor_queries.fixture"));
+
+    fixture.project().inspect(|snapshot| {
+        let editor = EditorQueries {
+            fixture: &fixture,
+            snapshot,
+        };
+
+        // The provider's test target and a consumer of its re-export can use the same derive.
+        editor.check_definitions(&[
+            ("provider_constructor", Some("new")),
+            ("constructor", Some("new")),
+        ]);
+        let targets = editor.definitions_at("nested_ctor");
+        let [constructor] = targets.as_slice() else {
+            panic!("expected one constructor from the derive inside a replacement: {targets:?}");
+        };
+        assert_eq!(constructor.name, "new");
+        assert!(
+            constructor.span.is_some(),
+            "a derive introduced by a template navigates to its written invocation"
+        );
+
+        // A replacement changes the visible items. Invalid output in member position
+        // leaves the written method available.
+        editor.check_definitions(&[
+            ("getter", Some("getter")),
+            ("removed_field", None),
+            ("method_new", Some("rewritten")),
+            ("method_old", None),
+            ("method_kept", Some("kept_method")),
+        ]);
+
+        // The later textual macro wins. The source-file restriction applies to
+        // both a direct replacement and an include reached through its output.
+        editor.check_definitions(&[
+            ("later_macro_output", Some("Later")),
+            ("earlier_macro_output", None),
+            ("kept_item", Some("Kept")),
+            ("forbidden_include", None),
+        ]);
+
+        // Attribute reads use the written parameter scope, even for an attribute
+        // imported inside a block. The function body has its own locals.
+        editor.check_definitions(&[
+            ("callback_type", Some("Policy")),
+            ("callback", Some("choose")),
+            ("local_arg", Some("request")),
+            ("local_field", Some("nested")),
+            ("expr_param", Some("request")),
+            ("expr_field", Some("nested")),
+            ("expr_method", Some("number")),
+            ("written_param", Some("request")),
+            ("later_in_attr", None),
+            ("method_read", Some("argument")),
+            ("parameter_read", Some("request")),
+        ]);
+
+        // The derive reads the with path. The identically spelled wire name is
+        // an ordinary string. Bang rules can describe type and expression inputs.
+        editor.check_definitions(&[
+            ("module_read", Some("codec")),
+            ("wire_name", None),
+            ("bound", Some("request")),
+            ("stmt_read", Some("request")),
+            ("row", Some("Packet")),
+        ]);
+
+        editor.check_notes();
+        editor.check_rename_and_references();
+
+        let (context, offset) = editor.position("bare_dot");
+        let completion = snapshot
+            .analysis()
+            .completions_at(CompletionQuery::new(
+                context.crate_ref,
+                context.file,
+                offset,
+            ))
+            .unwrap();
+        assert!(
+            completion.items.iter().any(|item| item.label == "getter"),
+            "complete the receiver inside the bind expression: {completion:?}"
+        );
+    });
+}
+
+#[test]
+fn consumed_parameter_navigation_follows_the_unsaved_source() {
+    let fixture = ProjectFixture::build(&attribute_fixture_spec(
+        "macro_rules! observe { attr(skip($name:ident)) ($item:item) => { $item } reads { parameter($name); }; }",
+        "#[provider::observe(skip(request))] fn process(request: u16) {}",
+    ));
+    let path = fixture.path("src/lib.rs");
+    let edited = MarkedText::parse(
+        r#"
+// Move the locations and change the parameter spelling in the editor only.
+#[provider::observe(skip($read$other))]
+fn process($declaration$other: u16) {}
+"#,
+    );
+    let source = CapturedSource::new(&path, edited.text()).expect("capture edited source");
+
+    fixture
+        .project()
+        .with_editor_snapshot(&[source], CancellationToken::new(), |snapshot| {
+            let context = snapshot
+                .file_context_for_path(&path)?
+                .expect("consumer target");
+            let targets = snapshot.analysis().goto_definition(
+                context.crate_ref,
+                context.file,
+                edited.marker("read").offset,
+            )?;
+            let [parameter] = targets.as_slice() else {
+                panic!("expected one parameter from the editor source: {targets:?}");
+            };
+            assert_eq!(parameter.name, "other");
+            assert_eq!(
+                parameter.span.expect("parameter source range").start,
+                edited.marker("declaration").offset
+            );
+            Ok(())
+        })
+        .expect("navigate in the unsaved snapshot");
+}
+
+struct EditorQueries<'a, 'db> {
+    fixture: &'a ProjectFixture,
+    snapshot: ProjectSnapshot<'db>,
+}
+
+impl EditorQueries<'_, '_> {
+    fn position(&self, marker: &str) -> (FileContext, u32) {
+        let position = self.fixture.markers().position(marker);
+        let context = self
+            .snapshot
+            .file_context_for_path(self.fixture.path(&position.path))
+            .unwrap()
+            .unwrap_or_else(|| panic!("expected a source context for {marker}"));
+        (context, position.offset)
+    }
+
+    fn definitions_at(&self, marker: &str) -> Vec<NavigationTarget> {
+        let (context, offset) = self.position(marker);
+        self.snapshot
+            .analysis()
+            .goto_definition(context.crate_ref, context.file, offset)
+            .unwrap()
+    }
+
+    #[track_caller]
+    fn check_definitions(&self, cases: &[(&str, Option<&str>)]) {
+        for &(marker, expected) in cases {
+            let targets = self.definitions_at(marker);
+            let names: Vec<_> = targets.iter().map(|target| target.name.as_str()).collect();
+            assert_eq!(names.as_slice(), expected.as_slice(), "{marker}");
+        }
+    }
+
+    fn hover_at(&self, marker: &str) -> Option<HoverInfo> {
+        let (context, offset) = self.position(marker);
+        self.snapshot
+            .analysis()
+            .hover(context.crate_ref, context.file, offset)
+            .unwrap()
+    }
+
+    fn check_notes(&self) {
+        // A note can link to a declaration even if its token is just an option key.
+        // The policy value also has a Rust read. A flag may have only a hover note.
+        self.check_definitions(&[
+            ("policy_key", Some("Policy")),
+            ("policy_value", Some("Often")),
+            ("item_note", Some("Policy")),
+            ("body_note", Some("Policy")),
+            ("stmt_note", Some("Policy")),
+            ("flag_only", None),
+            ("bad_note", None),
+        ]);
+        for (marker, expected) in [
+            ("policy_key", "Selects the policy."),
+            ("policy_value", "Use for frequent changes."),
+            ("flag_only", "Observes this function."),
+            ("local_flag", "Observes this function."),
+        ] {
+            let hover = self
+                .hover_at(marker)
+                .unwrap_or_else(|| panic!("expected hover at {marker}"));
+            assert!(
+                hover
+                    .blocks
+                    .iter()
+                    .filter_map(|block| block.docs.as_deref())
+                    .any(|docs| docs.contains(expected)),
+                "{marker}: {hover:?}"
+            );
+        }
+
+        // A bad note and a neighboring argument label have no hover. The flag
+        // documentation is attached to the two bytes of "on".
+        for marker in ["bad_note", "field_label"] {
+            assert!(self.hover_at(marker).is_none(), "{marker}");
+        }
+        let flag = self.hover_at("flag_only").expect("flag documentation");
+        assert_eq!(flag.range.expect("flag hover range").len(), 2);
+    }
+
+    fn check_rename_and_references(&self) {
+        let analysis = self.snapshot.analysis();
+
+        // The rule doesn't cover all uses of these input names. A local declared
+        // in the written body can still be renamed.
+        for (marker, editable) in [
+            ("omitted", false),
+            ("field_decl", false),
+            ("local_decl", true),
+        ] {
+            let (context, offset) = self.position(marker);
+            let rename = analysis
+                .rename(
+                    context.crate_ref,
+                    context.file,
+                    offset,
+                    "updated",
+                    ReferenceQuery::find_references(&[context.crate_ref], true),
+                )
+                .unwrap();
+            assert_eq!(rename.is_some(), editable, "{marker}");
+        }
+        for marker in ["policy_key", "parameter_read"] {
+            let (context, offset) = self.position(marker);
+            assert!(
+                analysis
+                    .prepare_rename(context.crate_ref, context.file, offset)
+                    .unwrap()
+                    .is_none(),
+                "{marker}"
+            );
+        }
+
+        let (context, declaration) = self.position("parameter_decl");
+        let (_, read) = self.position("parameter_read");
+        let references = analysis
+            .references(
+                context.crate_ref,
+                context.file,
+                declaration,
+                ReferenceQuery::find_references(&[context.crate_ref], false),
+            )
+            .unwrap();
+        assert!(
+            references
+                .iter()
+                .any(|reference| reference.span.start == read),
+            "references include the consumed skip argument"
+        );
+    }
+}
