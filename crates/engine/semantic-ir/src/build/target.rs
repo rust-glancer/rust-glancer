@@ -247,6 +247,8 @@ impl TargetItemData {
                 )
             }))
             .collect();
+        let expanders_in_scope = rg_workspace::PackageInput::at(items.crate_ref().package)
+            .expanders_in_dependencies(db)?;
         for (owner, collected, file) in owners {
             source_ownership.record(file, owner);
             let input = member_inputs
@@ -255,14 +257,17 @@ impl TargetItemData {
             let mut hints = AssociatedItemHints::default();
             let mut written_names = Vec::new();
             let mut has_lang_items = false;
+            let mut may_include = false;
             for (_, item) in input.declarations(db, items.crate_ref())? {
                 has_lang_items |= item.lang_item.is_some();
+                hints.has_macros |= expanders_in_scope && item.has_macro_attribute;
                 match &item.kind {
                     ItemKind::Function(_) => hints.functions.extend(item.name.clone()),
                     ItemKind::Const(_) => hints.consts.extend(item.name.clone()),
                     ItemKind::TypeAlias(_) => hints.types.extend(item.name.clone()),
                     ItemKind::MacroCall(_) => {
                         hints.has_macros = true;
+                        may_include = true;
                         continue;
                     }
                     _ => continue,
@@ -282,7 +287,9 @@ impl TargetItemData {
             // IDs, so these written names select a whole owner, not syntax-order IDs.
             if hints.has_macros {
                 symbol_names.macro_owners.push(owner);
-                source_ownership.defer(owner);
+                if may_include {
+                    source_ownership.defer(owner);
+                }
             } else if !written_names.is_empty() {
                 symbol_names.members.push(MemberNameData {
                     owner,

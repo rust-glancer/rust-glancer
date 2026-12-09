@@ -324,6 +324,17 @@ impl GeneratedSourceStore {
         self.sources.get(source.0)
     }
 
+    pub(crate) fn owner_expansion<'db>(
+        &self,
+        db: &'db QueryContext<'db>,
+        id: GeneratedSourceId,
+    ) -> ajika::Result<Option<&'db GeneratedItemExpansion>> {
+        let Ok(index) = self.bodies.binary_search_by_key(&id.0, |(id, _)| id.0) else {
+            return Ok(None);
+        };
+        self.bodies[index].1.value_ref(db).map(Some)
+    }
+
     pub fn body_syntax(
         &self,
         db: &QueryContext<'_>,

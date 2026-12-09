@@ -168,7 +168,14 @@ pub fn associated_declarations(
         let reader = TargetDeclarationReader::for_target(db, krate)?;
         let env = DefMapQuery::new(CrateDefMapReader(&reader));
         let expanded = input
-            .expand(db, krate, source_store, &target.macro_scopes, &env)
+            .expand(
+                db,
+                krate,
+                source_store,
+                &target.macro_scopes,
+                &target.generated_sources,
+                &env,
+            )
             .map_err(|error| {
                 ReadError::query_cause(error.as_ref())
                     .unwrap_or_else(|| ajika::Error::application(error.into_boxed_dyn_error()))

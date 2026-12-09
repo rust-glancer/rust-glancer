@@ -24,6 +24,7 @@ use rg_text::Name;
 use rg_tt::{Span as TtSpan, TopSubtree};
 use wincode::{SchemaRead, SchemaWrite};
 
+pub(crate) use self::expander_item::{ExpanderEvaluation, owner::OwnerSyntax};
 pub use self::members::{AssociatedItemInput, AssociatedItemOwner, ExpandedAssociatedItems};
 pub(super) use self::{
     attempts::{
