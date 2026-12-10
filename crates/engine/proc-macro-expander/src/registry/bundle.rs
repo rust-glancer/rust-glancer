@@ -1,6 +1,6 @@
 //! Load rule text for workspace selection or compile a checked bundle for registry tools.
 
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, mem};
 
 use anyhow::{Context as _, Result};
 
@@ -37,7 +37,7 @@ impl CheckedBundle {
         let mut contents = BTreeMap::from([("bundle.toml".to_owned(), document.raw().to_owned())]);
         let mut bytes = 0;
         let mut rules = Vec::new();
-        for entry in std::mem::take(&mut manifest.macros) {
+        for entry in mem::take(&mut manifest.macros) {
             if !contents.contains_key(&entry.rule_path) {
                 let text = entry.read_rule(files, dir)?;
                 bytes += text.len();

@@ -10,10 +10,10 @@ use rg_macro_expand::{
     ExpanderRule,
     expander_limits::{MAX_BYTES, MAX_DEPTH},
 };
-use rg_syntax::T;
+use rg_syntax::{LexedStr, T};
 use rg_tt::Span;
 use syn::{
-    Token,
+    ItemMacro, Token,
     ext::IdentExt as _,
     parse::{ParseStream, Parser as _},
 };
@@ -52,7 +52,7 @@ impl Arm {
         let span = tokens::template_span(definition.edition);
         // Count delimiters on the flat token stream before handing nested groups
         // to the parser. This also leaves delimiters inside literals out of the count.
-        let lexed = rg_syntax::LexedStr::new(span.ctx.edition(), &definition.rules);
+        let lexed = LexedStr::new(span.ctx.edition(), &definition.rules);
         let mut depth = 0usize;
         for i in 0..lexed.len() {
             match lexed.kind(i) {
@@ -66,7 +66,7 @@ impl Arm {
                 _ => {}
             }
         }
-        let source: syn::ItemMacro = syn::parse_str(&definition.rules)?;
+        let source: ItemMacro = syn::parse_str(&definition.rules)?;
         anyhow::ensure!(
             source.mac.path.is_ident("macro_rules")
                 && source

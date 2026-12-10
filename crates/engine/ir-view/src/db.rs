@@ -4,15 +4,17 @@ use std::sync::Arc;
 
 use anyhow::Context as _;
 use rg_body_ir::{BodyReader, DeclarationSourceView};
-use rg_def_map::{DefMap, DefMapSource, DefMapView, DefinitionReader, ItemSource};
+use rg_def_map::{
+    DefMap, DefMapSource, DefMapView, DefinitionReader, ExpanderInputNote, ItemSource,
+};
 use rg_ir_model::{
     CrateRef, DefMapRef, FileId, ItemStoreRef, LocalDefRef, ModuleRef, PackageSlot,
     SemanticItemRef, SourceId, Span,
 };
 use rg_parse::SourceReader;
 use rg_semantic_ir::{
-    AssociatedItemStore, ItemLookupQuery, ItemMacroCopyIndex, ItemReader, SemanticItemSource,
-    SemanticItemView, SourceSelection,
+    AssociatedItemStore, ItemLookupQuery, ItemMacroCopyIndex, ItemReader, ItemSourceView,
+    SemanticItemSource, SemanticItemView, SourceSelection,
 };
 use rg_source::{QueryContext, ReadError};
 use rg_std::{Cancelable, CancellationToken, Cancelled, UniqueVec};
@@ -87,9 +89,9 @@ impl<'db> IndexedViewDb<'db> {
         krate: CrateRef,
         file: FileId,
         offset: u32,
-    ) -> anyhow::Result<Vec<&'db rg_def_map::ExpanderInputNote>> {
+    ) -> anyhow::Result<Vec<&'db ExpanderInputNote>> {
         let mut notes = Vec::new();
-        for store in rg_semantic_ir::ItemSourceView::expander_input_stores(
+        for store in ItemSourceView::expander_input_stores(
             self.queries,
             krate,
             SourceSelection::at(file, offset),
@@ -106,7 +108,7 @@ impl<'db> IndexedViewDb<'db> {
         edit: Span,
     ) -> anyhow::Result<bool> {
         if self.has_expanders(krate)? {
-            for store in rg_semantic_ir::ItemSourceView::expander_input_stores(
+            for store in ItemSourceView::expander_input_stores(
                 self.queries,
                 krate,
                 SourceSelection::all_at(file, edit.start),

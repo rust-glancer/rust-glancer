@@ -17,7 +17,7 @@
 use std::{collections::HashMap, sync::Arc};
 
 use rg_arena::Arena;
-use rg_ir_model::{CrateRef, FileId, LocalDefId, ModuleId, ModuleRef};
+use rg_ir_model::{CrateRef, FileId, LocalDefId, ModuleId, ModuleRef, Path};
 use rg_item_tree::{BuiltinMacroItem, ItemTreeRef, MacroUseSelector};
 use rg_macro_runtime::ExpansionOrigin;
 use rg_parse::ModuleFileContext;
@@ -40,6 +40,10 @@ pub(super) use self::{
     },
     limits::{ExpanderWorkBudget, MAX_MACRO_EXPANSION_DEPTH, PendingMacroExpansionLimitReport},
     textual_scope::TextualMacroScopes,
+};
+use crate::{
+    CrateResolutionEnv, MacroDefinitionEnv, MacroDefinitionView, NameResolver,
+    macro_copies::ForwardedMacroInputs,
 };
 
 mod attempts;
@@ -200,7 +204,7 @@ pub(super) struct MacroCallSite {
     pub(super) enclosing_dollar_crate: Option<CrateRef>,
     pub(super) file_id: FileId,
     pub(super) call_site: TtSpan,
-    pub(super) forwarding: Option<crate::macro_copies::ForwardedMacroInputs>,
+    pub(super) forwarding: Option<ForwardedMacroInputs>,
     pub(super) order: ItemOrder,
     /// Logical filesystem base inherited by declarations emitted from this call.
     pub(super) module_file_context: Arc<ModuleFileContext>,
@@ -236,12 +240,12 @@ impl ItemOrder {
 
 /// Attribute and derive names share module scope and the standard prelude. Neither uses
 /// the textual order rules that apply to unqualified bang invocations.
-fn attribute_definition<'a, E: crate::CrateResolutionEnv + crate::MacroDefinitionEnv>(
+fn attribute_definition<'a, E: CrateResolutionEnv + MacroDefinitionEnv>(
     env: &'a E,
     module: ModuleRef,
-    path: &rg_ir_model::Path,
-) -> anyhow::Result<Option<crate::MacroDefinitionView<'a>>> {
-    let binding = crate::NameResolver::new(env).attribute_binding(module, path)?;
+    path: &Path,
+) -> anyhow::Result<Option<MacroDefinitionView<'a>>> {
+    let binding = NameResolver::new(env).attribute_binding(module, path)?;
     Ok(match binding {
         Some(binding) => env.macro_definition_view(binding.def)?,
         None => None,

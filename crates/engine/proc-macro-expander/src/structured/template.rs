@@ -1,6 +1,8 @@
 //! Output templates for structured arms. The same substitution syntax can build
 //! generated Rust or describe a captured token in a `reads` clause.
 
+use std::mem;
+
 use anyhow::{Context as _, Result};
 use proc_macro2::{Delimiter as ProcDelimiter, TokenStream, TokenTree};
 use rg_tt::{
@@ -110,7 +112,7 @@ impl Template {
             };
             if !literal.is_empty() {
                 parts.push(Part::Literal(tokens::token_tree(
-                    std::mem::take(&mut literal),
+                    mem::take(&mut literal),
                     span,
                 )?));
             }

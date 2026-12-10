@@ -14,8 +14,9 @@ use rg_tt::Span as TtSpan;
 use wincode::{SchemaRead, SchemaWrite};
 
 use super::{
-    GeneratedBodySyntax, GeneratedItemExpansion, GeneratedItemRef, GeneratedSourceId,
-    GeneratedSourceStoreId, ItemMacroCopySource, ItemSource,
+    AttributeExpression, ExpanderInputNote, ExpanderRead, GeneratedBodySyntax,
+    GeneratedItemExpansion, GeneratedItemRef, GeneratedSourceId, GeneratedSourceStoreId,
+    ItemMacroCopySource, ItemSource,
     expander_read::{ExpanderBodyExpression, ExpanderInputSources},
     expansion::SavedItemExpansion,
 };
@@ -307,7 +308,7 @@ impl GeneratedSourceStore {
         &self,
         db: &QueryContext<'_>,
         owner: ItemSource,
-    ) -> ajika::Result<Vec<super::AttributeExpression>> {
+    ) -> ajika::Result<Vec<AttributeExpression>> {
         let Some(inputs) = &self.expander_expressions else {
             return Ok(Vec::new());
         };
@@ -332,7 +333,7 @@ impl GeneratedSourceStore {
         db: &'db QueryContext<'db>,
         file: FileId,
         offset: u32,
-    ) -> ajika::Result<&'db [super::ExpanderInputNote]> {
+    ) -> ajika::Result<&'db [ExpanderInputNote]> {
         let Some(inputs) = &self.expander_inputs else {
             return Ok(&[]);
         };
@@ -343,7 +344,7 @@ impl GeneratedSourceStore {
         &self,
         db: &'db QueryContext<'db>,
         file: Option<FileId>,
-    ) -> ajika::Result<&'db [super::ExpanderRead]> {
+    ) -> ajika::Result<&'db [ExpanderRead]> {
         let Some(output) = &self.expander_inputs else {
             return Ok(&[]);
         };

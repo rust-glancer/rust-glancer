@@ -15,7 +15,7 @@ use rg_cfg_eval::CfgEvaluator;
 use rg_ir_model::{CrateRef, LocalDefRef};
 use rg_macro_expand::ExpansionOrigin;
 use rg_proc_macro_expander::{ExpanderDefinition, ExpanderInput, ExpanderOutput, ProcExpander};
-use rg_tt::TopSubtree;
+use rg_tt::{Span, TopSubtree};
 
 use super::{
     ExpansionParseKind, ExpansionSyntax,
@@ -90,7 +90,7 @@ impl MacroExpansionRuntime {
         export: LocalDefRef,
         definition: &Arc<ExpanderDefinition>,
         input: ExpanderInput<'_>,
-        site: rg_tt::Span,
+        site: Span,
         cfg: Option<CfgEvaluator<'_>>,
     ) -> Option<ExpanderOutput> {
         self.expander(export, definition)?.expand(input, site, cfg)
@@ -229,7 +229,7 @@ impl SharedMacroExpansionRuntime {
         export: LocalDefRef,
         definition: &Arc<ExpanderDefinition>,
         input: ExpanderInput<'_>,
-        site: rg_tt::Span,
+        site: Span,
         cfg: Option<CfgEvaluator<'_>>,
     ) -> Option<ExpanderOutput> {
         let expander = self
@@ -314,7 +314,7 @@ pub struct MacroExpansionRequest<'a> {
     pub definition: DeclarativeMacroDefinition<'a>,
     pub path_text: &'a str,
     pub args: &'a TopSubtree,
-    pub call_site: rg_tt::Span,
+    pub call_site: Span,
     pub parse_kind: ExpansionParseKind,
 }
 

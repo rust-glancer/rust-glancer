@@ -14,6 +14,7 @@ use rg_source::QueryContext;
 use rg_syntax::{
     AstNode as _, TextRange,
     ast::{self, HasAttrs as _},
+    utils::normalized_syntax_text,
 };
 use rg_tt::Span as TtSpan;
 
@@ -114,12 +115,9 @@ impl<'defs> ExpanderCalls<'defs> {
             }
             if include_attributes
                 && ItemLowering::may_be_macro_attribute(meta.clone())
-                && let Some(path) = meta.path().and_then(|path| {
-                    Path::from_text(
-                        &rg_syntax::utils::normalized_syntax_text(&path),
-                        dollar_crate,
-                    )
-                })
+                && let Some(path) = meta
+                    .path()
+                    .and_then(|path| Path::from_text(&normalized_syntax_text(&path), dollar_crate))
             {
                 calls.attributes.push(AttributeCall { meta, path });
             }

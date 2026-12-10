@@ -4,7 +4,7 @@ use std::{collections::BTreeMap, sync::Arc};
 
 use rg_ir_model::{CrateRef, FileId, ModuleRef, PackageSlot};
 use rg_item_tree::{ItemTrees, TargetSources, file_declarations, target_sources};
-use rg_source::SourceInput;
+use rg_source::{QueryContext, SourceInput};
 use rg_std::NativeOsString;
 use rg_text::Name;
 use rg_workspace::{CargoTarget, PackageInput, TargetInput, WorkspaceMetadata};
@@ -51,7 +51,7 @@ impl CrateData {
     /// Settle the target's scopes and generated declarations using captured source inputs.
     /// The caller can lower semantic items from these trees before dropping the build data.
     pub fn build_target(
-        db: &rg_source::QueryContext<'_>,
+        db: &QueryContext<'_>,
         krate: CrateRef,
         dependencies: &(impl CrateResolutionEnv + MacroDefinitionEnv),
     ) -> ajika::Result<(CrateBuildOutput, ItemTrees)> {
@@ -107,7 +107,7 @@ impl CrateData {
 }
 
 pub(super) struct TargetCrateSources<'db> {
-    pub(super) db: &'db rg_source::QueryContext<'db>,
+    pub(super) db: &'db QueryContext<'db>,
     package: PackageSlot,
     trees: ItemTrees,
     module_paths: BTreeMap<NativeOsString, FileId>,

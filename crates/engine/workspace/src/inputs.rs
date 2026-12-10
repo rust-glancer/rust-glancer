@@ -6,6 +6,7 @@
 
 use std::sync::Arc;
 
+use ajika::InputInit;
 use rg_cfg_eval::CfgOptions;
 use rg_ir_model::{CrateRef, PackageSlot, ProcMacroKind};
 use rg_proc_macro_expander::{ExpanderDefinition, ExpanderDocumentation};
@@ -41,7 +42,7 @@ pub struct ExpanderDefinitionInput {
 impl ExpanderDefinitionInput {
     fn missing<T>(
         _: &(PackageSlot, ProcMacroKind, Name),
-        _: &dyn ajika::InputInit,
+        _: &dyn InputInit,
     ) -> ajika::Result<Option<T>> {
         Ok(None)
     }

@@ -15,8 +15,12 @@ use rg_tt::{
     syntax_bridge::{ExpansionSpanMap, SpanFactory, syntax_node_to_token_tree_with_span},
 };
 
-use super::{BodyMacroInputSources, ExpandedBodyMacro, expanded::BodyMacroInputMap};
-use crate::MacroDefinitionView;
+use super::{
+    BodyMacroExpander, BodyMacroInputSources, ExpandedBodyMacro, expanded::BodyMacroInputMap,
+};
+use crate::{
+    DefMapSource, FunctionAttributeInputs, MacroDefinitionView, build::ExpanderEvaluation,
+};
 
 /// Source context carried from one body macro invocation to the next.
 ///
@@ -108,13 +112,13 @@ impl<'cfg> BodyMacroCallSite<'cfg> {
         &self,
         function: ast::Fn,
         fallback: ModuleRef,
-        definitions: &dyn crate::DefMapSource,
-        expander: &mut super::BodyMacroExpander<'_, '_>,
-    ) -> anyhow::Result<crate::FunctionAttributeInputs> {
+        definitions: &dyn DefMapSource,
+        expander: &mut BodyMacroExpander<'_, '_>,
+    ) -> anyhow::Result<FunctionAttributeInputs> {
         let Some(cfg) = self.cfg else {
             return Ok(Default::default());
         };
-        crate::build::ExpanderEvaluation::local_function_inputs(
+        ExpanderEvaluation::local_function_inputs(
             function,
             self.source,
             self.module,

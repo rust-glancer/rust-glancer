@@ -4,7 +4,7 @@
 //! scope snapshot, prepare any expansion work that can run outside the collector, and apply the
 //! generated syntax back into mutable crate state.
 
-use std::sync::Arc;
+use std::{mem, sync::Arc};
 
 use anyhow::Context as _;
 use rg_ir_model::{FileId, ModuleRef, Path};
@@ -14,15 +14,16 @@ use rg_macro_runtime::{
     MacroExpansionRequest, MacroExpansionRuntime, PendingMacroExpansion, PreparedMacroExpansion,
 };
 use rg_proc_macro_expander::ExpanderInput;
+use rg_source::QueryContext;
 
 use super::{
-    BangMacroCallState, ItemMacroExpansionId, ItemMacroInvocation, MacroCallSite,
+    BangMacroCallState, ItemMacroExpansionId, ItemMacroInvocation, MacroCallOrigin, MacroCallSite,
     cfg_select::SelectedCfgArm,
     generated::{GeneratedOrigin, PendingInclude},
     resolve::{ItemMacroCallee, ItemMacroResolver},
 };
 use crate::{
-    CrateResolutionEnv, MacroDefinitionEnv, MacroSourceFileRequest,
+    CrateResolutionEnv, ExpanderInputNote, MacroDefinitionEnv, MacroSourceFileRequest,
     build::{
         MacroSourceFileResolution, MacroSourceFileResolutions, collect::DeclarationCollector,
         crates::CrateBuilder,
@@ -49,7 +50,7 @@ impl MacroExpansionScan {
 
 /// Resolves pending macro calls into concrete attempts for the current scope snapshot.
 pub(crate) fn collect_expansion_attempts<E>(
-    db: &rg_source::QueryContext<'_>,
+    db: &QueryContext<'_>,
     env: &E,
     state: &CrateBuilder,
     scan: MacroExpansionScan,
@@ -161,7 +162,7 @@ pub(crate) fn apply_expansion_attempts(
                     state,
                     package,
                     macro_source_file_resolutions,
-                    super::MacroCallOrigin::Generated {
+                    MacroCallOrigin::Generated {
                         parent_call: attempt.call_id,
                     },
                     None,
@@ -182,7 +183,7 @@ pub(crate) fn apply_expansion_attempts(
                     state,
                     package,
                     macro_source_file_resolutions,
-                    super::MacroCallOrigin::Generated {
+                    MacroCallOrigin::Generated {
                         parent_call: attempt.call_id,
                     },
                     None,
@@ -223,7 +224,7 @@ pub(crate) fn apply_expansion_attempts(
 
 /// One inspected macro directive and the work or output still to apply.
 pub(crate) struct MacroExpansionAttempt {
-    notes: Vec<crate::ExpanderInputNote>,
+    notes: Vec<ExpanderInputNote>,
     call_id: ItemMacroExpansionId,
     macro_name: Option<String>,
     origin: GeneratedOrigin,
@@ -351,7 +352,7 @@ impl MacroExpansionAttempt {
     }
 
     fn for_call<E>(
-        db: &rg_source::QueryContext<'_>,
+        db: &QueryContext<'_>,
         env: &E,
         runtime: &mut MacroExpansionRuntime,
         state: &CrateBuilder,
@@ -429,13 +430,13 @@ impl MacroExpansionAttempt {
                     Some(state.cfg_evaluator()),
                 );
                 let (syntax, notes) = if let Some(mut result) = expanded {
-                    let notes = crate::ExpanderInputNote::item_notes(
+                    let notes = ExpanderInputNote::item_notes(
                         db,
                         ModuleRef::krate(state.crate_ref, call.module),
                         call.call_site,
                         call.forwarding.as_ref(),
                         definition.def_ref,
-                        std::mem::take(&mut result.notes),
+                        mem::take(&mut result.notes),
                     )?;
                     (result.syntax(ExpansionParseKind::Items), notes)
                 } else {
@@ -500,7 +501,7 @@ impl MacroExpansionAttempt {
     }
 
     pub(super) fn take_pending_expansion(&mut self) -> Option<PendingMacroExpansion> {
-        let outcome = std::mem::replace(&mut self.outcome, MacroExpansionAttemptOutcome::Complete);
+        let outcome = mem::replace(&mut self.outcome, MacroExpansionAttemptOutcome::Complete);
         match outcome {
             MacroExpansionAttemptOutcome::PendingExpansion(pending) => Some(pending),
             other => {

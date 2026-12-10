@@ -8,6 +8,7 @@ use syn::{
     Ident, Token,
     ext::IdentExt as _,
     parse::{Parse, ParseStream},
+    token::{Brace, Paren},
 };
 
 mod kw {
@@ -33,7 +34,7 @@ pub(super) struct ParsedArm {
 impl Parse for ParsedArm {
     fn parse(input: ParseStream<'_>) -> syn::Result<Self> {
         let lookahead = input.lookahead1();
-        let style = if lookahead.peek(syn::token::Paren) {
+        let style = if lookahead.peek(Paren) {
             ProcMacroKind::FunctionLike
         } else if lookahead.peek(kw::attr) {
             input.parse::<kw::attr>()?;
@@ -58,7 +59,7 @@ impl Parse for ParsedArm {
         };
 
         input.parse::<Token![=>]>()?;
-        let output = if input.peek(syn::token::Brace) {
+        let output = if input.peek(Brace) {
             ArmOutput::Template(group(input, Delimiter::Brace)?)
         } else if style == ProcMacroKind::FunctionLike && input.peek(kw::unknown) {
             input.parse::<kw::unknown>()?;

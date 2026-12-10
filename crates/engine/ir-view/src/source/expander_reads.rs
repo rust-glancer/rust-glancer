@@ -2,7 +2,7 @@
 
 use rg_def_map::{DefMapQuery, ExpanderReadTarget, NamespaceSet};
 use rg_ir_model::{BodyBindingRef, BodyKey, CrateRef, FileId, ModuleRef, identity::DeclarationRef};
-use rg_semantic_ir::{ItemSourceView, SourceSelection};
+use rg_semantic_ir::{ItemSourceView, SourceSelection, body_owner};
 
 use super::{
     IndexedSourceOccurrence, SourceOccurrenceView,
@@ -72,17 +72,17 @@ impl SourceOccurrenceView<'_, '_> {
             return Ok(Vec::new());
         }
         let db = self.db.queries;
-        let Some(body_owner) = rg_semantic_ir::body_owner(db, owner)? else {
+        let Some(owner_data) = body_owner(db, owner)? else {
             return Ok(Vec::new());
         };
         let body_span = self
             .db
             .body_ir
-            .declaration_location(owner.krate, body_owner.source, body_owner.location)?
+            .declaration_location(owner.krate, owner_data.source, owner_data.location)?
             .span;
         let store = ItemSourceView::expander_input_store(db, owner.krate, owner.owner.store())?;
         let mut occurrences = Vec::new();
-        for read in store.expander_reads(db, Some(body_owner.file))? {
+        for read in store.expander_reads(db, Some(owner_data.file))? {
             if let ExpanderReadTarget::Parameter { declaration } = read.target
                 && body_span.contains_span(declaration)
                 && let Some(target) = self.resolve_expander_parameter(

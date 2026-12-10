@@ -1,6 +1,6 @@
 //! Evaluate one item's attributes and derives without adding their output to scope.
 
-use std::sync::Arc;
+use std::{mem, sync::Arc};
 
 use anyhow::Result;
 use rg_cfg_eval::CfgEvaluator;
@@ -143,8 +143,8 @@ impl ExpanderEvaluation {
         module: ModuleRef,
         db: &QueryContext<'_>,
     ) -> Result<()> {
-        let notes = std::mem::take(&mut expansion.notes);
-        let roles = std::mem::take(&mut expansion.reads);
+        let notes = mem::take(&mut expansion.notes);
+        let roles = mem::take(&mut expansion.reads);
         let forwards_owner = expansion.forwards_owner;
         if !forwards_owner {
             let Some(syntax) = expansion.syntax(ExpansionParseKind::Items) else {

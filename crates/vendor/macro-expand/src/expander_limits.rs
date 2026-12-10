@@ -1,7 +1,10 @@
 //! Work shared by expander rules and ordinary macros reached from expander output.
 //! Inspect flat tokens before parsing them, including repeated copies of a long literal.
 
-use rg_tt::{TopSubtree, tt::Leaf};
+use rg_tt::{
+    TopSubtree,
+    tt::{Leaf, LitKind, TokenTree},
+};
 
 pub(crate) const MAX_WORK: usize = 65_536;
 pub const MAX_DESCENDANT_CALLS: usize = 256;
@@ -21,21 +24,21 @@ pub fn within_limits(tree: &TopSubtree) -> bool {
         while ends.last().is_some_and(|end| *end <= index) {
             ends.pop();
         }
-        if let rg_tt::tt::TokenTree::Subtree(subtree) = &token {
+        if let TokenTree::Subtree(subtree) = &token {
             if ends.len() >= MAX_DEPTH {
                 return false;
             }
             ends.push(index + 1 + subtree.usize_len());
         }
         bytes += match token {
-            rg_tt::tt::TokenTree::Leaf(Leaf::Ident(name)) => name.sym.as_str().len() + 3,
-            rg_tt::tt::TokenTree::Leaf(Leaf::Literal(lit)) => {
+            TokenTree::Leaf(Leaf::Ident(name)) => name.sym.as_str().len() + 3,
+            TokenTree::Leaf(Leaf::Literal(lit)) => {
                 lit.text().len()
                     + lit.suffix().len()
                     + match lit.kind {
-                        rg_tt::tt::LitKind::StrRaw(n)
-                        | rg_tt::tt::LitKind::ByteStrRaw(n)
-                        | rg_tt::tt::LitKind::CStrRaw(n) => 2 * usize::from(n),
+                        LitKind::StrRaw(n) | LitKind::ByteStrRaw(n) | LitKind::CStrRaw(n) => {
+                            2 * usize::from(n)
+                        }
                         _ => 0,
                     }
                     + 6

@@ -16,6 +16,7 @@ use rg_item_tree::ItemLowering;
 use rg_semantic_ir::ItemSourceView;
 use rg_source::QueryContext;
 use rg_syntax::{AstNode as _, SyntaxNode, ast, ast::HasAttrs as _};
+use rg_text::RustEdition;
 use rg_workspace::PackageInput;
 
 use super::task::{BodyLoweringTask, BodyTaskSource};
@@ -84,7 +85,7 @@ pub(crate) trait BodyMacroExpansionContext {
 /// Keeps macro expansion cache and recursion policy out of the mechanical body lowering context.
 pub(crate) struct BodyMacroExpansion<'ctx, 'db> {
     db: &'ctx QueryContext<'db>,
-    edition: rg_text::RustEdition,
+    edition: RustEdition,
     expander: DefMapBodyMacroExpander<'db, 'ctx>,
     cfg: CfgEvaluator<'ctx>,
 }
@@ -92,7 +93,7 @@ pub(crate) struct BodyMacroExpansion<'ctx, 'db> {
 impl<'ctx, 'db> BodyMacroExpansion<'ctx, 'db> {
     pub(crate) fn new(
         db: &'ctx QueryContext<'db>,
-        edition: rg_text::RustEdition,
+        edition: RustEdition,
         def_maps: &'ctx DefinitionReader<'db>,
         cfg: CfgEvaluator<'ctx>,
     ) -> Self {

@@ -1,4 +1,4 @@
-use std::{collections::HashSet, rc::Rc};
+use std::{collections::HashSet, mem, rc::Rc};
 
 use rg_cfg_eval::CfgEvaluator;
 use rg_ir_model::{CrateRef, FileId, ModuleRef, Path};
@@ -8,7 +8,7 @@ use rg_item_tree::{
 };
 use rg_macro_runtime::{
     ExpansionOrigin, ExpansionParseKind, ExpansionSyntax, MacroExpansionRequest,
-    SharedMacroExpansionRuntime,
+    SharedMacroExpansionRuntime, expander_limits,
 };
 use rg_proc_macro_expander::ExpanderInput;
 use rg_source::{QueryContext, SourceInput};
@@ -19,8 +19,8 @@ use rg_workspace::{CrateConfig, PackageInput};
 
 use super::{AssociatedItemInput, AssociatedItemSource, ExpandedAssociatedItems};
 use crate::{
-    CrateResolutionEnv, GeneratedItemStore, GeneratedSourceStore, GeneratedSourceStoreId,
-    ItemSource, ItemSourceKind, MacroDefinitionEnv,
+    CrateResolutionEnv, ExpanderInputNote, GeneratedItemStore, GeneratedSourceStore,
+    GeneratedSourceStoreId, ItemSource, ItemSourceKind, MacroDefinitionEnv,
     build::macros::{
         ExpanderEvaluation, ItemOrder, MAX_MACRO_EXPANSION_DEPTH, MacroScopeData, OwnerSyntax,
         attribute_definition,
@@ -199,7 +199,7 @@ impl<E: CrateResolutionEnv + MacroDefinitionEnv> MemberExpansionBuilder<'_, '_, 
                     || matches!(member.item.kind, ItemKind::MacroCall(_)))
             {
                 generated_calls += 1;
-                if generated_calls > rg_macro_runtime::expander_limits::MAX_DESCENDANT_CALLS {
+                if generated_calls > expander_limits::MAX_DESCENDANT_CALLS {
                     continue;
                 }
             }
@@ -386,13 +386,13 @@ impl<E: CrateResolutionEnv + MacroDefinitionEnv> MemberExpansionBuilder<'_, '_, 
                 };
                 self.generated
                     .expander_inputs
-                    .record_notes(crate::ExpanderInputNote::item_notes(
+                    .record_notes(ExpanderInputNote::item_notes(
                         self.db,
                         ModuleRef::krate(self.krate, self.input.module),
                         input.call_site,
                         None,
                         definition.def_ref,
-                        std::mem::take(&mut expansion.notes),
+                        mem::take(&mut expansion.notes),
                     )?);
                 expansion.syntax(ExpansionParseKind::Items)
             }

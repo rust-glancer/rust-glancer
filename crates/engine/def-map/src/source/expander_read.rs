@@ -6,6 +6,7 @@ use std::sync::Arc;
 use rg_ir_model::{
     BodySource, CrateRef, DefId, FileId, LocalDefRef, ModuleId, ModuleRef, PackageSlot, Path, Span,
 };
+use rg_item_tree::{file_declaration_sources, file_declarations};
 use rg_macro_runtime::{ExpansionOrigin, ExpansionParseKind};
 use rg_proc_macro_expander::{ExpanderDescriptionId, ExpanderNote};
 use rg_source::{QueryContext, ReadError};
@@ -99,11 +100,7 @@ impl ExpanderInputNote {
             return Ok(Vec::new());
         }
         let file = FileId::from_raw(site.anchor.file_id.raw_file_id());
-        let inputs = rg_item_tree::file_declaration_sources(
-            db,
-            PackageSlot(site.anchor.package as usize),
-            file,
-        )?;
+        let inputs = file_declaration_sources(db, PackageSlot(site.anchor.package as usize), file)?;
         Ok(notes
             .into_iter()
             .filter_map(|note| {
@@ -231,13 +228,9 @@ impl ExpanderBodyExpression {
         db: &QueryContext<'_>,
     ) -> ajika::Result<Option<AttributeExpression>> {
         let file = FileId::from_raw(self.site.anchor.file_id.raw_file_id());
-        let inputs = rg_item_tree::file_declarations(
-            db,
-            PackageSlot(self.site.anchor.package as usize),
-            file,
-        )?
-        .sources
-        .value(db)?;
+        let inputs = file_declarations(db, PackageSlot(self.site.anchor.package as usize), file)?
+            .sources
+            .value(db)?;
         let Some(span) = inputs.token_span(self.site) else {
             return Ok(None);
         };

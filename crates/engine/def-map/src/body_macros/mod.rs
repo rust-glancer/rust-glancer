@@ -16,6 +16,7 @@ use rg_ir_model::{BuiltinMacroExprKind, CrateRef, DefMapRef, ModuleId, ModuleRef
 use rg_item_tree::BuiltinMacroKind;
 use rg_macro_runtime::{
     CfgSelect, ExpansionOrigin, ExpansionParseKind, ExpansionSyntax, MacroExpansionRuntime,
+    expander_limits,
 };
 use rg_proc_macro_expander::ExpanderDefinition;
 use rg_source::QueryContext;
@@ -33,6 +34,7 @@ pub use crate::body_macros::{
     },
     fragments::CopiedArgumentFragments,
 };
+use crate::{ExpanderInputNote, macro_copies::is_argument_origin};
 
 mod call;
 mod expanded;
@@ -110,7 +112,7 @@ impl<'db, 'txn> BodyMacroExpander<'db, 'txn> {
         let mut state = self.state.borrow_mut();
         if origin.is_from_proc_expander() {
             let used = state.expander_descendants.get();
-            if used >= rg_macro_runtime::expander_limits::MAX_DESCENDANT_CALLS {
+            if used >= expander_limits::MAX_DESCENDANT_CALLS {
                 return false;
             }
             state.expander_descendants.set(used + 1);
@@ -395,13 +397,12 @@ impl<'db, 'txn> BodyMacroExpander<'db, 'txn> {
                 .notes
                 .into_iter()
                 .filter_map(|note| {
-                    if !crate::macro_copies::is_argument_origin(invocation.call_site(), note.token)
-                    {
+                    if !is_argument_origin(invocation.call_site(), note.token) {
                         return None;
                     }
                     let span = invocation.input_sources().span(note.token)?;
                     site.source().span.contains_span(span).then(|| {
-                        crate::ExpanderInputNote::new(
+                        ExpanderInputNote::new(
                             site.module(),
                             site.source().file_id,
                             span,

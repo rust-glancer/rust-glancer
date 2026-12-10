@@ -10,12 +10,13 @@ use std::sync::Arc;
 
 use rg_syntax::{Parse, SyntaxNode};
 use rg_tt::{
-    TokenOrigins,
+    Span, TokenOrigins,
     span::SyntaxContext,
     syntax_bridge::{ExpansionSpanMap, token_tree_to_syntax_node},
     tt::{Delimiter, DelimiterKind, Ident, Leaf, Punct, Spacing, TopSubtree, TopSubtreeBuilder},
 };
 
+use self::mbe::{MacroCallStyle, Rule, expander::expand_expander_rule};
 pub use self::{
     builtins::{CfgSelect, CfgSelectArm},
     origin::ExpansionOrigin,
@@ -55,7 +56,7 @@ impl ExpansionParseKind {
 /// One strict matcher and transcriber used by a proc-macro expander. Both inputs are
 /// parsed in full. Ordinary declarative definitions keep Rust's existing arm selection.
 #[derive(Debug, Clone)]
-pub struct ExpanderRule(self::mbe::Rule);
+pub struct ExpanderRule(Rule);
 
 impl ExpanderRule {
     pub fn bind_dollar_crate(&mut self, package: u32, target: u32) {
@@ -63,17 +64,13 @@ impl ExpanderRule {
     }
 
     pub fn compile(pattern: &TopSubtree, template: &TopSubtree) -> anyhow::Result<Self> {
-        self::mbe::DeclarativeMacro::single_rule(pattern, template)
+        mbe::DeclarativeMacro::single_rule(pattern, template)
             .map(Self)
             .map_err(|error| anyhow::anyhow!("{error}"))
     }
 
-    pub fn expand(
-        &self,
-        args: &TopSubtree,
-        site: rg_tt::Span,
-    ) -> anyhow::Result<Option<TopSubtree>> {
-        self::mbe::expander::expand_expander_rule(&self.0, args, site)
+    pub fn expand(&self, args: &TopSubtree, site: Span) -> anyhow::Result<Option<TopSubtree>> {
+        expand_expander_rule(&self.0, args, site)
             .map(|value| value.map(|output| output.tokens))
             .map_err(|error| anyhow::anyhow!("{error}"))
     }
@@ -85,7 +82,7 @@ impl ExpanderRule {
 /// compiles token trees using the edition carried by each token.
 #[derive(Debug, Clone)]
 pub struct DeclarativeMacro {
-    inner: self::mbe::DeclarativeMacro,
+    inner: mbe::DeclarativeMacro,
 }
 
 impl DeclarativeMacro {
@@ -111,7 +108,7 @@ impl DeclarativeMacro {
     pub fn expand_call_tokens(
         &self,
         args: &TopSubtree,
-        call_site: rg_tt::Span,
+        call_site: Span,
         parse_kind: ExpansionParseKind,
         origin: ExpansionOrigin,
     ) -> anyhow::Result<ExpansionSyntax> {
@@ -122,7 +119,7 @@ impl DeclarativeMacro {
         let expanded = self.inner.expand(
             args,
             |_| {},
-            mbe::MacroCallStyle::FnLike,
+            MacroCallStyle::FnLike,
             call_site,
             move |ctx| ctx.edition(),
             if origin.is_from_proc_expander() {
@@ -156,7 +153,7 @@ pub struct ExpansionSyntax {
     /// Item bodies can be opened later from these tokens, with jointness and origins intact.
     pub item_tokens: Option<Arc<TopSubtree>>,
     /// Inputs that influenced output text without being copied, as in `${concat(..)}`.
-    pub transformed_inputs: Vec<rg_tt::Span>,
+    pub transformed_inputs: Vec<Span>,
 }
 
 impl ExpansionSyntax {

@@ -17,7 +17,8 @@ use rg_syntax::{AstNode as _, SyntaxKind, SyntaxNode, TextRange, ast};
 use rg_text::RustEdition;
 
 use super::{
-    LoweredBodies, body::BodyLowering, macro_expansion::BodyMacroExpansion, syntax::source_for,
+    LoweredBodies, LoweredBodyData, body::BodyLowering, macro_expansion::BodyMacroExpansion,
+    syntax::source_for,
 };
 use crate::BodyOwner;
 
@@ -242,7 +243,7 @@ impl<'a> BodyTaskLowering<'a> {
         lowering: BodyLowering<'_>,
         node: SyntaxNode,
         attribute_inputs: FunctionAttributeInputs,
-    ) -> Option<super::LoweredBodyData> {
+    ) -> Option<LoweredBodyData> {
         // Acquiring the AST is source-specific. From here on, every body lowers the same way.
         match ast::Item::cast(node)? {
             ast::Item::Fn(function) => {

@@ -19,6 +19,7 @@ use rg_item_tree::{ItemKind, ItemTrees};
 use rg_source::{QueryContext, ReadError};
 use rg_std::{MemorySize, Shrink as _, UniqueVec};
 use rg_text::Name;
+use rg_workspace::PackageInput;
 use wincode::{SchemaRead, SchemaWrite};
 
 use super::{
@@ -247,8 +248,8 @@ impl TargetItemData {
                 )
             }))
             .collect();
-        let expanders_in_scope = rg_workspace::PackageInput::at(items.crate_ref().package)
-            .expanders_in_dependencies(db)?;
+        let expanders_in_scope =
+            PackageInput::at(items.crate_ref().package).expanders_in_dependencies(db)?;
         for (owner, collected, file) in owners {
             source_ownership.record(file, owner);
             let input = member_inputs

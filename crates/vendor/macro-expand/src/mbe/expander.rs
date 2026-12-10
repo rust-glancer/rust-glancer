@@ -18,6 +18,7 @@ use super::{
     ExpandError, ExpandErrorKind, ExpandResult, MacroCallStyle, MatchedArmIndex, Rule,
     Transcription, parser::MetaVarKind,
 };
+use crate::expander_limits::MAX_WORK;
 
 /// An expander tries its next arm only on a complete matcher miss. Once an input matches,
 /// an invalid template discards that invocation.
@@ -26,7 +27,7 @@ pub(crate) fn expand_expander_rule(
     args: &tt::TopSubtree,
     site: Span,
 ) -> Result<Option<Transcription>, ExpandError> {
-    let mut budget = crate::expander_limits::MAX_WORK;
+    let mut budget = MAX_WORK;
     let matched = matcher::match_(SyntaxContext::edition, &rule.lhs, args, &mut budget);
     if let Some(error) = matched.err {
         if error.inner.1 == ExpandErrorKind::LimitExceeded {

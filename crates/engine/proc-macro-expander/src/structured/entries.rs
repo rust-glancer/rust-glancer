@@ -12,7 +12,7 @@ use syn::{
 };
 
 use super::{
-    CapturePattern, Selection,
+    Bindings, CapturePattern, Selection,
     view::{Document, Value},
 };
 use crate::language::{group, word};
@@ -22,7 +22,7 @@ const HEAD_CAPTURE: &str = "head";
 const TAIL_CAPTURE: &str = "__rg_tail";
 
 struct EntryMatch {
-    captures: super::Bindings,
+    captures: Bindings,
     remaining: TopSubtree,
 }
 

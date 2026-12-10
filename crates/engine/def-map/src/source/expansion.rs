@@ -6,8 +6,8 @@
 
 use std::sync::Arc;
 
-use rg_ir_model::{FileId, PackageSlot};
-use rg_item_tree::{ExpandedItemSyntax, file_declaration_sources};
+use rg_ir_model::{FileId, PackageSlot, Span};
+use rg_item_tree::{ExpandedItemSyntax, ItemTreeId, file_declaration_sources};
 use rg_macro_runtime::{ExpansionParseKind, ExpansionSyntax};
 use rg_source::QueryContext;
 use rg_std::{MemorySize, Shrink};
@@ -24,7 +24,7 @@ use crate::{
 pub(crate) struct GeneratedItemExpansion {
     /// Item ranges in the parsed expansion. When a generated item has an attribute
     /// or derive, its expander can use this range to reopen the whole declaration.
-    pub(crate) expander_items: Vec<(rg_item_tree::ItemTreeId, rg_ir_model::Span)>,
+    pub(crate) expander_items: Vec<(ItemTreeId, Span)>,
     pub(crate) syntax: ExpandedItemSyntax,
     /// A generated invocation keeps its parent even when its forwarding table is empty.
     /// `None` identifies a root invocation for rename coverage.

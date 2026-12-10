@@ -6,6 +6,7 @@ use rg_tt::{Span, TopSubtree, tt::TopSubtreeBuilder};
 use syn::{
     Token,
     parse::{ParseStream, Parser as _},
+    token::{Brace, Bracket},
 };
 
 use super::{
@@ -74,14 +75,14 @@ impl Block {
 
     fn parse_clauses(input: ParseStream<'_>, span: Span) -> syn::Result<Vec<Clause>> {
         let mut clauses = Vec::new();
-        while !input.is_empty() && !input.peek(syn::token::Brace) && !input.peek(kw::sep) {
+        while !input.is_empty() && !input.peek(Brace) && !input.peek(kw::sep) {
             clauses.push(match word(input)?.as_str() {
                 "for" => {
                     let name = word(input)?;
                     input.parse::<Token![in]>()?;
                     Clause::For(name, Projection::parse(input, span)?)
                 }
-                "let" if input.peek(syn::token::Bracket) => {
+                "let" if input.peek(Bracket) => {
                     let names = (|list: ParseStream| {
                         let mut names = Vec::new();
                         while !list.is_empty() {

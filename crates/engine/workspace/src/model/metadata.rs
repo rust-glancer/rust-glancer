@@ -1,5 +1,6 @@
 use std::{
     collections::{HashMap, HashSet},
+    mem,
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -133,7 +134,7 @@ impl WorkspaceMetadata {
         }
         while let Some(slot) = pending.pop() {
             for &consumer in &dependents[slot] {
-                if !std::mem::replace(&mut reachable[consumer], true) {
+                if !mem::replace(&mut reachable[consumer], true) {
                     pending.push(consumer);
                 }
             }

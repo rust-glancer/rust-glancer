@@ -1,6 +1,8 @@
 //! Source locations for expander tests. A case can check that a read or hover
 //! note points back to the expected spelling in its input.
 
+use std::ops::Range;
+
 use anyhow::{Context as _, Result};
 use rg_syntax::{AstNode as _, SourceFile, TextRange, TextSize, ast};
 use rg_tt::{
@@ -137,7 +139,7 @@ impl TestInput<'_> {
             .expander_input_range()
             .context("note used a template token")?;
         let spelling = source
-            .get(std::ops::Range::<usize>::from(range))
+            .get(Range::<usize>::from(range))
             .context("invalid note range")?;
         Ok(format!(
             "{} {spelling}",

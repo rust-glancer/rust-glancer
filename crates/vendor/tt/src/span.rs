@@ -309,7 +309,9 @@ mod tests {
 
     #[test]
     fn written_expander_ranges_require_ordered_source_endpoints() {
-        use super::{ExpanderInputSource, TextRange, TokenOrigins};
+        use std::ops::Range;
+
+        use super::{ExpanderInputSource, Span, TextRange, TokenOrigins};
         let source = ExpanderInputSource::new(1, 2, 3, Edition::Edition2024);
         let first = source.span(TextRange::new(2.into(), 6.into()));
         let second = source.span(TextRange::new(9.into(), 12.into()));
@@ -319,11 +321,9 @@ mod tests {
             (second.origins.join(first.origins), None),
             (TokenOrigins::synthetic(2), None),
         ] {
-            let token = super::Span { origins, ..first };
+            let token = Span { origins, ..first };
             assert_eq!(
-                token
-                    .expander_input_range()
-                    .map(std::ops::Range::<u32>::from),
+                token.expander_input_range().map(Range::<u32>::from),
                 expected
             );
         }

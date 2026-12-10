@@ -10,7 +10,10 @@ use rg_tt::{
 };
 
 use super::BodyMacroCallOrigin;
-use crate::macro_copies::{forwarded_input_id, is_argument_origin};
+use crate::{
+    ExpanderInputNote,
+    macro_copies::{forwarded_input_id, is_argument_origin},
+};
 
 /// Generated body syntax plus the macro-definition origin needed while lowering it.
 ///
@@ -416,7 +419,7 @@ pub struct BodyMacroExpansionOutcome<T> {
     pub expansion: Option<T>,
     /// Source expressions consumed alongside generated syntax.
     pub reads: Vec<ExpandedBodyMacro<ast::Expr>>,
-    pub notes: Vec<crate::ExpanderInputNote>,
+    pub notes: Vec<ExpanderInputNote>,
 }
 
 impl<T> BodyMacroExpansionOutcome<T> {

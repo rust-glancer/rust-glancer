@@ -12,6 +12,7 @@ use rg_macro_runtime::DeclarativeMacroDefinition;
 use rg_proc_macro_expander::{ExpanderDefinition, ExpanderDescriptionId};
 use rg_source::QueryContext;
 use rg_std::{MemorySize, Shrink};
+use rg_text::Name;
 use rg_tt::TopSubtree;
 use rg_workspace::ExpanderDefinitionInput;
 use wincode::{SchemaRead, SchemaWrite};
@@ -57,7 +58,7 @@ impl MacroDefinitionData {
 
     pub fn from_proc_macro(
         kind: ProcMacroKind,
-        helpers: Vec<rg_text::Name>,
+        helpers: Vec<Name>,
         implementation: LocalDefId,
         docs: Option<Documentation>,
         dollar_crate: CrateRef,
@@ -136,7 +137,7 @@ pub enum MacroDefinitionPayload {
     /// stays separate from the exported macro identity so semantic lowering and downstream lookup
     /// cannot accidentally treat the macro as a callable function.
     ProcMacro {
-        helpers: Vec<rg_text::Name>,
+        helpers: Vec<Name>,
         implementation: LocalDefId,
     },
 }
@@ -197,7 +198,7 @@ impl<'a> MacroDefinitionView<'a> {
         matches!(&self.data.payload, MacroDefinitionPayload::ProcMacro { .. })
     }
 
-    pub fn helpers(self) -> &'a [rg_text::Name] {
+    pub fn helpers(self) -> &'a [Name] {
         match &self.data.payload {
             MacroDefinitionPayload::ProcMacro { helpers, .. } => helpers,
             _ => &[],

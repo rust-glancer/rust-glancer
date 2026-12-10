@@ -7,8 +7,9 @@ use rg_macro_expand::ExpanderRule;
 use rg_syntax::ast;
 use rg_tt::{Span, TopSubtree};
 use syn::{
-    Token,
+    Ident, Token,
     parse::{ParseStream, Parser as _},
+    token::Paren,
 };
 
 use super::{
@@ -54,7 +55,7 @@ impl Projection {
         while input.peek(Token![.]) {
             input.parse::<Token![.]>()?;
             let name = word(input)?;
-            let step = if input.peek(syn::token::Paren) {
+            let step = if input.peek(Paren) {
                 let args = group(input, ProcDelimiter::Parenthesis)?;
                 match name.as_str() {
                     "entries" | "entry" => Step::Entries(
@@ -160,8 +161,8 @@ impl OptionSelector {
             let attribute = word(args)?;
             args.parse::<Token![,]>()?;
             let mut children = Vec::new();
-            while !args.peek(syn::token::Paren) {
-                let key = args.parse::<syn::Ident>()?;
+            while !args.peek(Paren) {
+                let key = args.parse::<Ident>()?;
                 children.push(
                     CapturePattern::compile(quote!(#key ($($contents:tt)*)), span)
                         .map_err(|e| args.error(e))?,

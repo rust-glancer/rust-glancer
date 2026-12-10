@@ -2,6 +2,8 @@
 //! can analyze. The generated Rust occupies the call's position. An `expr(...)`
 //! or `ty(...)` read is analyzed alongside it using the caller's locals and imports.
 
+use std::mem;
+
 use anyhow::Result;
 use rg_cfg_eval::CfgEvaluator;
 use rg_macro_expand::{
@@ -16,7 +18,7 @@ use rg_tt::{
     },
 };
 
-use crate::{ExpanderInput, ExpanderOutput, ProcExpander, ReadRole, ReadRoleKind};
+use crate::{ExpanderInput, ExpanderNote, ExpanderOutput, ProcExpander, ReadRole, ReadRoleKind};
 
 /// For a call such as `query!("...", user.id)`, a rule can identify `user.id` as
 /// a Rust expression while leaving the query's result type unknown. Body lowering
@@ -24,7 +26,7 @@ use crate::{ExpanderInput, ExpanderOutput, ProcExpander, ReadRole, ReadRoleKind}
 pub struct BodyExpansionSyntax {
     pub output: Option<ExpansionSyntax>,
     pub reads: Vec<ExpansionSyntax>,
-    pub notes: Vec<crate::ExpanderNote>,
+    pub notes: Vec<ExpanderNote>,
 }
 
 impl BodyExpansionSyntax {
@@ -43,7 +45,7 @@ impl BodyExpansionSyntax {
                 syntax.parse.parse_errors().is_empty().then_some(syntax)
             })
             .collect::<Option<Vec<_>>>()?;
-        let notes = std::mem::take(&mut expanded.notes);
+        let notes = mem::take(&mut expanded.notes);
         let output = if expanded.output.is_some() {
             Some(expanded.syntax(position)?)
         } else {

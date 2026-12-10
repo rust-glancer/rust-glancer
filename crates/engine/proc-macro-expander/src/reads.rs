@@ -4,7 +4,7 @@
 
 use anyhow::{Context as _, Result};
 use rg_macro_expand::{ExpansionParseKind, ExpansionSyntax};
-use rg_syntax::{AstNode as _, ast};
+use rg_syntax::{AstNode as _, ast, utils::normalized_syntax_text};
 use rg_tt::{
     Span, TopSubtree,
     tt::{Delimiter, DelimiterKind, TtElement, iter::TtIter},
@@ -167,7 +167,7 @@ impl ExpanderNote {
                 .and_then(|p| p.path())
                 .context("expected a Rust destination path")?;
             anyhow::ensure!(parse.parse_errors().is_empty(), "invalid note destination");
-            Some(rg_syntax::utils::normalized_syntax_text(&path))
+            Some(normalized_syntax_text(&path))
         };
         Ok(Self {
             token: *token.span(),

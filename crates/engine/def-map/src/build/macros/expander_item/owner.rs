@@ -2,8 +2,10 @@ use std::collections::HashSet;
 
 use anyhow::Result;
 use rg_cfg_eval::CfgEvaluator;
-use rg_ir_model::{BodySource, CrateRef, FileId, PackageSlot, Span};
-use rg_macro_runtime::{ExpansionParseKind, ExpansionSyntax};
+use rg_ir_model::{BodySource, CrateRef, FileId, PackageSlot, SourceId, Span};
+use rg_item_tree::file_declaration_sources;
+use rg_macro_runtime::{ExpansionParseKind, ExpansionSyntax, expander_limits};
+use rg_parse::{source_syntax, syntax_edition};
 use rg_source::QueryContext;
 use rg_syntax::{
     AstNode as _, TextRange,
@@ -53,7 +55,7 @@ impl OwnerSyntax {
                 krate.package.0 as u32,
                 source.file_id.as_raw(),
                 source.span.start,
-                rg_parse::syntax_edition(edition),
+                syntax_edition(edition),
             )),
         }
     }
@@ -63,25 +65,25 @@ impl OwnerSyntax {
     /// we reparse with its token origins intact.
     pub(crate) fn open(
         source: ItemSource,
-        location: rg_ir_model::SourceId,
+        location: SourceId,
         db: &QueryContext<'_>,
         krate: CrateRef,
-        edition: rg_text::RustEdition,
+        edition: RustEdition,
         generated: Option<&GeneratedItemExpansion>,
     ) -> Result<Option<Self>> {
         let file = source.file_id;
         let (root, range, origin) = match source.kind {
             ItemSourceKind::ItemTree(_) => {
-                let positions = rg_item_tree::file_declaration_sources(db, krate.package, file)?;
+                let positions = file_declaration_sources(db, krate.package, file)?;
                 let Some(range) = positions.get(location).copied() else {
                     return Ok(None);
                 };
-                let parse = rg_parse::source_syntax(db, file, edition)?;
+                let parse = source_syntax(db, file, edition)?;
                 let factory = ExpanderInputSource::new(
                     krate.package.0 as u32,
                     file.as_raw(),
                     location.owner,
-                    rg_parse::syntax_edition(edition),
+                    syntax_edition(edition),
                 );
                 (parse.syntax_node(), range, OwnerOrigin::Written(factory))
             }
@@ -159,12 +161,10 @@ impl OwnerSyntax {
         }
         Ok(match token.anchor.owner {
             TokenOwner::ExpanderInput(_) => token.expander_input_range().map(Span::from_text_range),
-            TokenOwner::Declaration(_) => rg_item_tree::file_declaration_sources(
-                db,
-                PackageSlot(token.anchor.package as usize),
-                file,
-            )?
-            .token_span(token),
+            TokenOwner::Declaration(_) => {
+                file_declaration_sources(db, PackageSlot(token.anchor.package as usize), file)?
+                    .token_span(token)
+            }
             _ => None,
         })
     }
@@ -214,7 +214,7 @@ impl OwnerSyntax {
     ) -> Option<TopSubtree> {
         let node = self.item.syntax();
         let range = node.text_range();
-        if usize::from(range.len()) > rg_macro_runtime::expander_limits::MAX_BYTES {
+        if usize::from(range.len()) > expander_limits::MAX_BYTES {
             return None;
         }
         let site = self.span(range);

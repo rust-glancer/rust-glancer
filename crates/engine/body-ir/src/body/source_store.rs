@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use rg_def_map::{MacroCopyRef, SourceOccurrenceLocation};
+use rg_def_map::{ExpanderInputNote, MacroCopyRef, SourceOccurrenceLocation};
 use rg_ir_model::{
     BodySource, CrateRef, ExprId, SourceId, SourceLocation, SourceLocationKind, Span,
 };
@@ -23,7 +23,7 @@ pub struct BodySourceStore {
     // Only tracked macro arguments need a link to the expansion's copy inventory.
     argument_uses: Vec<MacroArgumentUse>,
     format_captures: Vec<FormatCaptureSource>,
-    pub(crate) macro_notes: Vec<rg_def_map::ExpanderInputNote>,
+    pub(crate) macro_notes: Vec<ExpanderInputNote>,
 }
 
 impl BodySourceStore {
@@ -57,7 +57,7 @@ impl BodySourceStore {
         Some(SourceOccurrenceLocation { location, copy })
     }
 
-    pub fn macro_notes(&self) -> &[rg_def_map::ExpanderInputNote] {
+    pub fn macro_notes(&self) -> &[ExpanderInputNote] {
         &self.macro_notes
     }
 
