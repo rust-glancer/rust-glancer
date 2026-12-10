@@ -18,18 +18,21 @@ use rg_tt::{
     },
 };
 
-use crate::{ExpanderInput, ExpanderNote, ExpanderOutput, ProcExpander, ReadRole, ReadRoleKind};
+use crate::{
+    ExpanderInput, ExpanderInputRead, ExpanderInputReadKind, ExpanderNote, ExpanderOutput,
+    ProcExpander,
+};
 
 /// For a call such as `query!("...", user.id)`, a rule can identify `user.id` as
 /// a Rust expression while leaving the query's result type unknown. Body lowering
 /// gets the captured expression in `reads` and any generated Rust in `output`.
-pub struct BodyExpansionSyntax {
+pub struct ExpanderBodySyntax {
     pub output: Option<ExpansionSyntax>,
     pub reads: Vec<ExpansionSyntax>,
     pub notes: Vec<ExpanderNote>,
 }
 
-impl BodyExpansionSyntax {
+impl ExpanderBodySyntax {
     pub(crate) fn from_expansion(
         mut expanded: ExpanderOutput,
         site: Span,
@@ -86,7 +89,7 @@ impl BodyExpansionSyntax {
         for role in expanded
             .reads
             .into_iter()
-            .filter(|role| role.kind == ReadRoleKind::Expr)
+            .filter(|role| role.kind == ExpanderInputReadKind::Expr)
         {
             if let Some(original) = hole.remove(&role.tokens)?
                 && let Some(repaired) =
@@ -98,17 +101,17 @@ impl BodyExpansionSyntax {
                 reads.push(syntax);
             }
         }
-        Ok((!reads.is_empty()).then_some(BodyExpansionSyntax {
+        Ok((!reads.is_empty()).then_some(ExpanderBodySyntax {
             output: None,
             notes: Vec::new(),
             reads,
         }))
     }
 
-    fn read_tokens(role: ReadRole, site: Span) -> Option<TopSubtree> {
+    fn read_tokens(role: ExpanderInputRead, site: Span) -> Option<TopSubtree> {
         Some(match role.kind {
-            ReadRoleKind::Expr => role.tokens,
-            ReadRoleKind::Type => {
+            ExpanderInputReadKind::Expr => role.tokens,
+            ExpanderInputReadKind::Type => {
                 // Body lowering accepts expressions. For a type read such as `ty(Row)`,
                 // build `{ let _: Row; }` so the usual type lookup sees the caller's imports.
                 // The captured type keeps its source positions.

@@ -2,7 +2,7 @@ use std::path::PathBuf;
 
 use anyhow::Result;
 use clap::Subcommand;
-use rg_proc_macro_expander::registry::Registry;
+use rg_proc_macro_expander::registry::ProcExpanderRegistry;
 
 #[derive(Debug, Subcommand)]
 pub(crate) enum RegistryCommand {
@@ -27,14 +27,14 @@ impl RegistryCommand {
     pub(crate) fn run(self) -> Result<()> {
         match self {
             Self::Check { directory, bundles } => {
-                let count = Registry::check(&directory, &bundles)?;
+                let count = ProcExpanderRegistry::check(&directory, &bundles)?;
                 println!("{count} expander test cases passed");
             }
             Self::Pack {
                 directory,
                 destination,
             } => {
-                println!("{}", Registry::pack(&directory, &destination)?);
+                println!("{}", ProcExpanderRegistry::pack(&directory, &destination)?);
             }
         }
         Ok(())

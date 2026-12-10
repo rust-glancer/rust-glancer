@@ -12,7 +12,7 @@ use rg_tt::{
     tt::{Delimiter, DelimiterKind, TokenTree},
 };
 
-use crate::{ExpanderDefinition, ExpanderNote, ReadRole, ReadRoleKind};
+use crate::{ExpanderDefinition, ExpanderInputRead, ExpanderInputReadKind, ExpanderNote};
 
 const TEST_PACKAGE: u32 = 1;
 const OWNER: u32 = 1;
@@ -57,14 +57,14 @@ impl TestInput<'_> {
         ))
     }
 
-    pub(super) fn role_spelling(&self, role: &ReadRole) -> Result<String> {
+    pub(super) fn role_spelling(&self, role: &ExpanderInputRead) -> Result<String> {
         let role_name = match role.kind {
-            ReadRoleKind::Parameter => "parameter",
-            ReadRoleKind::ModulePath => "module",
-            ReadRoleKind::ValuePath => "value",
-            ReadRoleKind::TypePath => "type_path",
-            ReadRoleKind::Expr => "expr",
-            ReadRoleKind::Type => "ty",
+            ExpanderInputReadKind::Parameter => "parameter",
+            ExpanderInputReadKind::ModulePath => "module",
+            ExpanderInputReadKind::ValuePath => "value",
+            ExpanderInputReadKind::TypePath => "type_path",
+            ExpanderInputReadKind::Expr => "expr",
+            ExpanderInputReadKind::Type => "ty",
         };
         // Compare the caller's spelling. The matcher may wrap fragments in invisible
         // delimiters or add parentheses to preserve their precedence.

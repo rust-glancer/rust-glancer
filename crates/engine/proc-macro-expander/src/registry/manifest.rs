@@ -12,7 +12,7 @@ use toml_edit::{ArrayOfTables, Document, Item, TableLike};
 
 use super::{
     files::Files,
-    requirements::{PackageIdentity, PackageSource, Requirements},
+    requirements::{PackageSource, ProcMacroPackage, Requirements},
 };
 use crate::{ExpanderDefinition, ExpanderDocumentation, descriptions::DescriptionNames};
 
@@ -44,7 +44,7 @@ impl BundlePackage {
         })
     }
 
-    pub(super) fn matches(&self, workspace: &Path, package: &PackageIdentity<'_>) -> bool {
+    pub(super) fn matches(&self, workspace: &Path, package: &ProcMacroPackage<'_>) -> bool {
         self.name == package.name
             && self.source.matches(workspace, package)
             && self.requirements.matches(package)

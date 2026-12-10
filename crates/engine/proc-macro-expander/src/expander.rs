@@ -14,7 +14,7 @@ use rg_tt::{
 };
 
 use crate::{
-    BodyExpansionSyntax, ExpanderDefinition, ExpanderNote, ReadRole,
+    ExpanderBodySyntax, ExpanderDefinition, ExpanderInputRead, ExpanderNote,
     descriptions::DescriptionNames, language::Arm, reads::ParsedReads, tokens,
 };
 
@@ -71,7 +71,7 @@ pub struct ExpanderOutput {
     /// A known expansion may be empty, as when a derive contributes no items.
     /// A function-like rule that returns `unknown` leaves this as `None`.
     pub output: Option<TopSubtree>,
-    pub reads: Vec<ReadRole>,
+    pub reads: Vec<ExpanderInputRead>,
     pub notes: Vec<ExpanderNote>,
     /// An attribute arm that returns its captured item unchanged can leave the original
     /// declaration in place. This keeps its parameters and body in their written scopes.
@@ -175,13 +175,13 @@ impl ProcExpander {
         site: Span,
         cfg: Option<CfgEvaluator<'_>>,
         position: ExpansionParseKind,
-    ) -> Result<Option<BodyExpansionSyntax>> {
+    ) -> Result<Option<ExpanderBodySyntax>> {
         if let Some(expanded) = self.expand(ExpanderInput::Function(input), site, cfg)?
-            && let Some(syntax) = BodyExpansionSyntax::from_expansion(expanded, site, position)
+            && let Some(syntax) = ExpanderBodySyntax::from_expansion(expanded, site, position)
         {
             return Ok(Some(syntax));
         }
 
-        BodyExpansionSyntax::recover_member(self, input, site, cfg, position)
+        ExpanderBodySyntax::recover_member(self, input, site, cfg, position)
     }
 }

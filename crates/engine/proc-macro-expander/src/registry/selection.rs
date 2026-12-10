@@ -10,7 +10,7 @@ use rg_text::Name;
 use toml_edit::TableLike;
 
 use super::{
-    PackageIdentity, Registry,
+    ProcExpanderRegistry, ProcMacroPackage,
     files::Files,
     manifest::{BundleManifest, BundleManifestHeader, check_keys, string},
     requirements::PackageSource,
@@ -46,10 +46,10 @@ impl DisabledExport {
     }
 }
 
-impl Registry {
+impl ProcExpanderRegistry {
     /// Earlier sources supply their exports first. If two bundles in the same source
     /// match an export that still needs a rule, the workspace reports the conflict.
-    pub fn select(&self, package: PackageIdentity<'_>) -> Result<Vec<SelectedExpander>> {
+    pub fn select(&self, package: ProcMacroPackage<'_>) -> Result<Vec<SelectedExpander>> {
         let disabled: Vec<_> = self
             .disables
             .iter()
@@ -78,7 +78,7 @@ impl Registry {
 
     fn select_source<'a>(
         &self,
-        package: PackageIdentity<'_>,
+        package: ProcMacroPackage<'_>,
         bundles: impl Iterator<Item = (&'a Files, &'a str)>,
         disabled: &[&DisabledExport],
         selected: &mut BTreeMap<(ProcMacroKind, Name), SelectedExpander>,

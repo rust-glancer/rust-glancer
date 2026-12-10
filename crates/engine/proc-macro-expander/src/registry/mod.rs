@@ -1,9 +1,9 @@
 //! Finding the expanders that apply to a Cargo workspace.
 //!
 //! A bundle describes macros exported by one Cargo package and the versions it
-//! supports. A registry index groups these bundles by package name. Given the
-//! [`PackageIdentity`] that Cargo resolved, [`Registry::select`] chooses the
-//! applicable rule for each export.
+//! supports. A registry index groups these bundles by package name.
+//! [`ProcExpanderRegistry::select`] uses the resolved [`ProcMacroPackage`] to
+//! choose a rule for each supported export.
 
 use std::{
     fs, io,
@@ -20,7 +20,7 @@ use self::{
     selection::DisabledExport,
     snapshot::Snapshot,
 };
-pub use self::{requirements::PackageIdentity, selection::SelectedExpander};
+pub use self::{requirements::ProcMacroPackage, selection::SelectedExpander};
 
 mod bundle;
 mod expander_tests;
@@ -32,21 +32,21 @@ mod snapshot;
 #[cfg(test)]
 mod tests;
 
-pub const CONFIG_PATH: &str = ".rust-glancer/proc-macros.toml";
+const CONFIG_PATH: &str = ".rust-glancer/proc-macros.toml";
 
 /// The expander sources and overrides available to one workspace.
 ///
 /// Lookup starts with individual bundles supplied by the workspace, then visits
 /// its configured registries in order. The registry shipped with Rust Glancer
 /// supplies the remaining exports. A workspace can disable an export across all sources.
-pub struct Registry {
+pub struct ProcExpanderRegistry {
     workspace: PathBuf,
     bundles: Vec<Files>,
     registries: Vec<Snapshot>,
     disables: Vec<DisabledExport>,
 }
 
-impl Registry {
+impl ProcExpanderRegistry {
     /// Open the registry indexes once during workspace loading. A workspace with no
     /// `.rust-glancer/proc-macros.toml` uses the shipped registry on its own.
     /// [`Self::select`] reads the relevant bundle manifests when a package is known.

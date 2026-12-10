@@ -7,7 +7,7 @@ use cargo_metadata::semver::Version;
 use rg_cfg_eval::CfgOptions;
 use test_fixture::{CrateFixture, fixture_crate};
 
-use crate::registry::{CONFIG_PATH, PackageIdentity, Registry, SelectedExpander};
+use crate::registry::{CONFIG_PATH, ProcExpanderRegistry, ProcMacroPackage, SelectedExpander};
 
 pub(super) struct RegistryFixture(CrateFixture);
 
@@ -75,18 +75,19 @@ rules = "rules.rge"
     }
 
     /// Reload from disk so selection sees edits made since the previous query.
-    pub(super) fn load(&self) -> Registry {
-        Registry::load(&self.path("")).expect("fixture registry configuration should be valid")
+    pub(super) fn load(&self) -> ProcExpanderRegistry {
+        ProcExpanderRegistry::load(&self.path(""))
+            .expect("fixture registry configuration should be valid")
     }
 }
 
 pub(super) fn select(
-    registry: &Registry,
+    registry: &ProcExpanderRegistry,
     name: &str,
     version: &str,
     source: &str,
 ) -> anyhow::Result<Vec<SelectedExpander>> {
-    registry.select(PackageIdentity {
+    registry.select(ProcMacroPackage {
         name,
         version: &Version::parse(version).expect("fixture uses a Cargo version"),
         source: Some(source),

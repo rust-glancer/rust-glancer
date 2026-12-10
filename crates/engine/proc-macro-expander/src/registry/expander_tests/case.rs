@@ -11,7 +11,7 @@ use toml_edit::{Item, Table};
 use super::input::TestInput;
 use crate::{
     ExpanderDefinition, ExpanderInput, ProcExpander,
-    registry::{PackageIdentity, bundle::CheckedBundle, requirements::PackageSource},
+    registry::{ProcMacroPackage, bundle::CheckedBundle, requirements::PackageSource},
 };
 
 /// A test case gives one macro invocation and the result its expander should
@@ -50,7 +50,7 @@ impl TestCase<'_> {
             ),
         };
         let package = &bundle.package.name;
-        let identity = PackageIdentity {
+        let identity = ProcMacroPackage {
             name: package,
             version: &version,
             source: cargo_source,

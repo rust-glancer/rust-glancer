@@ -15,7 +15,7 @@ use crate::{ExpanderDescriptionId, descriptions::DescriptionNames};
 /// The references and editor notes described by one expanded `reads` clause.
 #[derive(Default)]
 pub(crate) struct ParsedReads {
-    pub(crate) roles: Vec<ReadRole>,
+    pub(crate) roles: Vec<ExpanderInputRead>,
     pub(crate) notes: Vec<ExpanderNote>,
 }
 
@@ -47,7 +47,7 @@ impl ParsedReads {
             } else {
                 reads
                     .roles
-                    .push(ReadRole::parse(name.sym.as_str(), args, site)?);
+                    .push(ExpanderInputRead::parse(name.sym.as_str(), args, site)?);
             }
         }
         Ok(reads)
@@ -58,7 +58,7 @@ impl ParsedReads {
 /// carries an ordinary Rust type. In `path_in_string("crate::Row", type)` the
 /// tokens come from a string literal and `type` tells us how to look up `Row`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ReadRoleKind {
+pub enum ExpanderInputReadKind {
     Parameter,
     Expr,
     Type,
@@ -71,23 +71,23 @@ pub enum ReadRoleKind {
 /// `expr($value)` can carry the tokens of `request.uri` back to body lowering,
 /// where the caller's local variable `request` is in scope.
 #[derive(Debug)]
-pub struct ReadRole {
-    pub kind: ReadRoleKind,
+pub struct ExpanderInputRead {
+    pub kind: ExpanderInputReadKind,
     pub tokens: TopSubtree,
 }
 
-impl ReadRole {
+impl ExpanderInputRead {
     fn parse(name: &str, mut args: TtIter<'_>, site: Span) -> Result<Self> {
         let (kind, payload) = match name {
-            "expr" => (ReadRoleKind::Expr, args.remaining()),
-            "ty" => (ReadRoleKind::Type, args.remaining()),
+            "expr" => (ExpanderInputReadKind::Expr, args.remaining()),
+            "ty" => (ExpanderInputReadKind::Type, args.remaining()),
             "parameter" => {
                 let value = args.remaining();
                 args.expect_ident()
                     .ok()
                     .context("expected a parameter name")?;
                 anyhow::ensure!(args.is_empty(), "expected one parameter");
-                (ReadRoleKind::Parameter, value)
+                (ExpanderInputReadKind::Parameter, value)
             }
             "path_in_string" => {
                 let start = args.savepoint();
@@ -105,9 +105,9 @@ impl ReadRole {
                     .sym
                     .as_str()
                 {
-                    "module" => ReadRoleKind::ModulePath,
-                    "type" => ReadRoleKind::TypePath,
-                    "value" => ReadRoleKind::ValuePath,
+                    "module" => ExpanderInputReadKind::ModulePath,
+                    "type" => ExpanderInputReadKind::TypePath,
+                    "value" => ExpanderInputReadKind::ValuePath,
                     _ => anyhow::bail!("unknown string path namespace"),
                 };
                 anyhow::ensure!(args.is_empty(), "unexpected path role argument");

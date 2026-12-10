@@ -3,7 +3,7 @@ mod utils;
 use std::{fmt::Write as _, fs};
 
 use self::utils::{RegistryFixture, export_names, select};
-use crate::registry::{CONFIG_PATH, Registry, SelectedExpander};
+use crate::registry::{CONFIG_PATH, ProcExpanderRegistry, SelectedExpander};
 
 const PROVIDER_SELECTOR: &str = r#"
 package = "provider"
@@ -129,14 +129,14 @@ derive_more-impl = ["ctor"]
     fixture.derive_bundle("private/ctor", "derive_more-impl", "Constructor");
 
     let selected = || {
-        let registry = Registry::load(&fixture.path("consumer")).unwrap();
+        let registry = ProcExpanderRegistry::load(&fixture.path("consumer")).unwrap();
         select(&registry, "derive_more-impl", "2.2.0", "crates-io").unwrap()
     };
     let shipped = selected();
     assert!(export_names(&shipped).contains(&"Constructor"));
     assert!(export_names(&shipped).contains(&"From"));
 
-    Registry::pack(
+    ProcExpanderRegistry::pack(
         &fixture.path("private"),
         &fixture.path("consumer/.rust-glancer/central.rgpack"),
     )
@@ -277,7 +277,7 @@ provider = ["one", "two"]
     ] {
         write("one", left, req_left);
         write("two", right, req_right);
-        let result = Registry::pack(&root, &fixture.path("registry.rgpack"));
+        let result = ProcExpanderRegistry::pack(&root, &fixture.path("registry.rgpack"));
         if let Some(version) = conflict {
             let error = result.unwrap_err().to_string();
             assert!(
@@ -309,7 +309,8 @@ provider = ["one", "two"]
         fixture.write(&path, fixture.read(&path).replace("crates-io", source));
     }
 
-    let error = Registry::pack(&fixture.path(""), &fixture.path("registry.rgpack")).unwrap_err();
+    let error = ProcExpanderRegistry::pack(&fixture.path(""), &fixture.path("registry.rgpack"))
+        .unwrap_err();
     assert!(
         error
             .to_string()
@@ -367,7 +368,7 @@ contains = ["1"]
     );
     let root = fixture.path("");
 
-    let error = format!("{:#}", Registry::check(&root, &[]).unwrap_err());
+    let error = format!("{:#}", ProcExpanderRegistry::check(&root, &[]).unwrap_err());
     assert!(
         error.contains("expanders/provider/v1") && error.contains("untested exports"),
         "{error}"
@@ -387,7 +388,7 @@ input = ""
 contains = ["structGenerated;"]
 "#,
     );
-    assert_eq!(Registry::check(&root, &[]).unwrap(), 2);
+    assert_eq!(ProcExpanderRegistry::check(&root, &[]).unwrap(), 2);
 }
 
 #[test]
@@ -414,10 +415,13 @@ contains = ["structMade;"]
     fixture.write("broken/rules.rge", "invalid rule");
 
     let root = fixture.path("");
-    assert_eq!(Registry::check(&root, &["good".into()]).unwrap(), 1);
+    assert_eq!(
+        ProcExpanderRegistry::check(&root, &["good".into()]).unwrap(),
+        1
+    );
     for error in [
-        Registry::check(&root, &[]).unwrap_err(),
-        Registry::pack(&root, &fixture.path("registry.rgpack")).unwrap_err(),
+        ProcExpanderRegistry::check(&root, &[]).unwrap_err(),
+        ProcExpanderRegistry::pack(&root, &fixture.path("registry.rgpack")).unwrap_err(),
     ] {
         assert!(format!("{error:#}").contains("invalid expander Broken"));
     }
@@ -426,7 +430,7 @@ contains = ["structMade;"]
 #[test]
 fn every_bundled_expander_compiles() {
     let workspace = tempfile::tempdir().unwrap();
-    let registry = Registry::load(workspace.path()).unwrap();
+    let registry = ProcExpanderRegistry::load(workspace.path()).unwrap();
     for snapshot in &registry.registries {
         snapshot.visit_checked_bundles(&[], |_, _| Ok(())).unwrap();
     }

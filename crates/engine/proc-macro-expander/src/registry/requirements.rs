@@ -16,7 +16,7 @@ use super::manifest::string_list;
 /// the derive. Its implementation lives in `serde_derive`. The registry uses
 /// the version, source and build settings of `serde_derive` to choose its rule.
 #[derive(Clone, Copy)]
-pub struct PackageIdentity<'a> {
+pub struct ProcMacroPackage<'a> {
     pub name: &'a str,
     pub version: &'a Version,
     /// `crates-io` for crates.io, Cargo's source string for other registries or Git,
@@ -50,7 +50,7 @@ impl From<&str> for PackageSource {
 }
 
 impl PackageSource {
-    pub(super) fn matches(&self, workspace: &Path, package: &PackageIdentity<'_>) -> bool {
+    pub(super) fn matches(&self, workspace: &Path, package: &ProcMacroPackage<'_>) -> bool {
         match (self, package.source) {
             (Self::Cargo(source), Some(actual)) => source == actual,
             (Self::Path(manifest), None) => workspace
@@ -102,7 +102,7 @@ impl Requirements {
         self
     }
 
-    pub(super) fn matches(&self, package: &PackageIdentity<'_>) -> bool {
+    pub(super) fn matches(&self, package: &ProcMacroPackage<'_>) -> bool {
         self.versions.iter().all(|r| r.matches(package.version))
             && self
                 .features

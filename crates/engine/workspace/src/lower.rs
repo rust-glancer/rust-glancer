@@ -5,7 +5,7 @@ use std::{
 };
 
 use rg_cfg_eval::CfgOptions;
-use rg_proc_macro_expander::registry::{PackageIdentity, Registry};
+use rg_proc_macro_expander::registry::{ProcExpanderRegistry, ProcMacroPackage};
 use rg_std::MemorySize;
 use rg_text::RustEdition;
 
@@ -116,12 +116,12 @@ impl CargoMetadataLowerer {
                 .unwrap_or_else(|_| directory.as_std_path().to_path_buf())
         });
         let lowerer = Self::new(&metadata, target_cfg, config);
-        let registry = Registry::load(&workspace_root)
+        let expander_registry = ProcExpanderRegistry::load(&workspace_root)
             .map_err(|error| WorkspaceMetadataError::ExpanderRegistry(error.into()))?;
         let mut packages = metadata
             .packages
             .into_iter()
-            .map(|package| lowerer.package(package, &registry))
+            .map(|package| lowerer.package(package, &expander_registry))
             .collect::<WorkspaceMetadataResult<Vec<_>>>()?;
 
         // Cargo build outputs are optional evidence left by a user build. Scan them while packages
@@ -175,7 +175,7 @@ impl CargoMetadataLowerer {
     fn package(
         &self,
         package: cargo_metadata::Package,
-        registry: &Registry,
+        expander_registry: &ProcExpanderRegistry,
     ) -> WorkspaceMetadataResult<Package> {
         let package_id = PackageId::from(&package.id);
         let mut cfg_options = self.target_cfg.clone();
@@ -235,8 +235,8 @@ impl CargoMetadataLowerer {
                     source.repr.as_str()
                 }
             });
-            registry
-                .select(PackageIdentity {
+            expander_registry
+                .select(ProcMacroPackage {
                     name: package.name.as_str(),
                     version: &package.version,
                     source,

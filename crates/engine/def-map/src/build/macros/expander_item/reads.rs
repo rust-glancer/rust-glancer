@@ -4,7 +4,7 @@
 use anyhow::Result;
 use rg_ir_model::{DefMapRef, ModuleId, ModuleRef, Path, Span};
 use rg_macro_runtime::{ExpansionParseKind, ExpansionSyntax};
-use rg_proc_macro_expander::{ExpanderNote, ReadRole, ReadRoleKind};
+use rg_proc_macro_expander::{ExpanderInputRead, ExpanderInputReadKind, ExpanderNote};
 use rg_source::QueryContext;
 use rg_syntax::{
     AstNode as _,
@@ -44,7 +44,7 @@ impl ItemInputSources {
         call: &ResolvedCall<'_>,
         forwards_owner: bool,
         notes: Vec<ExpanderNote>,
-        roles: Vec<ReadRole>,
+        roles: Vec<ExpanderInputRead>,
     ) -> Result<()> {
         for note in notes {
             if let Some(span) = owner.physical_token(note.token, db)? {
@@ -71,7 +71,7 @@ impl ItemInputSources {
         };
         for role in roles {
             match role.kind {
-                ReadRoleKind::Parameter => {
+                ExpanderInputReadKind::Parameter => {
                     let Some(read) = resolver.parameter(&role.tokens)? else {
                         continue;
                     };
@@ -83,28 +83,28 @@ impl ItemInputSources {
                         self.reads.push(read);
                     }
                 }
-                ReadRoleKind::Expr if forwards_function => {
+                ExpanderInputReadKind::Expr if forwards_function => {
                     self.expressions.push(body_expression(role.tokens))
                 }
-                ReadRoleKind::Expr => resolver.syntax_paths(
+                ExpanderInputReadKind::Expr => resolver.syntax_paths(
                     &role.tokens,
                     ExpansionParseKind::Expr,
                     &mut self.reads,
                 )?,
-                ReadRoleKind::Type => resolver.syntax_paths(
+                ExpanderInputReadKind::Type => resolver.syntax_paths(
                     &role.tokens,
                     ExpansionParseKind::Type,
                     &mut self.reads,
                 )?,
-                ReadRoleKind::ModulePath => resolver.string_path(
+                ExpanderInputReadKind::ModulePath => resolver.string_path(
                     &role.tokens,
                     ExpanderReadTarget::Module,
                     &mut self.reads,
                 )?,
-                ReadRoleKind::TypePath => {
+                ExpanderInputReadKind::TypePath => {
                     resolver.string_path(&role.tokens, ExpanderReadTarget::Type, &mut self.reads)?
                 }
-                ReadRoleKind::ValuePath => resolver.string_path(
+                ExpanderInputReadKind::ValuePath => resolver.string_path(
                     &role.tokens,
                     ExpanderReadTarget::Value,
                     &mut self.reads,

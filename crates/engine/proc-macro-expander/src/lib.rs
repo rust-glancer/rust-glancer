@@ -4,9 +4,9 @@
 //!
 //! A proc-macro crate can export several macros. A `.rge` file describes one of
 //! them, such as the `instrument` attribute. During workspace loading,
-//! [`registry::Registry`] selects an [`ExpanderDefinition`] for each supported
-//! export. Once a call resolves to that macro, [`ProcExpander`] matches its input
-//! against the selected rule.
+//! [`registry::ProcExpanderRegistry`] selects an [`ExpanderDefinition`] for
+//! each supported export. Once a call resolves to that macro, [`ProcExpander`]
+//! matches its input against the selected rule.
 //!
 //! For example, consider this rule for `#[instrument(skip(request))]` on a function.
 //!
@@ -28,10 +28,10 @@ use wincode::{SchemaRead, SchemaWrite};
 
 use self::descriptions::DescriptionNames;
 pub use self::{
-    body::BodyExpansionSyntax,
+    body::ExpanderBodySyntax,
     descriptions::{ExpanderDescriptionId, ExpanderDocumentation},
     expander::{ExpanderInput, ExpanderOutput, ProcExpander},
-    reads::{ExpanderNote, ReadRole, ReadRoleKind},
+    reads::{ExpanderInputRead, ExpanderInputReadKind, ExpanderNote},
 };
 
 mod body;
