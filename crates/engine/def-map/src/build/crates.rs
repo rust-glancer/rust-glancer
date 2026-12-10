@@ -23,9 +23,10 @@ use rg_workspace::TargetKind;
 
 use super::{
     macros::{
-        AssociatedItemInput, AssociatedItemOwner, BangMacroCall, BangMacroCallState,
-        ItemMacroExpansion, ItemMacroInvocation, MacroCallOrigin, MacroCallSite, MacroScopeData,
-        PendingGeneratedModule, PendingInclude, PendingMacroExpansionLimitReport,
+        AssociatedItemInput, AssociatedItemOwner, BangMacroCall, BangMacroCallState, ExpanderItems,
+        ExpanderWorkBudget, ItemMacroExpansion, ItemMacroInvocation, MacroCallOrigin,
+        MacroCallSite, MacroScopeData, PendingGeneratedModule, PendingInclude,
+        PendingMacroExpansionLimitReport,
     },
     output::CrateBuildOutput,
 };
@@ -39,9 +40,6 @@ use crate::{
 /// The DefMap builder owns each module's structure, direct declarations, and resolved imports.
 /// Crate-wide context and pending macro work stay here.
 pub(crate) struct CrateBuilder {
-    pub(super) expander_work: HashMap<usize, usize>,
-    pub(super) pending_expander_items: Vec<super::macros::ExpanderItem>,
-    pub(super) expanders_in_dependencies: bool,
     pub(crate) crate_ref: CrateRef,
     pub(crate) crate_name: String,
     pub(crate) root_module: ModuleId,
@@ -61,6 +59,8 @@ pub(crate) struct CrateBuilder {
     pub(crate) member_inputs: HashMap<AssociatedItemOwner, AssociatedItemInput>,
     pub(crate) macro_scopes: MacroScopeData,
     pub(crate) macro_expansions: Vec<ItemMacroExpansion>,
+    pub(crate) expander_items: ExpanderItems,
+    pub(crate) expander_budget: ExpanderWorkBudget,
     /// Requests from the latest expansion batch, cleared after source loading.
     pub(crate) macro_source_file_requests: Vec<MacroSourceFileRequest>,
     /// Generated module declarations waiting for the project boundary to capture their files.
@@ -163,20 +163,12 @@ impl CrateBuilder {
             .expect("proc-macro root scope exists") = scope;
     }
 
-    /// Charge all descendants of the same written call together. The fixed charge bounds
-    /// the number of tiny expansions; the byte charge bounds large copies.
-    pub(crate) fn reserve_expander_work(&mut self, mut call: usize, cost: usize) -> bool {
-        while let MacroCallOrigin::Generated { parent_call } = self.macro_expansions[call].origin {
-            call = parent_call;
-        }
-        let spent = self.expander_work.entry(call).or_default();
-        *spent = spent.saturating_add(cost);
-        *spent <= 1024 * 1024
-    }
-
     pub(crate) fn push_macro_call(&mut self, call: MacroCallSite, origin: MacroCallOrigin) {
         let expansion_origin = origin.expansion_origin(&self.macro_expansions);
-        let state = if self.reserve_generated_call(origin) {
+        let state = if self
+            .expander_budget
+            .charge_generated_call(&self.macro_expansions, origin)
+        {
             BangMacroCallState::Pending
         } else {
             BangMacroCallState::RecursionLimitReached
@@ -200,7 +192,9 @@ impl CrateBuilder {
         site: TtSpan,
         origin: MacroCallOrigin,
     ) -> Option<usize> {
-        let limit_reached = !self.reserve_generated_call(origin)
+        let limit_reached = !self
+            .expander_budget
+            .charge_generated_call(&self.macro_expansions, origin)
             || origin.reaches_recursion_limit(&self.macro_expansions);
         let id = self.macro_expansions.len();
         self.macro_expansions.push(ItemMacroExpansion {
@@ -213,20 +207,6 @@ impl CrateBuilder {
             expansion_origin: ExpansionOrigin::ProcExpander,
         });
         (!limit_reached).then_some(id)
-    }
-
-    fn reserve_generated_call(&mut self, origin: MacroCallOrigin) -> bool {
-        const GENERATED_CALL_COST: usize = 4096;
-        match origin {
-            MacroCallOrigin::Generated { parent_call }
-                if self.macro_expansions[parent_call]
-                    .expansion_origin
-                    .is_from_proc_expander() =>
-            {
-                self.reserve_expander_work(parent_call, GENERATED_CALL_COST)
-            }
-            _ => true,
-        }
     }
 
     pub(crate) fn cfg_evaluator(&self) -> CfgEvaluator<'_> {

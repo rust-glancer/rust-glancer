@@ -1,10 +1,12 @@
-//! Bounds recursive item-macro expansion and records why calls were skipped.
+//! Bounds item-macro expansion and reports skipped calls.
 //!
-//! An invocation stops when its ancestry reaches the recursion limit. Other invocations keep
-//! running. Once construction settles, collect only the stopped calls into a bounded report with
-//! one ancestry example per macro identity.
+//! An invocation stops when its ancestry reaches the recursion limit. Calls from expander output
+//! also share a work budget. Once construction settles, collect the skipped calls into a bounded
+//! report with one ancestry example per macro identity.
 
 use std::collections::HashMap;
+
+use rg_macro_runtime::ExpansionSyntax;
 
 use super::{BangMacroCallState, ItemMacroExpansion, ItemMacroInvocation, MacroCallOrigin};
 use crate::MacroExpansionLimitGroup;
@@ -13,6 +15,61 @@ use crate::MacroExpansionLimitGroup;
 // cap high enough for real nested expansions while still bounding broken projects.
 // TODO: Honor crate-level `#![recursion_limit]` attributes.
 pub(crate) const MAX_MACRO_EXPANSION_DEPTH: usize = 128;
+
+/// Work spent on expander output during one crate build.
+///
+/// Start a separate budget for each original written call. Calls descended from it share that
+/// budget, even when they pass through a declarative macro. Charging for output bytes bounds
+/// large expansions. A fixed charge per generated call also bounds batches of tiny calls.
+#[derive(Default)]
+pub(crate) struct ExpanderWorkBudget {
+    spent_by_root: HashMap<usize, usize>,
+}
+
+impl ExpanderWorkBudget {
+    const WORK_LIMIT: usize = 1024 * 1024;
+    const GENERATED_CALL_COST: usize = 4096;
+
+    pub(crate) fn charge_generated_call(
+        &mut self,
+        expansions: &[ItemMacroExpansion],
+        origin: MacroCallOrigin,
+    ) -> bool {
+        match origin {
+            MacroCallOrigin::Generated { parent_call }
+                if expansions[parent_call]
+                    .expansion_origin
+                    .is_from_proc_expander() =>
+            {
+                self.charge(expansions, parent_call, Self::GENERATED_CALL_COST)
+            }
+            _ => true,
+        }
+    }
+
+    pub(crate) fn charge_output(
+        &mut self,
+        expansions: &[ItemMacroExpansion],
+        call: usize,
+        expansion: &ExpansionSyntax,
+    ) -> bool {
+        if !expansion.origin.is_from_proc_expander() {
+            return true;
+        }
+        let bytes = u32::from(expansion.parse.syntax_node().text_range().len()) as usize;
+        self.charge(expansions, call, bytes)
+    }
+
+    fn charge(&mut self, expansions: &[ItemMacroExpansion], mut call: usize, cost: usize) -> bool {
+        while let MacroCallOrigin::Generated { parent_call } = expansions[call].origin {
+            call = parent_call;
+        }
+        // Keep a failed charge in the total so smaller descendants also stop.
+        let spent = self.spent_by_root.entry(call).or_default();
+        *spent = spent.saturating_add(cost);
+        *spent <= Self::WORK_LIMIT
+    }
+}
 
 /// Bounded diagnostic assembled from invocations stopped by the recursion limit.
 ///

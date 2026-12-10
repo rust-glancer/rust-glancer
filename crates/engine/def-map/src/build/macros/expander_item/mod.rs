@@ -9,7 +9,7 @@
 //! the collector can retry when another macro generates a missing import. Associated item
 //! collection and body lowering use the same evaluator.
 
-use std::sync::Arc;
+use std::{mem, sync::Arc};
 
 use anyhow::Result;
 use rg_ir_model::{CrateRef, ModuleId, ModuleRef, ProcMacroKind};
@@ -33,6 +33,58 @@ mod calls;
 mod evaluation;
 pub(super) mod owner;
 mod reads;
+
+/// Items waiting for attribute or derive expansion during module collection.
+///
+/// The package graph gives us a fast check before we queue anything. An expander may be
+/// reachable through a dependency or through the package's own proc-macro library. We still
+/// look up each queued item's macro names against the scope in which it appears.
+pub(crate) struct ExpanderItems {
+    may_have_expanders: bool,
+    pending: Vec<ExpanderItem>,
+}
+
+impl ExpanderItems {
+    pub(crate) fn new(may_have_expanders: bool) -> Self {
+        Self {
+            may_have_expanders,
+            pending: Vec::new(),
+        }
+    }
+
+    /// An attribute takes precedence when the same item also has derives. It can replace
+    /// the item before any of those derives get to run.
+    pub(crate) fn kind_for(&self, item: &ItemNode) -> Option<ExpanderItemKind> {
+        if !self.may_have_expanders {
+            return None;
+        }
+        if item.has_macro_attribute {
+            Some(ExpanderItemKind::Attribute)
+        } else if item.has_derive_calls() {
+            Some(ExpanderItemKind::Derive)
+        } else {
+            None
+        }
+    }
+
+    pub(crate) fn push(&mut self, item: ExpanderItem) {
+        self.pending.push(item);
+    }
+
+    /// Leave an empty list for any new items discovered while this batch is processed.
+    pub(crate) fn take_pending(&mut self) -> Vec<ExpanderItem> {
+        mem::take(&mut self.pending)
+    }
+
+    /// Put waiting items behind any new items queued during the batch.
+    pub(crate) fn requeue(&mut self, waiting: Vec<ExpanderItem>) {
+        self.pending.extend(waiting);
+    }
+
+    pub(crate) fn has_pending(&self) -> bool {
+        !self.pending.is_empty()
+    }
+}
 
 /// How module collection treats an item while its expanders are pending.
 #[derive(Clone, Copy, PartialEq, Eq)]

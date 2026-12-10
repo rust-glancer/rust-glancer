@@ -33,11 +33,11 @@ pub(super) use self::{
     },
     builtin_derive::BuiltinDeriveExpansion,
     expand::expand_expansion_attempts,
-    expander_item::{ExpanderItem, ExpanderItemKind},
+    expander_item::{ExpanderItem, ExpanderItemKind, ExpanderItems},
     generated::{
         GeneratedOrigin, PendingGeneratedModule, PendingInclude, apply_pending_macro_source_files,
     },
-    limits::{MAX_MACRO_EXPANSION_DEPTH, PendingMacroExpansionLimitReport},
+    limits::{ExpanderWorkBudget, MAX_MACRO_EXPANSION_DEPTH, PendingMacroExpansionLimitReport},
     textual_scope::TextualMacroScopes,
 };
 

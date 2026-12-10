@@ -247,15 +247,8 @@ impl<'a> DeclarationCollector<'a> {
             // A derive adds items beside its owner, so the written item can enter scope
             // now. An attribute can replace it entirely, so wait for macro resolution
             // before publishing a name the replacement might remove.
-            if self.state.expanders_in_dependencies
-                && (item.has_macro_attribute || item.has_derive_calls())
-            {
-                let kind = if item.has_macro_attribute {
-                    ExpanderItemKind::Attribute
-                } else {
-                    ExpanderItemKind::Derive
-                };
-                self.state.pending_expander_items.push(ExpanderItem {
+            if let Some(kind) = self.state.expander_items.kind_for(&item) {
+                self.state.expander_items.push(ExpanderItem {
                     module,
                     source,
                     order: order.clone(),

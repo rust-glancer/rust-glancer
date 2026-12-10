@@ -151,6 +151,65 @@ fn attribute_with_invalid_output_keeps_the_written_item() {
 }
 
 #[test]
+fn generated_module_macro_branches_share_the_expander_budget() {
+    // Each branch fits on its own. Two branches from the same attribute exhaust its budget.
+    let source = r#"
+macro_rules! empty {
+    () => {};
+}
+macro_rules! declare {
+    ($name:ident) => { pub struct $name; };
+}
+macro_rules! branch {
+    ($name:ident, $leaf:ident) => {
+        pub struct $name;
+        /* sibling calls */
+        declare!($leaf);
+    };
+}
+
+#[provider::observe(batch)]
+mod Crowded {}
+
+#[provider::observe(single)]
+mod Independent {}
+"#
+    .replace("/* sibling calls */", &"empty!();\n".repeat(160));
+    let fixture = HostFixture::build(&attribute_fixture_spec(
+        r#"
+macro_rules! observe {
+    attr(batch) ($item:item) => {
+        branch!(FirstBranch, FirstLeaf);
+        branch!(SecondBranch, SecondLeaf);
+    };
+    attr(single) ($item:item) => {
+        branch!(SingleBranch, SingleLeaf);
+    };
+}
+"#,
+        &source,
+    ));
+
+    fixture.check(
+        &[
+            HostObservation::workspace_symbols("SecondBranch"),
+            HostObservation::workspace_symbols("SecondLeaf"),
+            HostObservation::workspace_symbols("SingleLeaf"),
+        ],
+        expect![[r#"
+            workspace symbols `SecondBranch`
+            - struct SecondBranch @ consumer[lib] src/lib.rs
+
+            workspace symbols `SecondLeaf`
+            - <none>
+
+            workspace symbols `SingleLeaf`
+            - struct SingleLeaf @ consumer[lib] src/lib.rs
+        "#]],
+    );
+}
+
+#[test]
 fn forwarding_attribute_is_removed_before_the_next_rule_replaces_the_item() {
     let fixture = HostFixture::build(&attribute_fixture_spec(
         r#"

@@ -77,12 +77,11 @@ impl GeneratedOrigin {
         // Collection needs parsed declarations. Extra checks on literals and function bodies
         // belong to diagnostics; they should not reject the expansion's declarations.
         let expansion_origin = expansion.origin;
-        if expansion_origin.is_from_proc_expander()
-            && !state.reserve_expander_work(
-                self.parent_call,
-                u32::from(expansion.parse.syntax_node().text_range().len()) as usize,
-            )
-        {
+        if !state.expander_budget.charge_output(
+            &state.macro_expansions,
+            self.parent_call,
+            &expansion,
+        ) {
             return Ok(false);
         }
         let errors = expansion.parse.parse_errors();

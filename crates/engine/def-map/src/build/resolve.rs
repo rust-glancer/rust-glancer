@@ -109,7 +109,7 @@ where
         let mut retry = Vec::new();
         let mut declarations_changed = false;
         // Try attributes and derives with the refreshed imports before resolving bang calls.
-        for item in mem::take(&mut state.pending_expander_items) {
+        for item in state.expander_items.take_pending() {
             sources.check_cancelled()?;
             let Some((node, origin_source)) = state.source_item(sources.trees(), item.source)?
             else {
@@ -147,7 +147,7 @@ where
             )?;
         }
         // New items queued by these expansions get the next turn before the waiting owners.
-        state.pending_expander_items.extend(retry);
+        state.expander_items.requeue(retry);
         if declarations_changed {
             continue;
         }
@@ -166,7 +166,7 @@ where
         // item enter scope, then retry imports before falling back to any others.
         let mut scope_item_collected = false;
         let mut remaining = Vec::new();
-        for item in mem::take(&mut state.pending_expander_items) {
+        for item in state.expander_items.take_pending() {
             sources.check_cancelled()?;
             let Some((node, origin_source)) = state.source_item(sources.trees(), item.source)?
             else {
@@ -196,7 +196,7 @@ where
             )?;
         }
         if scope_item_collected {
-            state.pending_expander_items.extend(remaining);
+            state.expander_items.requeue(remaining);
             continue;
         }
 
@@ -349,7 +349,7 @@ fn expand_bang_batch<E: CrateResolutionEnv + MacroDefinitionEnv>(
             // Newly loaded calls can run in the rest of this burst; imports refresh when the
             // burst drains or yields, before unresolved calls are retried.
             needs_import_refresh = true;
-            if !state.pending_expander_items.is_empty() {
+            if state.expander_items.has_pending() {
                 break;
             }
             next_scan_start = Some(call_count_before_apply);
@@ -357,7 +357,7 @@ fn expand_bang_batch<E: CrateResolutionEnv + MacroDefinitionEnv>(
         }
 
         if declarations_changed {
-            if !state.pending_expander_items.is_empty() {
+            if state.expander_items.has_pending() {
                 break;
             }
             // Direct calls can continue within this burst. Generated imports participate
