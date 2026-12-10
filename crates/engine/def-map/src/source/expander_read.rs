@@ -4,18 +4,18 @@
 use std::sync::Arc;
 
 use rg_ir_model::{
-    BodySource, CrateRef, FileId, LocalDefRef, ModuleId, ModuleRef, PackageSlot, Path, Span,
+    BodySource, CrateRef, DefId, FileId, LocalDefRef, ModuleId, ModuleRef, PackageSlot, Path, Span,
 };
 use rg_macro_runtime::{ExpansionOrigin, ExpansionParseKind};
-use rg_proc_macro_expander::ExpanderNote;
-use rg_source::QueryContext;
+use rg_proc_macro_expander::{ExpanderDescriptionId, ExpanderNote};
+use rg_source::{QueryContext, ReadError};
 use rg_std::{MemorySize, Shrink};
 use rg_syntax::ast;
 use rg_tt::{Span as TtSpan, TopSubtree};
 use wincode::{SchemaRead, SchemaWrite};
 
 use crate::{
-    ExpandedBodyMacro,
+    ExpandedBodyMacro, MacroDefinitionEnv,
     body_macros::BodyMacroInputSources,
     macro_copies::{ForwardedMacroInputs, expansion_argument_origin},
 };
@@ -43,8 +43,8 @@ pub struct ExpanderInputNote {
     pub module: ModuleRef,
     pub file: FileId,
     pub span: Span,
-    pub definition: LocalDefRef,
-    pub description: usize,
+    definition: LocalDefRef,
+    description_id: ExpanderDescriptionId,
     pub target: Option<Path>,
 }
 
@@ -64,9 +64,25 @@ impl ExpanderInputNote {
             file,
             span,
             definition,
-            description: note.description,
+            description_id: note.description_id,
             target,
         }
+    }
+
+    /// The defining macro selects the bundle. Read its Markdown only when the editor asks
+    /// for this note, so cached notes can still show updated wording.
+    pub fn documentation(
+        &self,
+        db: &QueryContext<'_>,
+        definitions: &impl MacroDefinitionEnv,
+    ) -> Result<Option<String>, ReadError> {
+        let Some(definition) = definitions.macro_definition_view(DefId::Local(self.definition))?
+        else {
+            return Ok(None);
+        };
+        definition
+            .expander_documentation(db, self.description_id)
+            .map_err(ReadError::Query)
     }
 
     /// Item bang macros can receive tokens forwarded through another declarative macro.

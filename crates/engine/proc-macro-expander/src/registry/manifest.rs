@@ -4,6 +4,7 @@
 use std::{collections::BTreeSet, path::Path, sync::Arc};
 
 use anyhow::{Context as _, Result};
+use rg_arena::Arena;
 use rg_ir_model::ProcMacroKind;
 use rg_macro_expand::expander_limits::MAX_BYTES;
 use rg_text::{Name, RustEdition};
@@ -13,7 +14,7 @@ use super::{
     files::Files,
     requirements::{PackageIdentity, PackageSource, Requirements},
 };
-use crate::ExpanderDefinition;
+use crate::{ExpanderDefinition, ExpanderDocumentation, descriptions::DescriptionNames};
 
 /// The package and settings a bundle covers before per-export requirements.
 pub(super) struct BundlePackage {
@@ -87,8 +88,8 @@ pub(super) struct BundleManifest {
     pub(super) package: BundlePackage,
     language: String,
     pub(super) edition: RustEdition,
-    pub(super) description_names: Arc<Vec<String>>,
-    pub(super) documentation: Arc<Vec<String>>,
+    description_names: Arc<DescriptionNames>,
+    pub(super) documentation: Arc<ExpanderDocumentation>,
     pub(super) macros: Vec<MacroEntry>,
 }
 
@@ -159,20 +160,19 @@ impl BundleManifest {
             _ => anyhow::bail!("unknown Rust edition"),
         };
 
-        // Both columns follow manifest order. Editing only the Markdown can
-        // update hover without invalidating expansions that recorded the indices.
-        let mut description_names = Vec::new();
-        let mut documentation = Vec::new();
+        let mut descriptions = Vec::new();
         if let Some(value) = table.get("descriptions") {
             for (key, value) in value.as_table().context("expected [descriptions]")?.iter() {
                 let markdown = value
                     .as_str()
                     .context("description must be Markdown text")?;
                 anyhow::ensure!(!markdown.trim().is_empty(), "empty description {key}");
-                description_names.push(key.to_owned());
-                documentation.push(markdown.to_owned());
+                descriptions.push((key.to_owned(), markdown.to_owned()));
             }
         }
+        // Split the rows in manifest order so each name and its Markdown get the same ID.
+        // Expansion depends on the names. Hover can load the wording separately.
+        let (description_names, documentation) = descriptions.into_iter().unzip();
 
         let mut macros = Vec::new();
         let mut seen = BTreeSet::new();
@@ -202,8 +202,8 @@ impl BundleManifest {
             package,
             language,
             edition,
-            description_names: Arc::new(description_names),
-            documentation: Arc::new(documentation),
+            description_names: Arc::new(DescriptionNames::from_vec(description_names)),
+            documentation: Arc::new(ExpanderDocumentation(Arena::from_vec(documentation))),
             macros,
         })
     }

@@ -7,7 +7,9 @@ use rg_syntax::{SourceFile, TextRange, TextSize};
 use rg_text::RustEdition;
 use rg_tt::{Edition, Span, TopSubtree, span::ExpanderInputSource, syntax_bridge, tt::TokenTree};
 
-use crate::{ExpanderDefinition, ExpanderInput, ExpanderOutput, ProcExpander};
+use crate::{
+    ExpanderDefinition, ExpanderInput, ExpanderOutput, ProcExpander, descriptions::DescriptionNames,
+};
 
 const ARGUMENTS: u32 = 1;
 const OWNER: u32 = 2;
@@ -21,7 +23,7 @@ pub(super) enum Invocation<'a> {
 #[derive(Debug)]
 pub(super) struct ExpanderFixture {
     expander: ProcExpander,
-    descriptions: Arc<Vec<String>>,
+    descriptions: Arc<DescriptionNames>,
 }
 
 impl ExpanderFixture {
@@ -31,9 +33,9 @@ impl ExpanderFixture {
             kind,
             edition: RustEdition::Edition2024,
             rules: rules.into(),
-            description_names: Arc::new(
+            description_names: Arc::new(DescriptionNames::from_vec(
                 descriptions.iter().map(|name| (*name).to_owned()).collect(),
-            ),
+            )),
         };
         Ok(Self {
             expander: ProcExpander::compile(&definition)?,
@@ -127,7 +129,7 @@ impl ExpanderFixture {
             rendered.push('\n');
         }
         for note in &result.notes {
-            write!(rendered, "note {}", self.descriptions[note.description])
+            write!(rendered, "note {}", self.descriptions[note.description_id])
                 .expect("writing to a string succeeds");
             Self::render_location(note.token, &mut rendered);
             if let Some(target) = &note.target {

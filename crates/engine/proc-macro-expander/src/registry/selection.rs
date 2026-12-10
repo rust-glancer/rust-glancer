@@ -15,13 +15,13 @@ use super::{
     manifest::{BundleManifest, BundleManifestHeader, check_keys, string},
     requirements::PackageSource,
 };
-use crate::ExpanderDefinition;
+use crate::{ExpanderDefinition, ExpanderDocumentation};
 
 /// The rule and hover documentation chosen for one macro export.
 #[derive(Debug, Clone, PartialEq, Eq, MemorySize)]
 pub struct SelectedExpander {
     pub definition: Arc<ExpanderDefinition>,
-    pub documentation: Arc<Vec<String>>,
+    pub documentation: Arc<ExpanderDocumentation>,
 }
 
 /// A workspace can turn off one export for a range of upstream Cargo versions.

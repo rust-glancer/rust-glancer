@@ -1,7 +1,7 @@
 //! Hover and navigation notes attached by an expander to tokens in its input.
 
 use rg_def_map::{DefMapQuery, ExpanderInputNote, NamespaceSet};
-use rg_ir_model::{CrateRef, DefId, FileId, Span, identity::DeclarationRef};
+use rg_ir_model::{CrateRef, FileId, Span, identity::DeclarationRef};
 use rg_syntax::{AstNode as _, algo::find_node_at_offset, ast};
 
 use super::SourceOccurrenceView;
@@ -42,8 +42,7 @@ impl<'db> SourceOccurrenceView<'_, 'db> {
         Ok(records)
     }
 
-    /// Look up the Markdown when hover asks for it. Each note identifies its description
-    /// by the defining macro and an index, so existing notes can show updated wording.
+    /// Read the Markdown for each note attached to the written token at the cursor.
     pub fn macro_note_documentation_at(
         &self,
         krate: CrateRef,
@@ -53,10 +52,7 @@ impl<'db> SourceOccurrenceView<'_, 'db> {
         let defs = DefMapQuery::new(self.db);
         let mut docs = Vec::new();
         for note in self.macro_notes_at(krate, file, offset)? {
-            if let Some(definition) = defs.macro_definition_view(DefId::Local(note.definition))?
-                && let Some(markdown) =
-                    definition.expander_documentation(self.db.queries, note.description)?
-            {
+            if let Some(markdown) = note.documentation(self.db.queries, &defs)? {
                 docs.push((note.span, markdown));
             }
         }

@@ -26,13 +26,16 @@ use rg_std::MemorySize;
 use rg_text::{Name, RustEdition};
 use wincode::{SchemaRead, SchemaWrite};
 
+use self::descriptions::DescriptionNames;
 pub use self::{
     body::BodyExpansionSyntax,
+    descriptions::{ExpanderDescriptionId, ExpanderDocumentation},
     expander::{ExpanderInput, ExpanderOutput, ProcExpander},
     reads::{ExpanderNote, ReadRole, ReadRoleKind},
 };
 
 mod body;
+mod descriptions;
 mod expander;
 mod language;
 mod reads;
@@ -50,7 +53,7 @@ pub struct ExpanderDefinition {
     /// Rust edition used to read tokens written in the rule file.
     pub edition: RustEdition,
     pub rules: String,
-    /// Names from the bundle's `[descriptions]` table. A `note` refers to a name
-    /// in the rule and keeps its index in the expansion result.
-    pub description_names: Arc<Vec<String>>,
+    /// Names from the bundle's `[descriptions]` table. A `note` resolves the name in
+    /// the rule and keeps its ID in the expansion result.
+    description_names: Arc<DescriptionNames>,
 }

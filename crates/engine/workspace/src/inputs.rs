@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use rg_cfg_eval::CfgOptions;
 use rg_ir_model::{CrateRef, PackageSlot, ProcMacroKind};
-use rg_proc_macro_expander::ExpanderDefinition;
+use rg_proc_macro_expander::{ExpanderDefinition, ExpanderDocumentation};
 use rg_std::NativeOsString;
 use rg_text::{Name, RustEdition};
 
@@ -35,7 +35,7 @@ pub struct ExpanderDefinitionInput {
     #[input(initialize = ExpanderDefinitionInput::missing)]
     definition: Option<Arc<ExpanderDefinition>>,
     #[input(initialize = ExpanderDefinitionInput::missing)]
-    documentation: Option<Arc<Vec<String>>>,
+    documentation: Option<Arc<ExpanderDocumentation>>,
 }
 
 impl ExpanderDefinitionInput {

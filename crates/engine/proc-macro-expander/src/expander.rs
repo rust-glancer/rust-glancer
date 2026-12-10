@@ -14,8 +14,8 @@ use rg_tt::{
 };
 
 use crate::{
-    BodyExpansionSyntax, ExpanderDefinition, ExpanderNote, ReadRole, language::Arm,
-    reads::ParsedReads, tokens,
+    BodyExpansionSyntax, ExpanderDefinition, ExpanderNote, ReadRole,
+    descriptions::DescriptionNames, language::Arm, reads::ParsedReads, tokens,
 };
 
 /// The tokens available to a rule at one call. A function-like macro gets the
@@ -94,7 +94,7 @@ impl ExpanderOutput {
 pub struct ProcExpander {
     kind: ProcMacroKind,
     arms: Vec<Arm>,
-    description_names: Arc<Vec<String>>,
+    description_names: Arc<DescriptionNames>,
 }
 
 impl ProcExpander {

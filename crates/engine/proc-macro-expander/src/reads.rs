@@ -10,6 +10,8 @@ use rg_tt::{
     tt::{Delimiter, DelimiterKind, TtElement, iter::TtIter},
 };
 
+use crate::{ExpanderDescriptionId, descriptions::DescriptionNames};
+
 /// The references and editor notes described by one expanded `reads` clause.
 #[derive(Default)]
 pub(crate) struct ParsedReads {
@@ -19,8 +21,8 @@ pub(crate) struct ParsedReads {
 
 impl ParsedReads {
     /// Read the clause after the rule substitutes its captures. Notes keep the
-    /// span of their input token and the index of their description in the bundle.
-    pub(crate) fn parse(tokens: &TopSubtree, description_names: &[String]) -> Result<Self> {
+    /// span of their input token and the ID of their description in the bundle.
+    pub(crate) fn parse(tokens: &TopSubtree, description_names: &DescriptionNames) -> Result<Self> {
         let mut input = tokens.iter();
         let mut reads = Self::default();
         while !input.is_empty() {
@@ -121,17 +123,21 @@ impl ReadRole {
 }
 
 /// Editor help attached to a single input token, such as `High` in `durability = High`.
-/// The span identifies the occurrence to hover. The description index selects its
+/// The span identifies the occurrence to hover. The description ID selects its
 /// Markdown from the bundle, and an optional Rust path supplies a navigation target.
 #[derive(Debug)]
 pub struct ExpanderNote {
     pub token: Span,
-    pub description: usize,
+    pub description_id: ExpanderDescriptionId,
     pub target: Option<String>,
 }
 
 impl ExpanderNote {
-    fn parse(mut args: TtIter<'_>, site: Span, description_names: &[String]) -> Result<Self> {
+    fn parse(
+        mut args: TtIter<'_>,
+        site: Span,
+        description_names: &DescriptionNames,
+    ) -> Result<Self> {
         let Some(TtElement::Leaf(token)) = args.next() else {
             anyhow::bail!("a note needs one input token")
         };
@@ -142,9 +148,9 @@ impl ExpanderNote {
             .expect_ident()
             .ok()
             .context("expected a description name")?;
-        let description = description_names
-            .iter()
-            .position(|name| name == id.sym.as_str())
+        let description_id = description_names
+            .iter_with_ids()
+            .find_map(|(description_id, name)| (name == id.sym.as_str()).then_some(description_id))
             .with_context(|| format!("unknown description {id}"))?;
         let target = if args.is_empty() {
             None
@@ -165,7 +171,7 @@ impl ExpanderNote {
         };
         Ok(Self {
             token: *token.span(),
-            description,
+            description_id,
             target,
         })
     }

@@ -9,7 +9,7 @@ use std::sync::Arc;
 use rg_ir_model::{CrateRef, LocalDefId, LocalDefRef, ProcMacroKind};
 use rg_item_tree::{BuiltinMacroKind, Documentation, MacroDefinitionItem};
 use rg_macro_runtime::DeclarativeMacroDefinition;
-use rg_proc_macro_expander::ExpanderDefinition;
+use rg_proc_macro_expander::{ExpanderDefinition, ExpanderDescriptionId};
 use rg_source::QueryContext;
 use rg_std::{MemorySize, Shrink};
 use rg_tt::TopSubtree;
@@ -215,17 +215,17 @@ impl<'a> MacroDefinitionView<'a> {
         input.definition(db)
     }
 
-    pub fn expander_documentation(
+    pub(crate) fn expander_documentation(
         self,
         db: &QueryContext<'_>,
-        description: usize,
+        description_id: ExpanderDescriptionId,
     ) -> ajika::Result<Option<String>> {
         let Some(input) = self.expander_definition_input() else {
             return Ok(None);
         };
         Ok(input
             .documentation(db)?
-            .and_then(|docs| docs.get(description).cloned()))
+            .and_then(|docs| docs.get(description_id).map(str::to_owned)))
     }
 
     fn expander_definition_input(self) -> Option<ExpanderDefinitionInput> {

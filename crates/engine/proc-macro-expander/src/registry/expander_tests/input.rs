@@ -141,7 +141,7 @@ impl TestInput<'_> {
             .context("invalid note range")?;
         Ok(format!(
             "{} {spelling}",
-            definition.description_names[note.description]
+            definition.description_names[note.description_id]
         ))
     }
 }
