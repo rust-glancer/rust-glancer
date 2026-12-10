@@ -151,6 +151,96 @@ fn attribute_with_invalid_output_keeps_the_written_item() {
 }
 
 #[test]
+fn forwarding_attribute_is_removed_before_the_next_rule_replaces_the_item() {
+    let fixture = HostFixture::build(&attribute_fixture_spec(
+        r#"
+macro_rules! observe {
+    attr(forward) ($item:item) => { $item };
+    attr(replace) (#[provider::observe(later)] pub struct Original;) => {
+        pub struct Replacement;
+    };
+    attr(later) ($item:item) => { pub struct Later; };
+}
+"#,
+        r#"
+#[provider::observe(forward)]
+#[provider::observe(replace)]
+#[provider::observe(later)]
+pub struct Original;
+"#,
+    ));
+
+    fixture.check(
+        &[
+            HostObservation::workspace_symbols("Original"),
+            HostObservation::workspace_symbols("Replacement"),
+            HostObservation::workspace_symbols("Later"),
+        ],
+        expect![[r#"
+            workspace symbols `Original`
+            - <none>
+
+            workspace symbols `Replacement`
+            - struct Replacement @ consumer[lib] src/lib.rs
+
+            workspace symbols `Later`
+            - <none>
+        "#]],
+    );
+}
+
+#[test]
+fn outer_derive_helper_is_visible_to_rules_after_its_derive() {
+    let fixture = HostFixture::build(&expander_fixture_spec(
+        "attribute",
+        r#"
+use proc_macro::TokenStream;
+
+#[proc_macro_derive(WithHelper, attributes(helper))]
+pub fn derive(_: TokenStream) -> TokenStream { TokenStream::new() }
+
+#[proc_macro_attribute]
+pub fn observe(_: TokenStream, item: TokenStream) -> TokenStream { item }
+"#,
+        r#"
+macro_rules! observe {
+    attr() (#[derive(provider::WithHelper)] pub struct Before;) => { pub struct HiddenHelper; };
+    attr() (#[derive(provider::WithHelper)] #[helper] pub struct After;) => { pub struct VisibleHelper; };
+    attr() ($item:item) => { pub struct UnexpectedInput; };
+}
+"#,
+        r#"
+use provider::observe as helper;
+
+#[helper]
+#[derive(provider::WithHelper)]
+#[provider::observe]
+pub struct Before;
+
+#[derive(provider::WithHelper)]
+#[helper]
+#[provider::observe]
+pub struct After;
+"#,
+    ));
+
+    fixture.check(
+        &[
+            HostObservation::workspace_symbols("Helper"),
+            HostObservation::workspace_symbols("UnexpectedInput"),
+        ],
+        expect![[r#"
+            workspace symbols `Helper`
+            - struct HiddenHelper @ consumer[lib] src/lib.rs
+            - struct VisibleHelper @ consumer[lib] src/lib.rs
+
+            workspace symbols `UnexpectedInput`
+            - <none>
+        "#]],
+    );
+}
+
+#[test]
 fn local_registry_edits_take_effect_on_workspace_reindex() {
     let fixture = ProjectSourceFixture::build(&attribute_fixture_spec(
         "macro_rules! observe { attr() ($m:item) => { pub struct FirstSelection; }; }",

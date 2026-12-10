@@ -1,9 +1,10 @@
-//! Resolve names that an expander recognized in its input. Each result keeps a written
-//! span so hover and navigation can find the same token in the editor.
+//! Interpret each rule's reads and notes in the scope of the written item. Each result
+//! keeps a written span so hover and navigation can find the same token in the editor.
 
 use anyhow::Result;
-use rg_ir_model::{ModuleId, Path, Span};
+use rg_ir_model::{DefMapRef, ModuleId, ModuleRef, Path, Span};
 use rg_macro_runtime::{ExpansionParseKind, ExpansionSyntax};
+use rg_proc_macro_expander::{ExpanderNote, ReadRole, ReadRoleKind};
 use rg_source::QueryContext;
 use rg_syntax::{
     AstNode as _,
@@ -15,13 +16,109 @@ use rg_tt::{
     tt::{Leaf, LitKind},
 };
 
-use super::owner::OwnerSyntax;
-use crate::{ExpanderRead, ExpanderReadTarget};
+use super::{calls::ResolvedCall, owner::OwnerSyntax};
+use crate::{
+    ExpanderInputNote, ExpanderRead, ExpanderReadTarget,
+    source::expander_read::ExpanderBodyExpression,
+};
 
-pub(super) struct InputReadResolver<'a, 'db> {
-    pub(super) owner: &'a OwnerSyntax,
-    pub(super) module: ModuleId,
-    pub(super) db: &'a QueryContext<'db>,
+/// Information for editor queries about written input tokens. The rule can describe a use
+/// here even when that token disappears from the expansion.
+#[derive(Default)]
+pub(super) struct ItemInputSources {
+    pub(super) reads: Vec<ExpanderRead>,
+    pub(super) notes: Vec<ExpanderInputNote>,
+    pub(super) expressions: Vec<ExpanderBodyExpression>,
+}
+
+impl ItemInputSources {
+    /// Record module-scope reads now and keep expression tokens that need the written body.
+    /// For example, `#[input(initialize = Input::load)]` can resolve in the module, while
+    /// `#[instrument(fields(user = request.user))]` needs the function's parameters.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn record_expansion(
+        &mut self,
+        owner: &OwnerSyntax,
+        module: ModuleRef,
+        db: &QueryContext<'_>,
+        call: &ResolvedCall<'_>,
+        forwards_owner: bool,
+        notes: Vec<ExpanderNote>,
+        roles: Vec<ReadRole>,
+    ) -> Result<()> {
+        for note in notes {
+            if let Some(span) = owner.physical_token(note.token, db)? {
+                self.notes.push(ExpanderInputNote::new(
+                    module,
+                    owner.file,
+                    span,
+                    call.definition.def_ref,
+                    note,
+                ));
+            }
+        }
+
+        let resolver = InputReadResolver {
+            owner,
+            module: module.module,
+            db,
+        };
+        let forwards_function = forwards_owner && matches!(owner.item, ast::Item::Fn(_));
+        let body_expression = |tokens: TopSubtree| ExpanderBodyExpression {
+            tokens: tokens.into(),
+            site: call.site,
+            defining_crate: call.definition.data.dollar_crate,
+        };
+        for role in roles {
+            match role.kind {
+                ReadRoleKind::Parameter => {
+                    let Some(read) = resolver.parameter(&role.tokens)? else {
+                        continue;
+                    };
+                    // In `skip(request)`, verify that `request` names a written parameter first.
+                    // A block-local function's parameters can only be found through its body.
+                    if forwards_function && matches!(module.origin, DefMapRef::Body(_)) {
+                        self.expressions.push(body_expression(role.tokens));
+                    } else {
+                        self.reads.push(read);
+                    }
+                }
+                ReadRoleKind::Expr if forwards_function => {
+                    self.expressions.push(body_expression(role.tokens))
+                }
+                ReadRoleKind::Expr => resolver.syntax_paths(
+                    &role.tokens,
+                    ExpansionParseKind::Expr,
+                    &mut self.reads,
+                )?,
+                ReadRoleKind::Type => resolver.syntax_paths(
+                    &role.tokens,
+                    ExpansionParseKind::Type,
+                    &mut self.reads,
+                )?,
+                ReadRoleKind::ModulePath => resolver.string_path(
+                    &role.tokens,
+                    ExpanderReadTarget::Module,
+                    &mut self.reads,
+                )?,
+                ReadRoleKind::TypePath => {
+                    resolver.string_path(&role.tokens, ExpanderReadTarget::Type, &mut self.reads)?
+                }
+                ReadRoleKind::ValuePath => resolver.string_path(
+                    &role.tokens,
+                    ExpanderReadTarget::Value,
+                    &mut self.reads,
+                )?,
+            }
+        }
+        Ok(())
+    }
+}
+
+struct InputReadResolver<'a, 'db> {
+    owner: &'a OwnerSyntax,
+    module: ModuleId,
+    db: &'a QueryContext<'db>,
 }
 
 impl InputReadResolver<'_, '_> {
@@ -34,9 +131,10 @@ impl InputReadResolver<'_, '_> {
         }
     }
 
-    /// A parameter name can occur inside a destructuring pattern or be the receiver.
-    /// Only record a destination when exactly one written binding matches.
-    pub(super) fn parameter(&self, tokens: &TopSubtree) -> Result<Option<ExpanderRead>> {
+    /// Link `skip(request)` to a written parameter, including a name inside `(request, _)`.
+    /// `skip(self)` can link to the receiver. Only record a destination when exactly one
+    /// written binding matches.
+    fn parameter(&self, tokens: &TopSubtree) -> Result<Option<ExpanderRead>> {
         let ast::Item::Fn(function) = &self.owner.item else {
             return Ok(None);
         };
@@ -70,7 +168,7 @@ impl InputReadResolver<'_, '_> {
 
     /// For `#[serde(with = "crate::codec")]`, record each segment at its position inside
     /// the quotes. A prefix names a module. The rule chooses the final segment's namespace.
-    pub(super) fn string_path(
+    fn string_path(
         &self,
         tokens: &TopSubtree,
         target: fn(Path) -> ExpanderReadTarget,
@@ -87,6 +185,8 @@ impl InputReadResolver<'_, '_> {
             LitKind::StrRaw(hashes) => 2 + u32::from(hashes),
             _ => return Ok(()),
         };
+        // The parsed path's byte offsets must line up with the text inside the quotes.
+        // An escape such as `\x63` would require a map from the decoded path back to the file.
         if literal.suffix_len != 0
             || literal.text().contains('\\')
             || range.len() as usize != literal.to_string().len()
@@ -135,7 +235,7 @@ impl InputReadResolver<'_, '_> {
 
     /// Item-attribute reads can resolve module paths. Skip paths inside a closure,
     /// block or match arm where a local binding could hide an outer name.
-    pub(super) fn syntax_paths(
+    fn syntax_paths(
         &self,
         tokens: &TopSubtree,
         kind: ExpansionParseKind,
@@ -181,8 +281,8 @@ impl InputReadResolver<'_, '_> {
             else {
                 continue;
             };
-            // A qualifier can name either a module or a type, as in `policy::choose`
-            // and `Policies::choose`.
+            // For `Policies::choose`, look up the prefix in the type namespace, which also
+            // contains modules. Look up the final segment as a value.
             let target = if path.syntax().parent().is_some_and(|parent| {
                 ast::Path::can_cast(parent.kind()) || ast::PathType::can_cast(parent.kind())
             }) {
