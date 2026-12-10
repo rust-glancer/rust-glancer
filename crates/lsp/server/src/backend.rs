@@ -218,7 +218,7 @@ impl LanguageServer for Backend {
             params.initialization_options.as_ref(),
             &workspace_folders,
         )
-        .map_err(|error| Error::invalid_params(error.to_string()))?;
+        .map_err(|error| Error::invalid_params(format!("{error:#}")))?;
         // Keep relative configuration paths anchored to the editor folders, then use Cargo's
         // roots for analysis and watching so a member folder shares the whole workspace's state.
         let workspace_roots = EngineRegistry::resolve_workspace_folders(&workspace_folders)

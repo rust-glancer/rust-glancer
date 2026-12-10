@@ -48,7 +48,8 @@ proc-macro = true
 //- /provider/src/lib.rs
 extern crate proc_macro;
 {provider}
-//- /.rust-glancer/proc-macros.toml
+//- /.rust-glancer/config.toml
+[proc-macros]
 bundles = ["expanders"]
 //- /expanders/bundle.toml
 format = 1
@@ -333,8 +334,8 @@ fn local_registry_edits_take_effect_on_workspace_reindex() {
     assert!(!visible(&project, "FirstSelection"));
     assert!(visible(&project, "UpdatedSelection"));
 
-    let config = fixture.path(".rust-glancer/proc-macros.toml");
-    fs::write(&config, "bundles = []\n").unwrap();
+    let config = fixture.path(".rust-glancer/config.toml");
+    fs::write(&config, "[proc-macros]\nbundles = []\n").unwrap();
     project
         .apply_changes([SavedFileChange::fs_path(config)])
         .unwrap();
@@ -366,9 +367,10 @@ fn disabling_an_incompatible_expander_allows_reindexing() {
     assert!(format!("{error:#}").contains("unsupported expander-language"));
 
     fs::write(
-        fixture.path(".rust-glancer/proc-macros.toml"),
-        r#"bundles = ["expanders"]
-[[disable]]
+        fixture.path(".rust-glancer/config.toml"),
+        r#"[proc-macros]
+bundles = ["expanders"]
+[[proc-macros.disable]]
 package = "provider"
 source = "path:provider"
 version = ">=1"

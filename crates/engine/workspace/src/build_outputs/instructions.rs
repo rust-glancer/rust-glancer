@@ -4,10 +4,10 @@
 //! the `cargo::rustc-cfg` and `cargo::rustc-env` values needed to interpret those files. Other
 //! directives are irrelevant to source indexing and are ignored.
 
-use std::{collections::BTreeMap, fs::File, io::Read as _, path::Path, str};
+use std::{collections::BTreeMap, fs::File, path::Path};
 
 use rg_cfg_eval::CfgOptions;
-use rg_std::ExpectedUnique;
+use rg_std::{ExpectedUnique, io::read_to_string_limited};
 
 use super::CargoCompileEnvVar;
 
@@ -28,24 +28,15 @@ impl BuildScriptInstructions {
     /// Build-output recovery is optional, so a missing, oversized, non-UTF-8, or unfamiliar
     /// file must not turn workspace loading into an error.
     pub(super) fn read(stdout: &Path) -> Self {
-        let Ok(file) = File::open(stdout) else {
+        let Ok(contents) = File::open(stdout)
+            .and_then(|file| read_to_string_limited(file, MAX_BUILD_OUTPUT_BYTES))
+        else {
             return Self::default();
         };
-        let mut contents = Vec::new();
-        if file
-            .take(MAX_BUILD_OUTPUT_BYTES + 1)
-            .read_to_end(&mut contents)
-            .is_err()
-            || contents.len() as u64 > MAX_BUILD_OUTPUT_BYTES
-        {
-            return Self::default();
-        }
-
-        Self::parse(&contents).unwrap_or_default()
+        Self::parse(&contents)
     }
 
-    fn parse(contents: &[u8]) -> Option<Self> {
-        let contents = str::from_utf8(contents).ok()?;
+    fn parse(contents: &str) -> Self {
         let mut recovered = Self::default();
         let mut cfg_entries = 0;
         let mut compile_env = BTreeMap::<String, ExpectedUnique<String>>::new();
@@ -98,7 +89,7 @@ impl BuildScriptInstructions {
                 })
             })
             .collect();
-        Some(recovered)
+        recovered
     }
 
     /// Returns cfg values and the compile-time environment for the attributed build-script run.
@@ -154,15 +145,14 @@ mod tests {
     #[test]
     fn parses_both_instruction_spellings_and_drops_conflicts() {
         let output = BuildScriptInstructions::parse(
-            b"cargo:rustc-cfg=generated\n\
+            "cargo:rustc-cfg=generated\n\
               cargo::rustc-cfg=mode=\"fast\"\n\
               cargo:rustc-env=FILE=one.rs\n\
               cargo::rustc-env=SAME=value\n\
               cargo:rustc-env=SAME=value\n\
               cargo:rustc-env=FILE=two.rs\n\
               cargo:rustc-link-lib=ignored\n",
-        )
-        .expect("build output should parse");
+        );
 
         assert!(output.cfg_options.contains_atom("generated"));
         assert!(output.cfg_options.contains_key_value("mode", "fast"));
@@ -180,8 +170,7 @@ mod tests {
         contents.push_str("cargo:rustc-env=KEY_0=conflicting\n");
         contents.push_str("cargo:rustc-env=BEYOND_LIMIT=ignored\n");
 
-        let output = BuildScriptInstructions::parse(contents.as_bytes())
-            .expect("bounded build output should parse");
+        let output = BuildScriptInstructions::parse(&contents);
         assert_eq!(output.compile_env.len(), super::MAX_COMPILE_ENV_VARS - 1);
         assert!(
             output
@@ -198,8 +187,7 @@ mod tests {
             contents.push_str(&format!("cargo:rustc-cfg=generated_{index}\n"));
         }
 
-        let output = BuildScriptInstructions::parse(contents.as_bytes())
-            .expect("bounded build output should parse");
+        let output = BuildScriptInstructions::parse(&contents);
         assert_eq!(output.cfg_options.atoms().len(), super::MAX_CFG_ENTRIES);
         assert!(
             !output

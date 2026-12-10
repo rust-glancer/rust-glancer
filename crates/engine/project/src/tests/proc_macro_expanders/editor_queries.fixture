@@ -57,7 +57,8 @@ fn own_target() {
     let _ = Own::$provider_constructor$new(1);
 }
 
-//- /.rust-glancer/proc-macros.toml
+//- /.rust-glancer/config.toml
+[proc-macros]
 bundles = ["expanders"]
 
 //- /expanders/bundle.toml

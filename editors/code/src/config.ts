@@ -13,6 +13,7 @@ export interface ExtensionConfig {
   readonly cfg: CfgConfig;
   readonly inlayHints: InlayHintsConfig;
   readonly cargo: CargoConfig;
+  readonly procMacros: Record<string, unknown>;
   readonly diagnostics: DiagnosticsConfig;
 }
 
@@ -78,6 +79,7 @@ export namespace ExtensionConfig {
         features: normalizeCargoFeatures(readUnknownArray(config, "cargo.features")),
         overrides: normalizeCargoOverrides(readUnknownArray(config, "cargo.overrides")),
       },
+      procMacros: readUnknownRecord(config, "procMacros"),
       diagnostics: {
         onStartup: readBoolean(config, "diagnostics.onStartup", false),
         onSave: readBoolean(config, "diagnostics.onSave", false),

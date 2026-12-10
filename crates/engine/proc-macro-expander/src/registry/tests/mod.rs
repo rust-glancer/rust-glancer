@@ -3,29 +3,24 @@ mod utils;
 use std::{fmt::Write as _, fs};
 
 use self::utils::{RegistryFixture, export_names, select};
-use crate::registry::{CONFIG_PATH, ProcExpanderRegistry, SelectedExpander};
+use crate::registry::{
+    DisabledExpander, ProcExpanderRegistry, ProcExpanderRegistryOptions, SelectedExpander,
+};
 
-const PROVIDER_SELECTOR: &str = r#"
-package = "provider"
-source = "crates-io"
-export = "Primary"
-kind = "derive"
-version = ">=2"
-"#;
+fn disable_primary() -> DisabledExpander {
+    DisabledExpander::new("provider", "crates-io", ">=2", "derive", "Primary").unwrap()
+}
 
 fn layered_registry() -> RegistryFixture {
     let fixture = RegistryFixture::new(
         r#"
-//- /.rust-glancer/proc-macros.toml
-bundles = ["local"]
-registries = ["central"]
-
 //- /central/index.toml
 format = 1
 [packages]
 provider = ["one", "two"]
 "#,
-    );
+    )
+    .with_sources(&["local"], &["central"]);
     fixture.derive_bundle("local", "provider", "Primary");
     fixture.derive_bundle("central/one", "provider", "Primary");
     fixture.derive_bundle("central/two", "provider", "Sibling");
@@ -33,24 +28,22 @@ provider = ["one", "two"]
 }
 
 fn workspace_bundle(export: &str) -> RegistryFixture {
-    let fixture = RegistryFixture::new(
-        r#"
-//- /.rust-glancer/proc-macros.toml
-bundles = ["local"]
-"#,
-    );
+    let fixture = RegistryFixture::new("").with_sources(&["local"], &[]);
     fixture.derive_bundle("local", "provider", export);
     fixture
 }
 
-fn select_provider(fixture: &RegistryFixture) -> anyhow::Result<Vec<SelectedExpander>> {
-    select(&fixture.load(), "provider", "2.1.0", "crates-io")
+fn select_provider(
+    fixture: &RegistryFixture,
+    disable: impl IntoIterator<Item = DisabledExpander>,
+) -> anyhow::Result<Vec<SelectedExpander>> {
+    select(&fixture.load(disable), "provider", "2.1.0", "crates-io")
 }
 
 #[test]
 fn bundles_apply_to_the_defining_package_version_and_source() {
     let fixture = layered_registry();
-    let registry = fixture.load();
+    let registry = fixture.load([]);
 
     for (version, source, expected) in [
         ("1.1.99", "crates-io", &[][..]),
@@ -78,12 +71,11 @@ fn workspace_rules_win_and_disables_apply_to_all_sources() {
     // The lower priority rule is unnecessary even if its file cannot be read.
     fs::remove_file(fixture.path("central/one/rules.rge")).unwrap();
 
-    let enabled = select_provider(&fixture).unwrap();
+    let enabled = select_provider(&fixture, []).unwrap();
     assert_eq!(export_names(&enabled), ["Primary", "Sibling"]);
     assert!(enabled[0].definition.rules.contains("struct Local;"));
 
-    fixture.append(CONFIG_PATH, &format!("\n[[disable]]\n{PROVIDER_SELECTOR}"));
-    let disabled = select_provider(&fixture).unwrap();
+    let disabled = select_provider(&fixture, [disable_primary()]).unwrap();
     assert_eq!(export_names(&disabled), ["Sibling"]);
 }
 
@@ -91,12 +83,15 @@ fn workspace_rules_win_and_disables_apply_to_all_sources() {
 fn raw_export_spellings_share_selection_and_configuration() {
     let fixture = workspace_bundle("r#Primary");
     assert_eq!(
-        export_names(&select_provider(&fixture).unwrap()),
+        export_names(&select_provider(&fixture, []).unwrap()),
         ["Primary"]
     );
 
-    fixture.append(CONFIG_PATH, &format!("\n[[disable]]\n{PROVIDER_SELECTOR}"));
-    assert!(select_provider(&fixture).unwrap().is_empty());
+    assert!(
+        select_provider(&fixture, [disable_primary()])
+            .unwrap()
+            .is_empty()
+    );
 }
 
 #[test]
@@ -112,7 +107,7 @@ rules = "rules.rge"
 "#,
     );
 
-    let error = select_provider(&fixture).unwrap_err();
+    let error = select_provider(&fixture, []).unwrap_err();
     assert!(format!("{error:#}").contains("duplicate export Primary"));
 }
 
@@ -128,11 +123,19 @@ derive_more-impl = ["ctor"]
     );
     fixture.derive_bundle("private/ctor", "derive_more-impl", "Constructor");
 
-    let selected = || {
-        let registry = ProcExpanderRegistry::load(&fixture.path("consumer")).unwrap();
+    let consumer = fixture.path("consumer");
+    let selected = |paths: &[&str]| {
+        let registry = ProcExpanderRegistry::load(
+            &consumer,
+            ProcExpanderRegistryOptions {
+                registries: paths.iter().map(|path| consumer.join(path)).collect(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
         select(&registry, "derive_more-impl", "2.2.0", "crates-io").unwrap()
     };
-    let shipped = selected();
+    let shipped = selected(&[]);
     assert!(export_names(&shipped).contains(&"Constructor"));
     assert!(export_names(&shipped).contains(&"From"));
 
@@ -141,7 +144,7 @@ derive_more-impl = ["ctor"]
         &fixture.path("consumer/.rust-glancer/central.rgpack"),
     )
     .unwrap();
-    assert_eq!(selected(), shipped, "the archive is not configured yet");
+    assert_eq!(selected(&[]), shipped, "the archive is not configured yet");
 
     fixture.write(
         "private/ctor/rules.rge",
@@ -149,22 +152,18 @@ derive_more-impl = ["ctor"]
     );
     let mut winners = String::new();
     for (label, paths) in [
-        ("archive only", "['.rust-glancer/central.rgpack']"),
-        ("directory only", "['../private']"),
+        ("archive only", &[".rust-glancer/central.rgpack"][..]),
+        ("directory only", &["../private"]),
         (
             "directory first",
-            "['../private', '.rust-glancer/central.rgpack']",
+            &["../private", ".rust-glancer/central.rgpack"],
         ),
         (
             "archive first",
-            "['.rust-glancer/central.rgpack', '../private']",
+            &[".rust-glancer/central.rgpack", "../private"],
         ),
     ] {
-        fixture.write(
-            "consumer/.rust-glancer/proc-macros.toml",
-            format!("registries = {paths}"),
-        );
-        let selection = selected();
+        let selection = selected(paths);
         assert_eq!(export_names(&selection), export_names(&shipped), "{label}");
         for (expander, original) in selection.iter().zip(&shipped) {
             if expander.definition.export == "Constructor" {
@@ -198,20 +197,22 @@ fn an_incompatible_export_can_be_disabled() {
     );
     fs::remove_file(fixture.path("local/rules.rge")).unwrap();
 
-    let error = select_provider(&fixture).unwrap_err();
+    let error = select_provider(&fixture, []).unwrap_err();
     assert!(format!("{error:#}").contains("unsupported expander-language"));
 
-    fixture.append(CONFIG_PATH, &format!("\n[[disable]]\n{PROVIDER_SELECTOR}"));
-    assert!(select_provider(&fixture).unwrap().is_empty());
+    assert!(
+        select_provider(&fixture, [disable_primary()])
+            .unwrap()
+            .is_empty()
+    );
 }
 
 #[test]
 fn matching_bundles_in_one_source_report_a_conflict() {
-    let fixture = layered_registry();
-    fixture.configure("registries = ['central']");
+    let fixture = layered_registry().with_sources(&[], &["central"]);
     fixture.derive_bundle("central/two", "provider", "Primary");
 
-    let error = format!("{:#}", select_provider(&fixture).unwrap_err());
+    let error = format!("{:#}", select_provider(&fixture, []).unwrap_err());
     for expected in [
         "conflicting expanders for provider::Primary",
         "central/one",
@@ -430,7 +431,7 @@ contains = ["structMade;"]
 #[test]
 fn every_bundled_expander_compiles() {
     let workspace = tempfile::tempdir().unwrap();
-    let registry = ProcExpanderRegistry::load(workspace.path()).unwrap();
+    let registry = ProcExpanderRegistry::load(workspace.path(), Default::default()).unwrap();
     for snapshot in &registry.registries {
         snapshot.visit_checked_bundles(&[], |_, _| Ok(())).unwrap();
     }

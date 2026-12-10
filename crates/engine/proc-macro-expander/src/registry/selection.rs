@@ -7,12 +7,11 @@ use cargo_metadata::semver::VersionReq;
 use rg_ir_model::ProcMacroKind;
 use rg_std::MemorySize;
 use rg_text::Name;
-use toml_edit::TableLike;
 
 use super::{
     ProcExpanderRegistry, ProcMacroPackage,
     files::Files,
-    manifest::{BundleManifest, BundleManifestHeader, check_keys, string},
+    manifest::{BundleManifest, BundleManifestHeader},
     requirements::PackageSource,
 };
 use crate::{ExpanderDefinition, ExpanderDocumentation};
@@ -25,7 +24,7 @@ pub struct SelectedExpander {
 }
 
 /// A workspace can turn off one export for a range of upstream Cargo versions.
-pub(super) struct DisabledExport {
+pub struct DisabledExpander {
     package: String,
     source: PackageSource,
     version: VersionReq,
@@ -33,15 +32,29 @@ pub(super) struct DisabledExport {
     export: Name,
 }
 
-impl DisabledExport {
-    pub(super) fn parse(table: &dyn TableLike) -> Result<Self> {
-        check_keys(table, &["package", "source", "version", "kind", "export"])?;
+impl DisabledExpander {
+    pub fn new(
+        package: &str,
+        source: &str,
+        version: &str,
+        kind: &str,
+        export: &str,
+    ) -> Result<Self> {
+        for (field, value) in [("package", package), ("source", source), ("export", export)] {
+            anyhow::ensure!(
+                !value.is_empty(),
+                "expected a non-empty {field} in the disable rule"
+            );
+        }
         Ok(Self {
-            package: string(table, "package")?.into(),
-            source: string(table, "source")?.into(),
-            version: string(table, "version")?.parse()?,
-            kind: ProcMacroKind::try_from(string(table, "kind")?)?,
-            export: string(table, "export")?.into(),
+            package: package.into(),
+            source: source.into(),
+            version: version.parse().with_context(|| {
+                format!("invalid version in disable rule for {package}::{export}")
+            })?,
+            kind: ProcMacroKind::try_from(kind)
+                .with_context(|| format!("invalid kind in disable rule for {package}::{export}"))?,
+            export: export.into(),
         })
     }
 }
@@ -80,7 +93,7 @@ impl ProcExpanderRegistry {
         &self,
         package: ProcMacroPackage<'_>,
         bundles: impl Iterator<Item = (&'a Files, &'a str)>,
-        disabled: &[&DisabledExport],
+        disabled: &[&DisabledExpander],
         selected: &mut BTreeMap<(ProcMacroKind, Name), SelectedExpander>,
     ) -> Result<()> {
         // Keep this source's claims separate so a workspace override can replace a rule

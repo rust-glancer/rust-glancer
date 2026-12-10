@@ -3,6 +3,7 @@ mod cargo;
 mod cfg;
 mod diagnostics;
 mod inlay_hints;
+mod proc_macros;
 mod sysroot;
 
 use gen_lsp_types::LspAny;
@@ -14,6 +15,7 @@ pub use self::{
     cfg::AnalysisCfgConfig,
     diagnostics::DiagnosticsConfig,
     inlay_hints::InlayHintsConfig,
+    proc_macros::{ProcMacroConfig, ProcMacroDisable},
     sysroot::SysrootDiscovery,
 };
 

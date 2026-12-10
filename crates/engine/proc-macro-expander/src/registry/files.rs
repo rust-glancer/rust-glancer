@@ -3,11 +3,12 @@
 use std::{
     collections::BTreeMap,
     fs,
-    io::{Read as _, Write as _},
+    io::Write as _,
     path::{Component, Path, PathBuf},
 };
 
 use anyhow::{Context as _, Result};
+use rg_std::io::read_to_string_limited;
 use sha2::{Digest as _, Sha256};
 use tempfile::NamedTempFile;
 
@@ -66,10 +67,7 @@ impl Files {
             file.metadata()?.is_file(),
             "expected a regular registry file"
         );
-        let mut value = String::new();
-        file.take((limit + 1) as u64).read_to_string(&mut value)?;
-        anyhow::ensure!(value.len() <= limit, "registry file is too large");
-        Ok(value)
+        Ok(read_to_string_limited(file, limit as u64)?)
     }
 
     /// Read a file relative to its bundle. An empty bundle path starts at the root,

@@ -119,6 +119,71 @@
           "default": 25,
           "description": "Soft character limit for type inlay hints. Shortens nested type arguments while preserving complete names and punctuation. Set to 0 to disable structural shortening. The concrete type remains available in the tooltip. Restart the rust-glancer server after changing this setting."
         },
+        "rust-glancer.procMacros": {
+          "scope": "window",
+          "type": "object",
+          "default": {},
+          "additionalProperties": false,
+          "description": "Proc-macro expander settings. Omitted fields inherit from .rust-glancer/config.toml. An empty list clears the corresponding shared list. Restart the rust-glancer server after changing these settings.",
+          "properties": {
+            "bundles": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "description": "Directories containing local expander bundles. Relative paths are resolved from the Cargo workspace root."
+            },
+            "registries": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "description": "Registry directories or .rgpack files in lookup order. Relative paths are resolved from the Cargo workspace root."
+            },
+            "disable": {
+              "type": "array",
+              "description": "Expander exports to disable across all registries.",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "package",
+                  "source",
+                  "version",
+                  "kind",
+                  "export"
+                ],
+                "properties": {
+                  "package": {
+                    "type": "string",
+                    "description": "Cargo package defining the macro."
+                  },
+                  "source": {
+                    "type": "string",
+                    "description": "Cargo package source, such as crates-io or path:provider."
+                  },
+                  "version": {
+                    "type": "string",
+                    "description": "Cargo version requirement, such as >=1.0."
+                  },
+                  "kind": {
+                    "type": "string",
+                    "enum": [
+                      "attribute",
+                      "derive",
+                      "function",
+                      "function-like"
+                    ]
+                  },
+                  "export": {
+                    "type": "string",
+                    "description": "Exported macro name."
+                  }
+                }
+              }
+            }
+          }
+        },
         "rust-glancer.cargo.target": {
           "scope": "window",
           "type": [

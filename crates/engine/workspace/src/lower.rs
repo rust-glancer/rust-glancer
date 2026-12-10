@@ -11,8 +11,9 @@ use rg_text::RustEdition;
 
 use crate::{
     CargoTarget, LoadedCargoMetadata, Package, PackageDependency, PackageId, PackageOrigin,
-    TargetKind, WorkspaceMetadata, WorkspaceMetadataError, WorkspaceMetadataResult,
-    build_outputs::CargoBuildOutputDiscovery, path::canonicalize_path,
+    ProcMacroConfig, TargetKind, WorkspaceMetadata, WorkspaceMetadataError,
+    WorkspaceMetadataResult, build_outputs::CargoBuildOutputDiscovery, path::canonicalize_path,
+    workspace_config::WorkspaceConfig,
 };
 
 /// Analysis-facing cfg options applied while lowering Cargo metadata.
@@ -20,9 +21,15 @@ use crate::{
 pub struct WorkspaceLoweringConfig {
     cfg_test: bool,
     cfg_atoms: Vec<String>,
+    proc_macros: ProcMacroConfig,
 }
 
 impl WorkspaceLoweringConfig {
+    pub fn proc_macros(mut self, config: ProcMacroConfig) -> Self {
+        self.proc_macros = config;
+        self
+    }
+
     pub fn cfg_test(mut self, enabled: bool) -> Self {
         self.cfg_test = enabled;
         self
@@ -115,9 +122,10 @@ impl CargoMetadataLowerer {
             canonicalize_path(directory.as_std_path())
                 .unwrap_or_else(|_| directory.as_std_path().to_path_buf())
         });
-        let lowerer = Self::new(&metadata, target_cfg, config);
-        let expander_registry = ProcExpanderRegistry::load(&workspace_root)
+        let options = WorkspaceConfig::proc_expander_options(&workspace_root, &config.proc_macros)?;
+        let expander_registry = ProcExpanderRegistry::load(&workspace_root, options)
             .map_err(|error| WorkspaceMetadataError::ExpanderRegistry(error.into()))?;
+        let lowerer = Self::new(&metadata, target_cfg, config);
         let mut packages = metadata
             .packages
             .into_iter()

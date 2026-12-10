@@ -7,17 +7,33 @@ use cargo_metadata::semver::Version;
 use rg_cfg_eval::CfgOptions;
 use test_fixture::{CrateFixture, fixture_crate};
 
-use crate::registry::{CONFIG_PATH, ProcExpanderRegistry, ProcMacroPackage, SelectedExpander};
+use crate::registry::{
+    DisabledExpander, ProcExpanderRegistry, ProcExpanderRegistryOptions, ProcMacroPackage,
+    SelectedExpander,
+};
 
-pub(super) struct RegistryFixture(CrateFixture);
+pub(super) struct RegistryFixture {
+    fixture: CrateFixture,
+    bundles: Vec<PathBuf>,
+    registries: Vec<PathBuf>,
+}
 
 impl RegistryFixture {
     pub(super) fn new(files: &str) -> Self {
-        Self(fixture_crate(files))
+        let fixture = if files.is_empty() {
+            CrateFixture::from_files([])
+        } else {
+            fixture_crate(files)
+        };
+        Self {
+            fixture,
+            bundles: Vec::new(),
+            registries: Vec::new(),
+        }
     }
 
     pub(super) fn path(&self, relative: &str) -> PathBuf {
-        self.0.path(relative)
+        self.fixture.path(relative)
     }
 
     #[track_caller]
@@ -43,9 +59,10 @@ impl RegistryFixture {
         self.write(relative, file);
     }
 
-    #[track_caller]
-    pub(super) fn configure(&self, config: impl AsRef<str>) {
-        self.write(CONFIG_PATH, config);
+    pub(super) fn with_sources(mut self, bundles: &[&str], registries: &[&str]) -> Self {
+        self.bundles = bundles.iter().map(|path| self.path(path)).collect();
+        self.registries = registries.iter().map(|path| self.path(path)).collect();
+        self
     }
 
     /// A derive bundle with a crates.io lower bound of 1.2. Its rule only needs
@@ -74,10 +91,19 @@ rules = "rules.rge"
         );
     }
 
-    /// Reload from disk so selection sees edits made since the previous query.
-    pub(super) fn load(&self) -> ProcExpanderRegistry {
-        ProcExpanderRegistry::load(&self.path(""))
-            .expect("fixture registry configuration should be valid")
+    pub(super) fn load(
+        &self,
+        disable: impl IntoIterator<Item = DisabledExpander>,
+    ) -> ProcExpanderRegistry {
+        ProcExpanderRegistry::load(
+            &self.path(""),
+            ProcExpanderRegistryOptions {
+                bundles: self.bundles.clone(),
+                registries: self.registries.clone(),
+                disable: disable.into_iter().collect(),
+            },
+        )
+        .expect("fixture registry configuration should be valid")
     }
 }
 
