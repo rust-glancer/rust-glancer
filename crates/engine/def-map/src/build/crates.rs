@@ -24,9 +24,9 @@ use rg_workspace::TargetKind;
 use super::{
     macros::{
         AssociatedItemInput, AssociatedItemOwner, BangMacroCall, BangMacroCallState, ExpanderItems,
-        ExpanderWorkBudget, ItemMacroExpansion, ItemMacroInvocation, MacroCallOrigin,
-        MacroCallSite, MacroScopeData, PendingGeneratedModule, PendingInclude,
-        PendingMacroExpansionLimitReport,
+        ExpanderWorkBudget, ItemMacroExpansion, ItemMacroExpansionArena, ItemMacroExpansionId,
+        ItemMacroInvocation, MacroCallOrigin, MacroCallSite, MacroScopeData,
+        PendingGeneratedModule, PendingInclude, PendingMacroExpansionLimitReport,
     },
     output::CrateBuildOutput,
 };
@@ -58,7 +58,7 @@ pub(crate) struct CrateBuilder {
     pub(crate) prelude: Option<ModuleRef>,
     pub(crate) member_inputs: HashMap<AssociatedItemOwner, AssociatedItemInput>,
     pub(crate) macro_scopes: MacroScopeData,
-    pub(crate) macro_expansions: Vec<ItemMacroExpansion>,
+    pub(crate) macro_expansions: ItemMacroExpansionArena,
     pub(crate) expander_items: ExpanderItems,
     pub(crate) expander_budget: ExpanderWorkBudget,
     /// Requests from the latest expansion batch, cleared after source loading.
@@ -173,7 +173,7 @@ impl CrateBuilder {
         } else {
             BangMacroCallState::RecursionLimitReached
         };
-        self.macro_expansions.push(ItemMacroExpansion {
+        self.macro_expansions.alloc(ItemMacroExpansion {
             invocation: ItemMacroInvocation::Bang(BangMacroCall {
                 site: call,
                 state,
@@ -191,13 +191,12 @@ impl CrateBuilder {
         name: String,
         site: TtSpan,
         origin: MacroCallOrigin,
-    ) -> Option<usize> {
+    ) -> Option<ItemMacroExpansionId> {
         let limit_reached = !self
             .expander_budget
             .charge_generated_call(&self.macro_expansions, origin)
             || origin.reaches_recursion_limit(&self.macro_expansions);
-        let id = self.macro_expansions.len();
-        self.macro_expansions.push(ItemMacroExpansion {
+        let id = self.macro_expansions.alloc(ItemMacroExpansion {
             invocation: ItemMacroInvocation::AttributeOrDerive {
                 name,
                 site,

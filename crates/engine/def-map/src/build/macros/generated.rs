@@ -14,7 +14,7 @@ use rg_parse::ModuleFileContext;
 use rg_tt::Span as TtSpan;
 
 use super::{
-    ItemMacroInvocation, ItemOrder, MacroCallOrigin, MacroCallSite,
+    ItemMacroExpansionId, ItemMacroInvocation, ItemOrder, MacroCallOrigin, MacroCallSite,
     generated_tree::GeneratedSourceLowering,
 };
 use crate::{
@@ -40,13 +40,13 @@ pub(crate) struct GeneratedOrigin {
     pub(crate) forwarding: Option<ForwardedMacroInputs>,
     pub(crate) order: ItemOrder,
     pub(crate) dollar_crate: Option<CrateRef>,
-    pub(crate) parent_call: usize,
+    pub(crate) parent_call: ItemMacroExpansionId,
     pub(crate) module_file_context: Arc<ModuleFileContext>,
 }
 
 impl GeneratedOrigin {
     pub(crate) fn for_call(
-        parent_call: usize,
+        parent_call: ItemMacroExpansionId,
         call: &MacroCallSite,
         dollar_crate: Option<CrateRef>,
     ) -> Self {

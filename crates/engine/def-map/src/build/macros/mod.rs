@@ -16,6 +16,7 @@
 
 use std::{collections::HashMap, sync::Arc};
 
+use rg_arena::Arena;
 use rg_ir_model::{CrateRef, FileId, LocalDefId, ModuleId, ModuleRef};
 use rg_item_tree::{BuiltinMacroItem, ItemTreeRef, MacroUseSelector};
 use rg_macro_runtime::ExpansionOrigin;
@@ -53,6 +54,13 @@ mod members;
 mod resolve;
 mod textual_scope;
 
+rg_arena::arena_id!(
+    /// One item macro invocation recorded during a crate build.
+    pub(super) ItemMacroExpansionId
+);
+
+pub(super) type ItemMacroExpansionArena = Arena<ItemMacroExpansionId, ItemMacroExpansion>;
+
 #[derive(Debug, Clone)]
 pub(super) struct ItemMacroExpansion {
     pub(super) invocation: ItemMacroInvocation,
@@ -65,7 +73,7 @@ pub(super) struct ItemMacroExpansion {
 #[derive(Debug, Clone)]
 #[expect(
     clippy::large_enum_variant,
-    reason = "Keep the common bang call inline in this build-only list"
+    reason = "Keep the common bang call inline in this build-only arena"
 )]
 pub(super) enum ItemMacroInvocation {
     Bang(BangMacroCall),
@@ -94,16 +102,16 @@ impl ItemMacroExpansion {
 
 /// Says whether an invocation came from source or from another expansion.
 ///
-/// Generated calls point back into the append-only expansion list. That one index is enough
-/// to reconstruct a diagnostic chain without retaining a second expansion graph.
+/// A generated call points back to its parent in the append-only expansion arena. Following those
+/// links gives us the expansion chain for limits and diagnostics.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum MacroCallOrigin {
     Source,
-    Generated { parent_call: usize },
+    Generated { parent_call: ItemMacroExpansionId },
 }
 
 impl MacroCallOrigin {
-    pub(super) fn expansion_origin(self, expansions: &[ItemMacroExpansion]) -> ExpansionOrigin {
+    pub(super) fn expansion_origin(self, expansions: &ItemMacroExpansionArena) -> ExpansionOrigin {
         match self {
             Self::Source => ExpansionOrigin::Rust,
             Self::Generated { parent_call } => expansions[parent_call].expansion_origin,
@@ -112,7 +120,7 @@ impl MacroCallOrigin {
 
     /// Retries and siblings do not consume the recursion allowance. Walk the parents
     /// of this invocation so each independent expansion gets its own depth limit.
-    pub(super) fn reaches_recursion_limit(mut self, expansions: &[ItemMacroExpansion]) -> bool {
+    pub(super) fn reaches_recursion_limit(mut self, expansions: &ItemMacroExpansionArena) -> bool {
         for _ in 0..MAX_MACRO_EXPANSION_DEPTH {
             let Self::Generated { parent_call } = self else {
                 return false;

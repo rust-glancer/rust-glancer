@@ -16,7 +16,7 @@ use rg_macro_runtime::{
 use rg_proc_macro_expander::ExpanderInput;
 
 use super::{
-    BangMacroCallState, ItemMacroInvocation, MacroCallSite,
+    BangMacroCallState, ItemMacroExpansionId, ItemMacroInvocation, MacroCallSite,
     cfg_select::SelectedCfgArm,
     generated::{GeneratedOrigin, PendingInclude},
     resolve::{ItemMacroCallee, ItemMacroResolver},
@@ -34,6 +34,7 @@ use crate::{
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum MacroExpansionScan {
     AllPending,
+    /// Skip this many entries that were already in the invocation arena before the last batch.
     NewCallsSince(usize),
 }
 
@@ -62,7 +63,7 @@ where
 
     // A generated expansion pass only needs to inspect calls appended after the cursor.
     // Existing unresolved calls are revisited after imports have been refreshed.
-    for (call_id, expansion) in state.macro_expansions.iter().enumerate().skip(scan.start()) {
+    for (call_id, expansion) in state.macro_expansions.iter_with_ids().skip(scan.start()) {
         let ItemMacroInvocation::Bang(call) = &expansion.invocation else {
             continue;
         };
@@ -223,7 +224,7 @@ pub(crate) fn apply_expansion_attempts(
 /// One inspected macro directive and the work or output still to apply.
 pub(crate) struct MacroExpansionAttempt {
     notes: Vec<crate::ExpanderInputNote>,
-    call_id: usize,
+    call_id: ItemMacroExpansionId,
     macro_name: Option<String>,
     origin: GeneratedOrigin,
     outcome: MacroExpansionAttemptOutcome,
@@ -231,7 +232,7 @@ pub(crate) struct MacroExpansionAttempt {
 
 impl MacroExpansionAttempt {
     /// The call's shape or macro kind cannot contribute DefMap items.
-    fn skipped(call_id: usize, call: &MacroCallSite) -> Self {
+    fn skipped(call_id: ItemMacroExpansionId, call: &MacroCallSite) -> Self {
         Self::new(
             call_id,
             call,
@@ -248,7 +249,7 @@ impl MacroExpansionAttempt {
     /// Written calls already carry the path expression. Expanded calls recover it from tokens.
     /// Both use the same host source boundary to obtain the file in the invocation's context.
     fn include_file(
-        call_id: usize,
+        call_id: ItemMacroExpansionId,
         call: &MacroCallSite,
         state: &CrateBuilder,
         path_text: &str,
@@ -294,7 +295,7 @@ impl MacroExpansionAttempt {
 
     /// Builtin `cfg_select!` chooses one item stream using the crate's cfg environment.
     fn cfg_select(
-        call_id: usize,
+        call_id: ItemMacroExpansionId,
         call: &MacroCallSite,
         state: &CrateBuilder,
         path_text: &str,
@@ -333,7 +334,7 @@ impl MacroExpansionAttempt {
 
     /// Record preparation accounting and anchor generated items at the original call site.
     fn new(
-        call_id: usize,
+        call_id: ItemMacroExpansionId,
         call: &MacroCallSite,
         macro_name: Option<String>,
         outcome: MacroExpansionAttemptOutcome,
@@ -354,7 +355,7 @@ impl MacroExpansionAttempt {
         env: &E,
         runtime: &mut MacroExpansionRuntime,
         state: &CrateBuilder,
-        call_id: usize,
+        call_id: ItemMacroExpansionId,
         call: &MacroCallSite,
         macro_source_file_resolutions: &MacroSourceFileResolutions,
     ) -> anyhow::Result<Self>

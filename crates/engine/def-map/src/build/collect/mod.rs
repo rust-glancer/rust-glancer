@@ -70,7 +70,7 @@ pub(super) fn collect_crate(
         prelude: None,
         member_inputs: HashMap::new(),
         macro_scopes: MacroScopeData::default(),
-        macro_expansions: Vec::new(),
+        macro_expansions: Default::default(),
         expander_items: ExpanderItems::new(may_have_expanders),
         expander_budget: Default::default(),
         macro_source_file_requests: Vec::new(),

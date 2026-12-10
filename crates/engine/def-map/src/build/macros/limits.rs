@@ -8,7 +8,10 @@ use std::collections::HashMap;
 
 use rg_macro_runtime::ExpansionSyntax;
 
-use super::{BangMacroCallState, ItemMacroExpansion, ItemMacroInvocation, MacroCallOrigin};
+use super::{
+    BangMacroCallState, ItemMacroExpansion, ItemMacroExpansionArena, ItemMacroExpansionId,
+    ItemMacroInvocation, MacroCallOrigin,
+};
 use crate::MacroExpansionLimitGroup;
 
 // Recursive generated macro calls can otherwise keep the fixed-point loop alive forever. Keep the
@@ -23,7 +26,7 @@ pub(crate) const MAX_MACRO_EXPANSION_DEPTH: usize = 128;
 /// large expansions. A fixed charge per generated call also bounds batches of tiny calls.
 #[derive(Default)]
 pub(crate) struct ExpanderWorkBudget {
-    spent_by_root: HashMap<usize, usize>,
+    spent_by_root: HashMap<ItemMacroExpansionId, usize>,
 }
 
 impl ExpanderWorkBudget {
@@ -32,7 +35,7 @@ impl ExpanderWorkBudget {
 
     pub(crate) fn charge_generated_call(
         &mut self,
-        expansions: &[ItemMacroExpansion],
+        expansions: &ItemMacroExpansionArena,
         origin: MacroCallOrigin,
     ) -> bool {
         match origin {
@@ -49,8 +52,8 @@ impl ExpanderWorkBudget {
 
     pub(crate) fn charge_output(
         &mut self,
-        expansions: &[ItemMacroExpansion],
-        call: usize,
+        expansions: &ItemMacroExpansionArena,
+        call: ItemMacroExpansionId,
         expansion: &ExpansionSyntax,
     ) -> bool {
         if !expansion.origin.is_from_proc_expander() {
@@ -60,7 +63,12 @@ impl ExpanderWorkBudget {
         self.charge(expansions, call, bytes)
     }
 
-    fn charge(&mut self, expansions: &[ItemMacroExpansion], mut call: usize, cost: usize) -> bool {
+    fn charge(
+        &mut self,
+        expansions: &ItemMacroExpansionArena,
+        mut call: ItemMacroExpansionId,
+        cost: usize,
+    ) -> bool {
         while let MacroCallOrigin::Generated { parent_call } = expansions[call].origin {
             call = parent_call;
         }
@@ -85,7 +93,7 @@ pub(crate) struct PendingMacroExpansionLimitReport {
 impl PendingMacroExpansionLimitReport {
     /// Groups recursion-limited calls while consuming the report-wide group budget.
     pub(crate) fn collect(
-        expansions: &[ItemMacroExpansion],
+        expansions: &ItemMacroExpansionArena,
         remaining_groups: &mut usize,
     ) -> Option<Self> {
         let mut groups = Vec::<PendingMacroExpansionLimitGroup>::new();
@@ -93,7 +101,7 @@ impl PendingMacroExpansionLimitReport {
         let mut omitted_call_count = 0;
         let mut limited_call_count = 0;
 
-        for (call_id, expansion) in expansions.iter().enumerate() {
+        for (call_id, expansion) in expansions.iter_with_ids() {
             let limit_reached = match &expansion.invocation {
                 ItemMacroInvocation::Bang(call) => {
                     call.state == BangMacroCallState::RecursionLimitReached
@@ -156,8 +164,8 @@ impl PendingMacroExpansionLimitReport {
 
     /// Visits one bounded ancestry from leaf to source without allocating rendered identities.
     fn visit_ancestry(
-        expansions: &[ItemMacroExpansion],
-        call_id: usize,
+        expansions: &ItemMacroExpansionArena,
+        call_id: ItemMacroExpansionId,
         mut visit: impl FnMut(&ItemMacroExpansion),
     ) -> (usize, bool) {
         const MAX_CHAIN_DEPTH: usize = 12;
@@ -193,13 +201,13 @@ struct PendingMacroExpansionLimitGroup {
     skipped_call_count: usize,
     source_call_count: usize,
     generated_call_count: usize,
-    example_call: usize,
+    example_call: ItemMacroExpansionId,
     example_depth: usize,
 }
 
 impl PendingMacroExpansionLimitGroup {
     /// Renders the selected ancestry once, after no later call can replace it.
-    fn finish(self, expansions: &[ItemMacroExpansion]) -> MacroExpansionLimitGroup {
+    fn finish(self, expansions: &ItemMacroExpansionArena) -> MacroExpansionLimitGroup {
         let mut example_chain = Vec::with_capacity(self.example_depth);
         let (_, chain_truncated) = PendingMacroExpansionLimitReport::visit_ancestry(
             expansions,
