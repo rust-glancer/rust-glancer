@@ -45,13 +45,14 @@ fn resolved_expanders_contribute_declarations_and_consumed_references() {
         );
 
         // A replacement changes the visible items. Invalid output in member position
-        // leaves the written method available.
+        // leaves the written method available. A bang expander can also add a member.
         editor.check_definitions(&[
             ("getter", Some("getter")),
             ("removed_field", None),
             ("method_new", Some("rewritten")),
             ("method_old", None),
             ("method_kept", Some("kept_method")),
+            ("method_generated", Some("generated_method")),
         ]);
 
         // The later textual macro wins. The source-file restriction applies to

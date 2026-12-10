@@ -3,13 +3,14 @@ use std::{collections::HashSet, rc::Rc};
 use rg_cfg_eval::CfgEvaluator;
 use rg_ir_model::{CrateRef, FileId, ModuleRef, Path};
 use rg_item_tree::{
-    BuiltinMacroItem, BuiltinMacroKind, IncludePathExpression, ItemKind, ItemNode, ItemTreeId,
-    ItemTreeRef, MacroCallItem, file_declarations,
+    BuiltinMacroItem, IncludePathExpression, ItemKind, ItemNode, ItemTreeId, ItemTreeRef,
+    MacroCallItem, file_declarations,
 };
 use rg_macro_runtime::{
     ExpansionOrigin, ExpansionParseKind, ExpansionSyntax, MacroExpansionRequest,
     SharedMacroExpansionRuntime,
 };
+use rg_proc_macro_expander::ExpanderInput;
 use rg_source::{QueryContext, SourceInput};
 use rg_syntax::{AstNode as _, ast};
 use rg_text::RustEdition;
@@ -22,8 +23,10 @@ use crate::{
     ItemSource, ItemSourceKind, MacroDefinitionEnv,
     build::macros::{
         ExpanderEvaluation, ItemOrder, MAX_MACRO_EXPANSION_DEPTH, MacroScopeData, OwnerSyntax,
-        attribute_definition, cfg_select::SelectedCfgArm, generated_tree::GeneratedSourceLowering,
-        resolve::ItemMacroResolver,
+        attribute_definition,
+        cfg_select::SelectedCfgArm,
+        generated_tree::GeneratedSourceLowering,
+        resolve::{ItemMacroCallee, ItemMacroResolver},
     },
     macro_copies::ForwardedMacroInputs,
 };
@@ -344,84 +347,74 @@ impl<E: CrateResolutionEnv + MacroDefinitionEnv> MemberExpansionBuilder<'_, '_, 
             return Ok(None);
         }
 
-        if let Some(expander) = resolved.definition.expander_definition(self.db)? {
-            let expansion = member_macro_runtime(self.db, self.krate)?.expand_proc_macro(
-                resolved.definition.def_ref,
-                &expander,
-                rg_proc_macro_expander::ExpanderInput::Function(args),
-                input.call_site,
-                Some(self.cfg),
-            );
-            let Some(mut expansion) = expansion else {
+        let definition = resolved.definition;
+        let syntax = match resolved.callee(self.db)? {
+            ItemMacroCallee::NoItemExpansion => return Ok(None),
+            ItemMacroCallee::Include if member.expansion_origin.is_from_proc_expander() => {
                 return Ok(None);
-            };
-            self.generated
-                .expander_inputs
-                .notes
-                .extend(crate::ExpanderInputNote::item_notes(
-                    self.db,
-                    rg_ir_model::ModuleRef::krate(self.krate, self.input.module),
-                    input.call_site,
-                    None,
-                    resolved.definition.def_ref,
-                    std::mem::take(&mut expansion.notes),
-                )?);
-            return Ok(expansion
-                .syntax(ExpansionParseKind::Items)
-                .and_then(|syntax| {
-                    MemberExpansion::from_syntax(
-                        syntax,
-                        input.call_site,
-                        Some(resolved.definition.data.dollar_crate),
-                    )
-                }));
-        }
-
-        // Keep the token-tree call site. A selected cfg_select arm can give the call a new
-        // declaration owner while its argument tokens still belong to the original invocation.
-        match resolved.definition.data.builtin {
-            Some(BuiltinMacroKind::Include) if member.expansion_origin.is_from_proc_expander() => {
-                Ok(None)
             }
-            Some(BuiltinMacroKind::Include) => Ok(self
-                .include_file(member.source.file_id, call, args)?
-                .map(MemberExpansion::IncludedFile)),
-            Some(BuiltinMacroKind::CfgSelect) => Ok(SelectedCfgArm::select(
-                call.builtin.as_ref(),
-                args,
-                self.cfg,
-                member.expansion_origin,
-            )
-            .and_then(|arm| match arm {
-                SelectedCfgArm::Lowered(items) => Some(MemberExpansion::SelectedItems(items)),
-                SelectedCfgArm::Generated(syntax) => {
-                    MemberExpansion::from_syntax(syntax, input.call_site, member.dollar_crate)
-                }
-            })),
-            Some(_) => Ok(None),
-            None => {
-                let Some(definition) = resolved.definition.declarative_definition() else {
+            ItemMacroCallee::Include => {
+                let file = self.include_file(member.source.file_id, call, args)?;
+                return Ok(file.map(MemberExpansion::IncludedFile));
+            }
+            ItemMacroCallee::CfgSelect => {
+                // A selected arm keeps the enclosing `$crate` and the original call site.
+                let arm = SelectedCfgArm::select(
+                    call.builtin.as_ref(),
+                    args,
+                    self.cfg,
+                    member.expansion_origin,
+                );
+                return Ok(arm.and_then(|arm| match arm {
+                    SelectedCfgArm::Lowered(items) => Some(MemberExpansion::SelectedItems(items)),
+                    SelectedCfgArm::Generated(syntax) => {
+                        MemberExpansion::from_syntax(syntax, input.call_site, member.dollar_crate)
+                    }
+                }));
+            }
+            ItemMacroCallee::ProcExpander(rule) => {
+                let Some(mut expansion) = member_macro_runtime(self.db, self.krate)?
+                    .expand_proc_macro(
+                        definition.def_ref,
+                        &rule,
+                        ExpanderInput::Function(args),
+                        input.call_site,
+                        Some(self.cfg),
+                    )
+                else {
                     return Ok(None);
                 };
-                let syntax =
-                    member_macro_runtime(self.db, self.krate)?.expand(MacroExpansionRequest {
-                        expansion_origin: member.expansion_origin,
-                        def_ref: resolved.definition.def_ref,
-                        definition,
-                        path_text,
-                        args,
-                        call_site: input.call_site,
-                        parse_kind: ExpansionParseKind::Items,
-                    });
-                Ok(syntax.and_then(|syntax| {
-                    MemberExpansion::from_syntax(
-                        syntax,
+                self.generated
+                    .expander_inputs
+                    .notes
+                    .extend(crate::ExpanderInputNote::item_notes(
+                        self.db,
+                        ModuleRef::krate(self.krate, self.input.module),
                         input.call_site,
-                        Some(resolved.definition.data.dollar_crate),
-                    )
-                }))
+                        None,
+                        definition.def_ref,
+                        std::mem::take(&mut expansion.notes),
+                    )?);
+                expansion.syntax(ExpansionParseKind::Items)
             }
-        }
+            ItemMacroCallee::Declarative(declarative) => member_macro_runtime(self.db, self.krate)?
+                .expand(MacroExpansionRequest {
+                    expansion_origin: member.expansion_origin,
+                    def_ref: definition.def_ref,
+                    definition: declarative,
+                    path_text,
+                    args,
+                    call_site: input.call_site,
+                    parse_kind: ExpansionParseKind::Items,
+                }),
+        };
+        Ok(syntax.and_then(|syntax| {
+            MemberExpansion::from_syntax(
+                syntax,
+                input.call_site,
+                Some(definition.data.dollar_crate),
+            )
+        }))
     }
 
     /// Resolve an include relative to its invocation. The readability probe also records failed

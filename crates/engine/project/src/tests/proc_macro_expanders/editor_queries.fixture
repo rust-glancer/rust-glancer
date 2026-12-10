@@ -197,6 +197,8 @@ macro_rules! bind {
         note($word, flag, crate::Policy);
     };
 
+    (method $name:ident) => { fn $name(&self) -> u32 { 0 } };
+
     (observe $a:expr) => { 0 } reads { expr($a); };
 
     (row = $row:ty, $a:expr) => unknown reads {
@@ -331,6 +333,8 @@ impl Replaced {
 
     #[provider::replace(wrong_position)]
     fn kept_method(&self) {}
+
+    provider::bind!(method generated_method);
 }
 
 #[provider::instrument(level = "info", skip(ignored))]
@@ -349,6 +353,7 @@ fn use_expanders($parameter_decl$request: u16, object: Replaced) {
     let _ = object.$method_new$rewritten();
     let _ = object.$method_old$original();
     let _ = object.$method_kept$kept_method();
+    let _ = object.$method_generated$generated_method();
 
     // Input reads, completion, and notes, even when the call has unknown output.
     let _ = provider::bind!($bound$request);

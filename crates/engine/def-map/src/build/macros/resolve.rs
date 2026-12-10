@@ -3,8 +3,14 @@
 //! Macro resolution mostly reuses normal path resolution, but single-segment calls need direct
 //! macro-namespace lookup so locally imported macros can shadow builtin names.
 
+use std::sync::Arc;
+
 use anyhow::Result;
 use rg_ir_model::{CrateRef, DefId, DefMapRef, LocalDefRef, ModuleId, ModuleRef, Path};
+use rg_item_tree::BuiltinMacroKind;
+use rg_macro_runtime::DeclarativeMacroDefinition;
+use rg_proc_macro_expander::ExpanderDefinition;
+use rg_source::QueryContext;
 use rg_text::Name;
 
 use super::{ItemOrder, MacroScopeData};
@@ -17,6 +23,46 @@ pub(super) struct ResolvedMacroDefinition<'a> {
     pub(super) definition: MacroDefinitionView<'a>,
     pub(super) order: Option<&'a ItemOrder>,
     pub(super) direct_only: bool,
+}
+
+impl<'a> ResolvedMacroDefinition<'a> {
+    /// Once lookup has selected a definition, decide what it can expand in item position.
+    /// A proc macro without a registry rule stays visible even though it produces no items.
+    pub(super) fn callee(&self, db: &QueryContext<'_>) -> Result<ItemMacroCallee<'a>> {
+        let callee = match self.definition.data.builtin {
+            Some(BuiltinMacroKind::Include) => ItemMacroCallee::Include,
+            Some(BuiltinMacroKind::CfgSelect) => ItemMacroCallee::CfgSelect,
+            Some(
+                BuiltinMacroKind::Expr(_)
+                | BuiltinMacroKind::Derive(_)
+                | BuiltinMacroKind::IgnoredByDefMap
+                | BuiltinMacroKind::Unsupported,
+            ) => ItemMacroCallee::NoItemExpansion,
+            None => match self.definition.declarative_definition() {
+                Some(definition) => ItemMacroCallee::Declarative(definition),
+                None => self.definition.expander_definition(db)?.map_or(
+                    ItemMacroCallee::NoItemExpansion,
+                    ItemMacroCallee::ProcExpander,
+                ),
+            },
+        };
+        Ok(callee)
+    }
+}
+
+/// The expansion paths supported for a bang call in a module, trait, or impl.
+pub(super) enum ItemMacroCallee<'a> {
+    Include,
+    CfgSelect,
+    Declarative(DeclarativeMacroDefinition<'a>),
+    ProcExpander(Arc<ExpanderDefinition>),
+    NoItemExpansion,
+}
+
+impl ItemMacroCallee<'_> {
+    pub(super) fn can_expand_items(&self) -> bool {
+        !matches!(self, Self::NoItemExpansion)
+    }
 }
 
 /// Applies item-shaped macro lookup rules on top of ordinary path resolution.

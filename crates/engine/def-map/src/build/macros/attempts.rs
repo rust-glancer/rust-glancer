@@ -7,20 +7,19 @@
 use std::sync::Arc;
 
 use anyhow::Context as _;
-use rg_ir_model::{FileId, Path};
-use rg_item_tree::{
-    BuiltinMacroItem, BuiltinMacroKind, IncludePathExpression, ItemTreeId, ItemTrees,
-};
+use rg_ir_model::{FileId, ModuleRef, Path};
+use rg_item_tree::{BuiltinMacroItem, IncludePathExpression, ItemTreeId, ItemTrees};
 use rg_macro_runtime::{
     ExpansionParseKind, ExpansionSyntax, MacroCompileRecord, MacroExpandRecord,
     MacroExpansionRequest, MacroExpansionRuntime, PendingMacroExpansion, PreparedMacroExpansion,
 };
+use rg_proc_macro_expander::ExpanderInput;
 
 use super::{
     BangMacroCallState, ItemMacroInvocation, MacroCallSite,
     cfg_select::SelectedCfgArm,
     generated::{GeneratedOrigin, PendingInclude},
-    resolve::ItemMacroResolver,
+    resolve::{ItemMacroCallee, ItemMacroResolver},
 };
 use crate::{
     CrateResolutionEnv, MacroDefinitionEnv, MacroSourceFileRequest,
@@ -390,16 +389,11 @@ impl MacroExpansionAttempt {
             ));
         };
 
-        // Stop only calls that would expand items. A lookup miss still waits for imports, while
-        // unsupported macros finish through their ordinary handling below.
-        let expander_def = resolved.definition.expander_definition(db)?;
-        let expands_items = (!resolved.definition.is_proc_macro() || expander_def.is_some())
-            && matches!(
-                resolved.definition.data.builtin,
-                None | Some(BuiltinMacroKind::Include | BuiltinMacroKind::CfgSelect)
-            );
-        if expands_items
-            && state.macro_expansions[call_id]
+        let callee = resolved.callee(db)?;
+        let invocation = &state.macro_expansions[call_id];
+        // A call that cannot contribute items finishes without reporting a recursion limit.
+        if callee.can_expand_items()
+            && invocation
                 .origin
                 .reaches_recursion_limit(&state.macro_expansions)
         {
@@ -412,126 +406,89 @@ impl MacroExpansionAttempt {
             ));
         }
 
-        if state.macro_expansions[call_id]
-            .expansion_origin
-            .is_from_proc_expander()
-            && resolved.definition.data.builtin == Some(BuiltinMacroKind::Include)
-        {
-            return Ok(Self::skipped(call_id, call));
-        }
-        if let Some(kind) = resolved.definition.data.builtin {
-            return Ok(Self::builtin(
-                kind,
+        let definition = resolved.definition;
+        match callee {
+            ItemMacroCallee::NoItemExpansion => Ok(Self::skipped(call_id, call)),
+            ItemMacroCallee::Include if invocation.expansion_origin.is_from_proc_expander() => {
+                Ok(Self::skipped(call_id, call))
+            }
+            ItemMacroCallee::Include => Ok(Self::include_file(
                 call_id,
                 call,
                 state,
                 path_text,
                 macro_source_file_resolutions,
-            ));
-        }
-        if let Some(expander_def) = expander_def {
-            let expanded = runtime.expand_proc_macro(
-                resolved.definition.def_ref,
-                &expander_def,
-                rg_proc_macro_expander::ExpanderInput::Function(args),
-                call.call_site,
-                Some(state.cfg_evaluator()),
-            );
-            let (syntax, notes) = if let Some(mut result) = expanded {
-                let notes = crate::ExpanderInputNote::item_notes(
-                    db,
-                    rg_ir_model::ModuleRef::krate(state.crate_ref, call.module),
+            )),
+            ItemMacroCallee::CfgSelect => Ok(Self::cfg_select(call_id, call, state, path_text)),
+            ItemMacroCallee::ProcExpander(rule) => {
+                let expanded = runtime.expand_proc_macro(
+                    definition.def_ref,
+                    &rule,
+                    ExpanderInput::Function(args),
                     call.call_site,
-                    call.forwarding.as_ref(),
-                    resolved.definition.def_ref,
-                    std::mem::take(&mut result.notes),
-                )?;
-                (result.syntax(ExpansionParseKind::Items), notes)
-            } else {
-                (None, Vec::new())
-            };
-            let mut attempt = Self::new(
-                call_id,
-                call,
-                Some(path_text.to_owned()),
-                syntax.map_or(
-                    MacroExpansionAttemptOutcome::Complete,
-                    MacroExpansionAttemptOutcome::Generated,
-                ),
-                MacroExpansionAttemptRecord::Expander,
-            );
-            attempt.notes = notes;
-            attempt.origin.dollar_crate = Some(resolved.definition.data.dollar_crate);
-            return Ok(attempt);
-        }
-        if resolved.definition.is_proc_macro() {
-            // Keep the macro visible for lookup. With no matching expander, later import
-            // waves would only retry the same call.
-            return Ok(Self::skipped(call_id, call));
-        }
-
-        // Finally hand the resolved definition and call tokens to the runtime. Def-map keeps the
-        // visibility policy, while the runtime owns compilation, expansion caching, and pending
-        // worker-pool jobs.
-        let prepared_expansion = runtime.prepare_expansion(MacroExpansionRequest {
-            expansion_origin: state.macro_expansions[call_id].expansion_origin,
-            def_ref: resolved.definition.def_ref,
-            definition: resolved
-                .definition
-                .declarative_definition()
-                .expect("non-declarative macro returned after explicit dispatch"),
-            path_text,
-            args,
-            call_site: call.call_site,
-            parse_kind: ExpansionParseKind::Items,
-        });
-        let outcome = match prepared_expansion.expansion {
-            PreparedMacroExpansion::Syntax(syntax) => {
-                MacroExpansionAttemptOutcome::Generated(syntax)
+                    Some(state.cfg_evaluator()),
+                );
+                let (syntax, notes) = if let Some(mut result) = expanded {
+                    let notes = crate::ExpanderInputNote::item_notes(
+                        db,
+                        ModuleRef::krate(state.crate_ref, call.module),
+                        call.call_site,
+                        call.forwarding.as_ref(),
+                        definition.def_ref,
+                        std::mem::take(&mut result.notes),
+                    )?;
+                    (result.syntax(ExpansionParseKind::Items), notes)
+                } else {
+                    (None, Vec::new())
+                };
+                let mut attempt = Self::new(
+                    call_id,
+                    call,
+                    Some(path_text.to_owned()),
+                    syntax.map_or(
+                        MacroExpansionAttemptOutcome::Complete,
+                        MacroExpansionAttemptOutcome::Generated,
+                    ),
+                    MacroExpansionAttemptRecord::Expander,
+                );
+                attempt.notes = notes;
+                attempt.origin.dollar_crate = Some(definition.data.dollar_crate);
+                Ok(attempt)
             }
-            PreparedMacroExpansion::Failed => MacroExpansionAttemptOutcome::Complete,
-            PreparedMacroExpansion::Pending(pending) => {
-                MacroExpansionAttemptOutcome::PendingExpansion(pending)
+            ItemMacroCallee::Declarative(declarative) => {
+                // The runtime can return cached syntax or queue expansion for the worker pool.
+                let prepared = runtime.prepare_expansion(MacroExpansionRequest {
+                    expansion_origin: invocation.expansion_origin,
+                    def_ref: definition.def_ref,
+                    definition: declarative,
+                    path_text,
+                    args,
+                    call_site: call.call_site,
+                    parse_kind: ExpansionParseKind::Items,
+                });
+                let outcome = match prepared.expansion {
+                    PreparedMacroExpansion::Syntax(syntax) => {
+                        MacroExpansionAttemptOutcome::Generated(syntax)
+                    }
+                    PreparedMacroExpansion::Failed => MacroExpansionAttemptOutcome::Complete,
+                    PreparedMacroExpansion::Pending(pending) => {
+                        MacroExpansionAttemptOutcome::PendingExpansion(pending)
+                    }
+                };
+
+                let mut attempt = Self::new(
+                    call_id,
+                    call,
+                    Some(path_text.to_string()),
+                    outcome,
+                    MacroExpansionAttemptRecord::Declarative {
+                        compile: prepared.compile,
+                        expand: prepared.expand,
+                    },
+                );
+                attempt.origin.dollar_crate = Some(definition.data.dollar_crate);
+                Ok(attempt)
             }
-        };
-
-        let mut attempt = Self::new(
-            call_id,
-            call,
-            Some(path_text.to_string()),
-            outcome,
-            MacroExpansionAttemptRecord::Declarative {
-                compile: prepared_expansion.compile,
-                expand: prepared_expansion.expand,
-            },
-        );
-        attempt.origin.dollar_crate = Some(resolved.definition.data.dollar_crate);
-        Ok(attempt)
-    }
-
-    fn builtin(
-        kind: BuiltinMacroKind,
-        call_id: usize,
-        call: &MacroCallSite,
-        state: &CrateBuilder,
-        macro_name: &str,
-        macro_source_file_resolutions: &MacroSourceFileResolutions,
-    ) -> Self {
-        match kind {
-            // Expression builtins add no items. Derives run from attributes, while unsupported
-            // compiler builtins need dedicated lowering before their output can be collected.
-            BuiltinMacroKind::Expr(_)
-            | BuiltinMacroKind::IgnoredByDefMap
-            | BuiltinMacroKind::Derive(_)
-            | BuiltinMacroKind::Unsupported => Self::skipped(call_id, call),
-            BuiltinMacroKind::CfgSelect => Self::cfg_select(call_id, call, state, macro_name),
-            BuiltinMacroKind::Include => Self::include_file(
-                call_id,
-                call,
-                state,
-                macro_name,
-                macro_source_file_resolutions,
-            ),
         }
     }
 
