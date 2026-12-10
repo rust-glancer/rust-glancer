@@ -138,17 +138,12 @@ impl<'db> ItemSourceView<'db> {
         Ok(inputs.token_span(location.origin))
     }
 
-    /// A reference search with a body key already knows its member store. Cursor and
-    /// whole-file queries discover the surrounding owners through the ordinary source index.
+    /// Open the target store and any member stores whose expander inputs can touch the selection.
     pub fn expander_input_stores(
         db: &'db QueryContext<'db>,
         krate: CrateRef,
         selection: SourceSelection,
-        known: Option<ItemStoreId>,
     ) -> ajika::Result<Vec<&'db GeneratedSourceStore>> {
-        if let Some(owner) = known {
-            return Ok(vec![Self::expander_input_store(db, krate, owner)?]);
-        }
         let mut stores = vec![Self::generated_sources(
             db,
             krate,

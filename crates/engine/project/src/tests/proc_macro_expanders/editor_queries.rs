@@ -379,5 +379,27 @@ impl EditorQueries<'_, '_> {
                 .any(|reference| reference.span.start == read),
             "references include the consumed skip argument"
         );
+
+        let (context, declaration) = self.position("codec_decl");
+        let (_, read) = self.position("module_read");
+        let crates = [context.crate_ref];
+        for (scope, query) in [
+            ("crate", ReferenceQuery::find_references(&crates, false)),
+            (
+                "file",
+                ReferenceQuery::file_scoped(context.crate_ref, context.file).without_declarations(),
+            ),
+        ] {
+            let references = analysis
+                .references(context.crate_ref, context.file, declaration, query)
+                .unwrap();
+            assert!(
+                references
+                    .iter()
+                    .any(|reference| reference.file_id == context.file
+                        && reference.span.start == read),
+                "{scope} references include the module path read by the derive"
+            );
+        }
     }
 }

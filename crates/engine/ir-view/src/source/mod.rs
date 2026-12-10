@@ -34,6 +34,7 @@ pub use self::{
 
 mod completion;
 mod documentation;
+mod expander_reads;
 mod format;
 mod macro_edits;
 mod macro_notes;
