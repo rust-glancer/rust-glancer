@@ -248,9 +248,9 @@ pub struct ExternBlockItem {
 /// function's local identity.
 #[derive(Debug, Clone, PartialEq, Eq, SchemaRead, SchemaWrite, MemorySize, Shrink)]
 pub struct ProcMacroExport {
-    /// `#[proc_macro_derive(Error, attributes(from))]` registers `from` here.
-    /// On a field, `#[from]` supplies input to the derive.
-    pub helpers: Vec<Name>,
+    /// Names of derive helper attributes. For `#[proc_macro_derive(Error, attributes(from))]`,
+    /// this contains `from`, which can be used as `#[from]` on a field.
+    pub helper_attrs: Vec<Name>,
     pub name: Name,
     pub kind: ProcMacroKind,
 }

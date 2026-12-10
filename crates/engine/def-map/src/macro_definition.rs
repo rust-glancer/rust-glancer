@@ -58,7 +58,7 @@ impl MacroDefinitionData {
 
     pub fn from_proc_macro(
         kind: ProcMacroKind,
-        helpers: Vec<Name>,
+        helper_attrs: Vec<Name>,
         implementation: LocalDefId,
         docs: Option<Documentation>,
         dollar_crate: CrateRef,
@@ -69,7 +69,7 @@ impl MacroDefinitionData {
             builtin: None,
             kind: kind.into(),
             payload: MacroDefinitionPayload::ProcMacro {
-                helpers,
+                helper_attrs,
                 implementation,
             },
         }
@@ -117,7 +117,8 @@ impl From<ProcMacroKind> for MacroDefinitionKind {
 }
 
 /// What the defining crate provides for this macro. Declarative macros supply their
-/// tokens. A procedural macro supplies its implementation function and derive helper names.
+/// tokens. A procedural macro supplies its implementation function and the names of any derive
+/// helper attributes.
 #[derive(Debug, Clone, PartialEq, Eq, SchemaRead, SchemaWrite, MemorySize, Shrink)]
 pub enum MacroDefinitionPayload {
     MacroRules {
@@ -137,7 +138,7 @@ pub enum MacroDefinitionPayload {
     /// stays separate from the exported macro identity so semantic lowering and downstream lookup
     /// cannot accidentally treat the macro as a callable function.
     ProcMacro {
-        helpers: Vec<Name>,
+        helper_attrs: Vec<Name>,
         implementation: LocalDefId,
     },
 }
@@ -198,9 +199,10 @@ impl<'a> MacroDefinitionView<'a> {
         matches!(&self.data.payload, MacroDefinitionPayload::ProcMacro { .. })
     }
 
-    pub fn helpers(self) -> &'a [Name] {
+    /// Names in the derive macro's `attributes(...)` list.
+    pub fn helper_attrs(self) -> &'a [Name] {
         match &self.data.payload {
-            MacroDefinitionPayload::ProcMacro { helpers, .. } => helpers,
+            MacroDefinitionPayload::ProcMacro { helper_attrs, .. } => helper_attrs,
             _ => &[],
         }
     }

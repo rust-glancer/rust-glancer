@@ -66,9 +66,9 @@ impl<'defs> ExpanderCalls<'defs> {
         }
 
         let mut calls = Self::default();
-        let mut helper_introductions = BTreeMap::new();
-        // A derive can declare helper names even when it has no expander in the registry.
-        // Look those names up first so `#[serde(...)]` is recognized as a helper.
+        let mut helper_attr_introductions = BTreeMap::new();
+        // A derive can declare helper attributes even when it has no expander in the registry.
+        // Look those names up first so `#[serde(...)]` is recognized as a helper attribute.
         for meta in &active_attributes {
             let Some((name, args)) = meta.as_simple_call() else {
                 continue;
@@ -81,9 +81,9 @@ impl<'defs> ExpanderCalls<'defs> {
                     calls.has_unresolved_derives = true;
                     continue;
                 };
-                for helper in definition.helpers() {
-                    helper_introductions
-                        .entry(helper.as_str())
+                for helper_attr in definition.helper_attrs() {
+                    helper_attr_introductions
+                        .entry(helper_attr.as_str())
                         .or_insert(range.start());
                 }
                 if let Some(rule) = definition
@@ -101,11 +101,11 @@ impl<'defs> ExpanderCalls<'defs> {
 
         // Keep `#[serde(...)]` in the captured item when it follows `#[derive(Serialize)]`.
         // An earlier `#[serde(...)]` is still a helper, so skip it as a macro call and leave it
-        // out of the capture. Field and variant helpers stay inside the item.
+        // out of the capture. Field and variant helper attributes stay inside the item.
         for meta in active_attributes {
             if let Some(introduced_at) = meta
                 .simple_name()
-                .and_then(|name| helper_introductions.get(name.as_str()).copied())
+                .and_then(|name| helper_attr_introductions.get(name.as_str()).copied())
             {
                 let range = meta.syntax().text_range();
                 if range.start() < introduced_at {

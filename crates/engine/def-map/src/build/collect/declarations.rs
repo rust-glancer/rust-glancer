@@ -1006,7 +1006,7 @@ impl<'a> DeclarationCollector<'a> {
             local_def_id,
             MacroDefinitionData::from_proc_macro(
                 export.kind,
-                export.helpers.clone(),
+                export.helper_attrs.clone(),
                 implementation,
                 item.docs.clone(),
                 self.state.crate_ref,

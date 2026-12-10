@@ -118,7 +118,7 @@ impl FromAst for FunctionItem {
                     if let Some(name) = item.name() {
                         proc_macro_export = Some(ProcMacroExport {
                             name: Name::new(name.text()),
-                            helpers: Vec::new(),
+                            helper_attrs: Vec::new(),
                             kind: ProcMacroKind::FunctionLike,
                         });
                     }
@@ -127,7 +127,7 @@ impl FromAst for FunctionItem {
                     if let Some(name) = item.name() {
                         proc_macro_export = Some(ProcMacroExport {
                             name: Name::new(name.text()),
-                            helpers: Vec::new(),
+                            helper_attrs: Vec::new(),
                             kind: ProcMacroKind::Attribute,
                         });
                     }
@@ -148,7 +148,7 @@ impl FromAst for FunctionItem {
                     else {
                         continue;
                     };
-                    let helpers = outer
+                    let helper_attrs = outer
                         .find(|e| e.as_token().is_some_and(|t| t.text() == "attributes"))
                         .and_then(|_| outer.next())
                         .and_then(|e| e.into_node())
@@ -165,7 +165,7 @@ impl FromAst for FunctionItem {
                         .unwrap_or_default();
                     proc_macro_export = Some(ProcMacroExport {
                         name: Name::new(name.text()),
-                        helpers,
+                        helper_attrs,
                         kind: ProcMacroKind::Derive,
                     });
                 }
