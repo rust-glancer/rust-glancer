@@ -3,8 +3,8 @@
 use rg_cfg_eval::CfgEvaluator;
 use rg_def_map::{
     AttributeExpression, BodyMacroCallOrigin, BodyMacroExpansionOutcome, BodyMacroExprExpansion,
-    CopiedArgumentFragments, ExpandedBodyMacro, GeneratedBodySyntax, MacroCopyRef,
-    MacroExpansionRef,
+    CopiedArgumentFragments, ExpandedBodyMacro, FunctionAttributeInputs, GeneratedBodySyntax,
+    MacroCopyRef, MacroExpansionRef,
 };
 use rg_ir_model::{CrateRef, ExprId, LocalDefRef, ModuleRef, ScopeId, SourceId, Span};
 use rg_item_tree::{RecordSource, SourceRole};
@@ -62,8 +62,12 @@ impl<'a> BodyLowering<'a> {
         mut self,
         function: ast::Fn,
         body: ast::BlockExpr,
-        reads: Vec<AttributeExpression>,
+        attribute_inputs: FunctionAttributeInputs,
     ) -> LoweredBodyData {
+        self.builder
+            .sources
+            .macro_notes
+            .extend(attribute_inputs.notes);
         // Parameters live in the function's outer lexical scope. The body block gets a child scope
         // so locals do not appear before the function boundary.
         let param_scope = self.builder.alloc_scope(None);
@@ -73,7 +77,7 @@ impl<'a> BodyLowering<'a> {
         for AttributeExpression {
             source,
             syntax: read,
-        } in reads
+        } in attribute_inputs.expressions
         {
             self.lower_macro_read(source, read, param_scope);
         }

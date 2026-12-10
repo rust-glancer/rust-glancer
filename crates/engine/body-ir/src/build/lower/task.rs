@@ -6,20 +6,15 @@
 use anyhow::Context as _;
 use rg_cfg_eval::CfgEvaluator;
 use rg_def_map::{
-    AttributeExpression, BodyMacroCallOrigin, BodyMacroExpansionState, DefMapSource,
-    GeneratedBodySyntax, ItemSource,
+    BodyMacroExpansionState, DefMapSource, FunctionAttributeInputs, GeneratedBodySyntax, ItemSource,
 };
-use rg_ir_model::{
-    ConstRef, DefMapRef, FileId, FunctionRef, ModuleRef, OuterBodyOwner, Span, StaticRef,
-};
-use rg_item_tree::ItemLowering;
+use rg_ir_model::{ConstRef, FileId, FunctionRef, ModuleRef, OuterBodyOwner, Span, StaticRef};
 use rg_parse::SourceReader;
-use rg_semantic_ir::{BodyOwnerData, ItemSourceView};
+use rg_semantic_ir::BodyOwnerData;
 use rg_source::QueryContext;
 use rg_std::CancellationToken;
 use rg_syntax::{AstNode as _, SyntaxKind, SyntaxNode, TextRange, ast};
 use rg_text::RustEdition;
-use rg_workspace::PackageInput;
 
 use super::{
     LoweredBodies, body::BodyLowering, macro_expansion::BodyMacroExpansion, syntax::source_for,
@@ -217,49 +212,9 @@ impl<'a> BodyTaskLowering<'a> {
                         .has_parse_errors_in(task.body.syntax.text_range()),
                 ),
             };
-            // A macro can emit `fn next() { recurse!(); }` and defer the next call to a new
-            // body task. Resume the enclosing expansion's depth and remaining calls.
-            let state = match &task.source {
-                BodyTaskSource::Generated(task) => task.expansion_state.clone(),
-                BodyTaskSource::File { .. } => BodyMacroExpansionState::default(),
-            };
-            let _expansion_scope = macro_expansion.expander.resume_expansion(state);
-            // Module-level functions already have their attribute reads from item collection.
-            // For a function declared inside a block, the imports that can name its attribute
-            // become available when we collect that block's local items.
-            let (reads, notes) = if let BodyOwner::Function(function) = task.owner
-                && node
-                    .children()
-                    .filter_map(ast::Attr::cast)
-                    .filter_map(|attr| attr.meta())
-                    .any(ItemLowering::may_be_macro_attribute)
-                && PackageInput::at(function.store.origin.origin_crate().package)
-                    .expanders_in_dependencies(self.db)?
-            {
-                match function.store.origin {
-                    DefMapRef::Crate(krate) => (
-                        ItemSourceView::expander_input_store(self.db, krate, function.store.id)?
-                            .expander_body_expressions(self.db, task.item)?,
-                        Vec::new(),
-                    ),
-                    DefMapRef::Body(_) if source.is_written() => {
-                        let function = ast::Fn::cast(node.clone())
-                            .expect("function owner has function syntax");
-                        let site = macro_expansion
-                            .call_site(task.owner_module, source, BodyMacroCallOrigin::Source)
-                            .with_cfg(self.cfg);
-                        site.local_function_inputs(
-                            function,
-                            task.fallback_module,
-                            definitions,
-                            &mut macro_expansion.expander,
-                        )?
-                    }
-                    DefMapRef::Body(_) => Default::default(),
-                }
-            } else {
-                Default::default()
-            };
+            let _expansion_scope = macro_expansion.resume_task(task);
+            let attribute_inputs =
+                macro_expansion.function_attribute_inputs(task, &node, source, definitions)?;
             let mut lowering = BodyLowering::new(
                 task.owner,
                 task.owner_module,
@@ -270,14 +225,13 @@ impl<'a> BodyTaskLowering<'a> {
                 macro_expansion,
                 &mut self.lowered_bodies.argument_copies,
             );
-            lowering.builder.sources.macro_notes.extend(notes);
             if let BodyTaskSource::Generated(task) = &task.source {
                 lowering.set_expansion(task);
             }
             if has_errors {
                 lowering.record_unmodeled_syntax(&node);
             }
-            if let Some(body) = Self::lower_node(lowering, node, reads) {
+            if let Some(body) = Self::lower_node(lowering, node, attribute_inputs) {
                 self.lowered_bodies.alloc_body(body);
             }
         }
@@ -287,13 +241,13 @@ impl<'a> BodyTaskLowering<'a> {
     fn lower_node(
         lowering: BodyLowering<'_>,
         node: SyntaxNode,
-        reads: Vec<AttributeExpression>,
+        attribute_inputs: FunctionAttributeInputs,
     ) -> Option<super::LoweredBodyData> {
         // Acquiring the AST is source-specific. From here on, every body lowers the same way.
         match ast::Item::cast(node)? {
             ast::Item::Fn(function) => {
                 let body = function.body()?;
-                Some(lowering.lower_function(function, body, reads))
+                Some(lowering.lower_function(function, body, attribute_inputs))
             }
             ast::Item::Const(konst) => Some(lowering.lower_initializer(konst.body()?)),
             ast::Item::Static(item) => Some(lowering.lower_initializer(item.body()?)),

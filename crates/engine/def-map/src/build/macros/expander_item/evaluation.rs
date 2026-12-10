@@ -19,8 +19,8 @@ use super::{
     reads::ItemInputSources,
 };
 use crate::{
-    AttributeExpression, DefMapQuery, DefMapSource, ExpanderInputNote, GeneratedItemStore,
-    ItemSource, MacroDefinitionView,
+    DefMapQuery, DefMapSource, FunctionAttributeInputs, GeneratedItemStore, ItemSource,
+    MacroDefinitionView,
 };
 
 /// Usable output from one pass. The caller decides whether to apply it or retry name lookup.
@@ -214,7 +214,7 @@ impl ExpanderEvaluation {
         db: &QueryContext<'_>,
         definitions: &dyn DefMapSource,
         runtime: &mut MacroExpansionRuntime,
-    ) -> Result<(Vec<AttributeExpression>, Vec<ExpanderInputNote>)> {
+    ) -> Result<FunctionAttributeInputs> {
         let owner =
             OwnerSyntax::written_function(function, source, module.origin.origin_crate(), edition);
         let defs = DefMapQuery::new(definitions);
@@ -243,7 +243,10 @@ impl ExpanderEvaluation {
                 expressions.extend(expr.syntax(db)?);
             }
         }
-        Ok((expressions, result.inputs.notes))
+        Ok(FunctionAttributeInputs {
+            expressions,
+            notes: result.inputs.notes,
+        })
     }
 }
 

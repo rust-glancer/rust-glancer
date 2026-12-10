@@ -134,6 +134,14 @@ pub struct AttributeExpression {
     pub syntax: ExpandedBodyMacro<ast::Expr>,
 }
 
+/// An attribute can capture expressions that refer to function parameters and attach hover
+/// notes to its written arguments. Body lowering resolves the expressions in the parameter scope.
+#[derive(Default)]
+pub struct FunctionAttributeInputs {
+    pub expressions: Vec<AttributeExpression>,
+    pub notes: Vec<ExpanderInputNote>,
+}
+
 /// Keep a function attribute's captured expression with its tokens and written origins.
 /// Body lowering opens these only when the annotated function is analyzed.
 #[derive(Debug, Clone, PartialEq, Eq, MemorySize, Shrink, SchemaRead, SchemaWrite)]

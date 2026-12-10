@@ -110,10 +110,7 @@ impl<'cfg> BodyMacroCallSite<'cfg> {
         fallback: ModuleRef,
         definitions: &dyn crate::DefMapSource,
         expander: &mut super::BodyMacroExpander<'_, '_>,
-    ) -> anyhow::Result<(
-        Vec<crate::AttributeExpression>,
-        Vec<crate::ExpanderInputNote>,
-    )> {
+    ) -> anyhow::Result<crate::FunctionAttributeInputs> {
         let Some(cfg) = self.cfg else {
             return Ok(Default::default());
         };

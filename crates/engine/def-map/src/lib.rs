@@ -53,10 +53,10 @@ pub use self::{
     },
     source::{
         AttributeExpression, BodyItemSourceRef, ExpanderInputNote, ExpanderRead,
-        ExpanderReadTarget, GeneratedBodySyntax, GeneratedExpansionLocations, GeneratedItemRef,
-        GeneratedItemStore, GeneratedLocation, GeneratedLocations, GeneratedSourceId,
-        GeneratedSourceStore, GeneratedSourceStoreId, ItemMacroCopySource, ItemSource,
-        ItemSourceKind, SourceOccurrenceLocation,
+        ExpanderReadTarget, FunctionAttributeInputs, GeneratedBodySyntax,
+        GeneratedExpansionLocations, GeneratedItemRef, GeneratedItemStore, GeneratedLocation,
+        GeneratedLocations, GeneratedSourceId, GeneratedSourceStore, GeneratedSourceStoreId,
+        ItemMacroCopySource, ItemSource, ItemSourceKind, SourceOccurrenceLocation,
     },
     visible::{VisibleScopeDef, VisibleScopeDefs, VisibleScopeOrigin},
 };
