@@ -112,8 +112,7 @@ pub(crate) fn apply_expansion_attempts(
         state
             .generated_items
             .expander_inputs
-            .notes
-            .extend(attempt.notes);
+            .record_notes(attempt.notes);
         // Only lookup misses need another attempt. Collection failures finish the call too.
         // A deferred include hands its remaining work to source loading, which completes the
         // pending operation before the next scan without resolving this call again.

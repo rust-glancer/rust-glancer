@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use anyhow::Result;
 use rg_cfg_eval::CfgEvaluator;
-use rg_ir_model::{BodySource, CrateRef, LocalDefRef, ModuleRef, Path, ProcMacroKind, Span};
+use rg_ir_model::{BodySource, CrateRef, LocalDefRef, ModuleRef, Path, ProcMacroKind};
 use rg_macro_runtime::{ExpansionParseKind, ExpansionSyntax, MacroExpansionRuntime};
 use rg_proc_macro_expander::{ExpanderDefinition, ExpanderInput, ExpanderOutput};
 use rg_source::QueryContext;
@@ -181,7 +181,6 @@ impl ExpanderEvaluation {
         store: &mut GeneratedItemStore,
         keep_written_item: bool,
     ) {
-        let file = source.file_id;
         if keep_written_item {
             store
                 .expander_expressions
@@ -189,15 +188,13 @@ impl ExpanderEvaluation {
         }
         if let Some(site) = self.rename_protected_span {
             store.record_unverified_call(site);
-            if let Some(range) = site.expander_input_range() {
-                store
-                    .expander_inputs
-                    .owners
-                    .push((file, Span::from_text_range(range)));
-            }
+            store
+                .expander_inputs
+                .record_rename_protection(source.file_id, site);
         }
-        store.expander_inputs.reads.append(&mut self.inputs.reads);
-        store.expander_inputs.notes.append(&mut self.inputs.notes);
+        let inputs = &mut store.expander_inputs;
+        inputs.record_reads(self.inputs.reads.drain(..));
+        inputs.record_notes(self.inputs.notes.drain(..));
     }
 
     /// Collect editor inputs for a function declared inside another body. Its attribute can

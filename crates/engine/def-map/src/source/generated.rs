@@ -125,19 +125,6 @@ impl GeneratedItemStore {
                 }),
             )?)
         };
-        let mut expander_inputs = self.expander_inputs;
-        expander_inputs
-            .reads
-            .sort_by_key(|read| (read.file, read.span.start, read.span.end));
-        expander_inputs.reads.dedup();
-        expander_inputs
-            .notes
-            .sort_by_key(|n| (n.file, n.span.start, n.span.end));
-        expander_inputs.notes.dedup();
-        expander_inputs
-            .owners
-            .sort_by_key(|(file, span)| (*file, span.start, span.end));
-        expander_inputs.owners.dedup();
         // A cursor over a written option only needs its range. Open the captured Rust
         // expressions separately when lowering a function body.
         let mut expressions = self.expander_expressions;
@@ -147,16 +134,8 @@ impl GeneratedItemStore {
         } else {
             Some(db.output("proc-macro function expressions", Arc::new(expressions))?)
         };
-        let expander_inputs = if expander_inputs.reads.is_empty()
-            && expander_inputs.notes.is_empty()
-            && expander_inputs.owners.is_empty()
-        {
-            None
-        } else {
-            Some(db.output("proc-macro input sources", Arc::new(expander_inputs))?)
-        };
         Ok(GeneratedSourceStore {
-            expander_inputs,
+            expander_inputs: self.expander_inputs.publish(db)?,
             expander_expressions,
             sources,
             bodies,
@@ -321,12 +300,7 @@ impl GeneratedSourceStore {
         let Some(output) = &self.expander_inputs else {
             return Ok(false);
         };
-        let owners = &output.value_ref(db)?.owners;
-        let start = owners.partition_point(|(id, _)| *id < file);
-        Ok(owners[start..]
-            .iter()
-            .take_while(|(id, range)| *id == file && range.start <= edit.start)
-            .any(|(_, span)| span.contains_span(edit)))
+        Ok(output.value_ref(db)?.covers_rename_edit(file, edit))
     }
 
     pub fn expander_body_expressions(
@@ -362,12 +336,7 @@ impl GeneratedSourceStore {
         let Some(inputs) = &self.expander_inputs else {
             return Ok(&[]);
         };
-        let notes = &inputs.value_ref(db)?.notes;
-        // Every note is attached to one complete token. Tokens in a file cannot partially overlap.
-        let begin =
-            notes.partition_point(|n| n.file < file || n.file == file && n.span.end <= offset);
-        let end = notes.partition_point(|n| (n.file, n.span.start) <= (file, offset));
-        Ok(&notes[begin..end])
+        Ok(inputs.value_ref(db)?.notes_at(file, offset))
     }
 
     pub fn expander_reads<'db>(
@@ -378,13 +347,7 @@ impl GeneratedSourceStore {
         let Some(output) = &self.expander_inputs else {
             return Ok(&[]);
         };
-        let reads = output.value_ref(db)?.reads.as_slice();
-        Ok(if let Some(file) = file {
-            &reads[reads.partition_point(|r| r.file < file)
-                ..reads.partition_point(|r| r.file <= file)]
-        } else {
-            reads
-        })
+        Ok(output.value_ref(db)?.reads(file))
     }
 
     pub fn macro_copy_sources<'db>(

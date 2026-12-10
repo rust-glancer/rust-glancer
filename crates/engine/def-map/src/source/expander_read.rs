@@ -1,5 +1,5 @@
-//! Written tokens that a procedural macro consumes, such as the name in
-//! `#[instrument(skip(request))]`. These are read-only references.
+//! Source facts for written tokens an expander consumes, such as the name in
+//! `#[instrument(skip(request))]`.
 
 use std::sync::Arc;
 
@@ -120,13 +120,84 @@ impl ExpanderInputNote {
     }
 }
 
-/// Physical ranges touched by expanders in one target. Reads have known destinations;
-/// an owner range records that the actual macro could consume additional spellings.
+/// Written reads, hover notes, and rename protection for one target or member store.
+/// A protected range can contain names the real macro uses beyond the reads its rule reports.
+/// Publication orders the records by file and position for editor queries.
 #[derive(Debug, Clone, Default, PartialEq, Eq, MemorySize, Shrink, SchemaRead, SchemaWrite)]
 pub(crate) struct ExpanderInputSources {
-    pub(crate) reads: Vec<ExpanderRead>,
-    pub(crate) notes: Vec<ExpanderInputNote>,
-    pub(crate) owners: Vec<(FileId, Span)>,
+    reads: Vec<ExpanderRead>,
+    notes: Vec<ExpanderInputNote>,
+    rename_protected_ranges: Vec<(FileId, Span)>,
+}
+
+impl ExpanderInputSources {
+    pub(crate) fn record_reads(&mut self, reads: impl IntoIterator<Item = ExpanderRead>) {
+        self.reads.extend(reads);
+    }
+
+    pub(crate) fn record_notes(&mut self, notes: impl IntoIterator<Item = ExpanderInputNote>) {
+        self.notes.extend(notes);
+    }
+
+    pub(crate) fn record_rename_protection(&mut self, file: FileId, site: TtSpan) {
+        if let Some(range) = site.expander_input_range() {
+            self.rename_protected_ranges
+                .push((file, Span::from_text_range(range)));
+        }
+    }
+
+    pub(super) fn publish(
+        mut self,
+        db: &QueryContext<'_>,
+    ) -> ajika::Result<Option<ajika::Output<Self>>> {
+        if self.reads.is_empty() && self.notes.is_empty() && self.rename_protected_ranges.is_empty()
+        {
+            return Ok(None);
+        }
+
+        self.reads
+            .sort_by_key(|read| (read.file, read.span.start, read.span.end));
+        self.reads.dedup();
+        self.notes
+            .sort_by_key(|note| (note.file, note.span.start, note.span.end));
+        self.notes.dedup();
+        self.rename_protected_ranges
+            .sort_by_key(|(file, span)| (*file, span.start, span.end));
+        self.rename_protected_ranges.dedup();
+
+        db.output("proc-macro input sources", Arc::new(self))
+            .map(Some)
+    }
+
+    pub(super) fn reads(&self, file: Option<FileId>) -> &[ExpanderRead] {
+        let Some(file) = file else {
+            return &self.reads;
+        };
+        let start = self.reads.partition_point(|read| read.file < file);
+        let end = self.reads.partition_point(|read| read.file <= file);
+        &self.reads[start..end]
+    }
+
+    pub(super) fn notes_at(&self, file: FileId, offset: u32) -> &[ExpanderInputNote] {
+        // Each note belongs to a complete token. Distinct tokens cannot partially overlap,
+        // so within a file their ends are ordered the same way as their starts.
+        let start = self.notes.partition_point(|note| {
+            note.file < file || note.file == file && note.span.end <= offset
+        });
+        let end = self
+            .notes
+            .partition_point(|note| (note.file, note.span.start) <= (file, offset));
+        &self.notes[start..end]
+    }
+
+    pub(super) fn covers_rename_edit(&self, file: FileId, edit: Span) -> bool {
+        let ranges = &self.rename_protected_ranges;
+        let start = ranges.partition_point(|(range_file, _)| *range_file < file);
+        ranges[start..]
+            .iter()
+            .take_while(|(range_file, range)| *range_file == file && range.start <= edit.start)
+            .any(|(_, range)| range.contains_span(edit))
+    }
 }
 
 pub struct AttributeExpression {

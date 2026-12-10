@@ -386,8 +386,7 @@ impl<E: CrateResolutionEnv + MacroDefinitionEnv> MemberExpansionBuilder<'_, '_, 
                 };
                 self.generated
                     .expander_inputs
-                    .notes
-                    .extend(crate::ExpanderInputNote::item_notes(
+                    .record_notes(crate::ExpanderInputNote::item_notes(
                         self.db,
                         ModuleRef::krate(self.krate, self.input.module),
                         input.call_site,
