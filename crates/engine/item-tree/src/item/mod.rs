@@ -33,7 +33,7 @@ pub use self::{
     },
     module::{ModuleItem, ModuleSource},
     type_ref::{
-        ConstExpr, GenericArg, TraitBoundModifier, TypeBound, TypeBoundListDisplay,
+        ConstExpr, GenericArg, PatternTypeRef, TraitBoundModifier, TypeBound, TypeBoundListDisplay,
         TypeNameFormatter, TypePath, TypePathAnchor, TypePathSegment, TypeRef, TypeRefDisplay,
     },
     visibility::VisibilityLevel,

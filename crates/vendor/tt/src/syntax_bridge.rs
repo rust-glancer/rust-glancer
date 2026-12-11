@@ -7,6 +7,7 @@
 
 use std::collections::HashMap;
 
+pub use parser::TopEntryPoint;
 use parser::{Edition, SyntaxKind, T};
 use rg_syntax::{
     AstNode as _, GeneratedSyntaxBuilder, NodeOrToken, Parse, SyntaxNode, SyntaxToken, TextRange,
@@ -245,7 +246,7 @@ pub fn syntax_range_to_token_tree(
 /// Parses an expanded token tree without first rendering it to Rust source text.
 pub fn token_tree_to_syntax_node(
     tt: &tt::TopSubtree,
-    entry_point: parser::TopEntryPoint,
+    entry_point: TopEntryPoint,
     span_to_edition: &mut dyn FnMut(SyntaxContext) -> Edition,
 ) -> (Parse<SyntaxNode>, ExpansionSpanMap) {
     let buffer = tt.view().strip_invisible();

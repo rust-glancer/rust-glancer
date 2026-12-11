@@ -75,11 +75,41 @@ pub enum TypeRef {
     },
     ImplTrait(#[wincode(with = "rg_wincode_utils::WincodeDynamic<Vec<TypeBound>>")] Vec<TypeBound>),
     DynTrait(#[wincode(with = "rg_wincode_utils::WincodeDynamic<Vec<TypeBound>>")] Vec<TypeBound>),
+    Pattern(
+        #[wincode(with = "rg_wincode_utils::WincodeDynamic<Box<PatternTypeRef>>")]
+        Box<PatternTypeRef>,
+    ),
+}
+
+/// A type such as `pattern_type!(*const T is !null)`. Keep the written
+/// restriction for display and the parsed base for field inference in `core`.
+#[derive(Debug, Clone, PartialEq, Eq, SchemaRead, SchemaWrite, MemorySize, Shrink)]
+pub struct PatternTypeRef {
+    pub(crate) written: String,
+    pub(crate) base: TypeRef,
+    pub(crate) is_sysroot_field: bool,
 }
 
 impl TypeRef {
     pub fn unknown_from_text(text: impl Into<String>) -> Self {
         Self::Unknown(text.into())
+    }
+
+    /// Called for struct fields in the toolchain's `core` crate. The same
+    /// macro spelling in a user's crate is still an unresolved type.
+    pub fn mark_sysroot_pattern_field(&mut self) {
+        if let Self::Pattern(pattern) = self {
+            pattern.is_sysroot_field = true;
+        }
+    }
+
+    /// Use the base type of a pattern field in `core` when inferring field and
+    /// constructor types or solving auto traits. The written type stays available for display.
+    pub fn field_type_for_inference(&self) -> &Self {
+        match self {
+            Self::Pattern(pattern) if pattern.is_sysroot_field => &pattern.base,
+            _ => self,
+        }
     }
 
     /// Returns true when this type syntax is the special `Self` type.
@@ -121,7 +151,7 @@ impl TypeRef {
             Self::ImplTrait(bounds) | Self::DynTrait(bounds) => {
                 bounds.iter().any(TypeBound::has_generic_args)
             }
-            Self::Unknown(_) | Self::Never | Self::Unit | Self::Infer => false,
+            Self::Unknown(_) | Self::Pattern(_) | Self::Never | Self::Unit | Self::Infer => false,
         }
     }
 
@@ -144,7 +174,7 @@ impl TypeRef {
             Self::ImplTrait(bounds) | Self::DynTrait(bounds) => {
                 bounds.iter().any(|bound| bound.mentions_type_param(params))
             }
-            Self::Unknown(_) | Self::Never | Self::Unit | Self::Infer => false,
+            Self::Unknown(_) | Self::Pattern(_) | Self::Never | Self::Unit | Self::Infer => false,
         }
     }
 
@@ -564,6 +594,8 @@ where
         match ty {
             TypeRef::Unknown(text) if text.is_empty() => f.write_str("<unknown>"),
             TypeRef::Unknown(text) => write!(f, "<unsupported:{text}>"),
+            TypeRef::Pattern(pattern) if pattern.is_sysroot_field => f.write_str(&pattern.written),
+            TypeRef::Pattern(pattern) => write!(f, "<unsupported:{}>", pattern.written),
             TypeRef::Never => f.write_str("!"),
             TypeRef::Unit => f.write_str("()"),
             TypeRef::Infer => f.write_str("_"),

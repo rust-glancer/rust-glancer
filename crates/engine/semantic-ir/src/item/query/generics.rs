@@ -193,7 +193,8 @@ where
             | TypeRef::Unknown(_)
             | TypeRef::Never
             | TypeRef::Unit
-            | TypeRef::Infer => {}
+            | TypeRef::Infer
+            | TypeRef::Pattern(_) => {}
         }
     }
 }

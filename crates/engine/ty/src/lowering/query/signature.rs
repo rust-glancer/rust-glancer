@@ -152,7 +152,7 @@ where
         )?;
         let params = fields
             .iter()
-            .map(|field| session.lower_type_ref(&field.ty))
+            .map(|field| session.lower_type_ref(field.ty.field_type_for_inference()))
             .collect::<Result<Vec<_>, _>>()?;
         let call_return = cx.adt(AdtTy {
             def,
@@ -281,7 +281,7 @@ where
                 TypeLoweringAnchor::Context(TypePathContext::module(data.owner_module)),
             ),
         )?
-        .lower_type_ref(&data.field.ty)
+        .lower_type_ref(data.field.ty.field_type_for_inference())
         .map(Some)
     }
 
@@ -306,7 +306,7 @@ where
                 TypeLoweringAnchor::Context(TypePathContext::module(data.owner_module)),
             ),
         )?
-        .lower_type_ref(&field.ty)
+        .lower_type_ref(field.ty.field_type_for_inference())
         .map(Some)
     }
 

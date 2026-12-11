@@ -16,6 +16,30 @@ pub mod slice;
 pub use option::Option;
 pub use result::Result;
 
+pub mod ptr {
+    pub struct NonNull<T> {
+        pointer: crate::pattern_type!(*const T is !null),
+    }
+}
+
+pub mod num {
+    pub mod niche_types {
+        use crate::pattern_type;
+
+        type Capacity = usize;
+
+        // Core generates this field with a macro. Use a `$crate` path so the
+        // fixture also tests that the base type keeps its macro provenance.
+        macro_rules! define_capacity {
+            ($range:pat) => {
+                pub struct UsizeNoHighBit(pub pattern_type!($crate::num::niche_types::Capacity is $range));
+            };
+        }
+
+        define_capacity!(0..=16);
+    }
+}
+
 // Trait signatures and compiler hooks used by builtin derive fixtures. Keeping the hooks in
 // their normal modules exercises the same imports as real core, including macro aliases.
 pub mod clone {

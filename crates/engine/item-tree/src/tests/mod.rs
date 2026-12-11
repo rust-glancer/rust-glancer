@@ -11,6 +11,36 @@ use crate::{
 };
 
 #[test]
+fn pattern_type_base_preserves_the_typed_path_location() {
+    let source = "type Pointer<T> = crate::pattern_type!(*const T is !null);";
+    let file = SourceFile::parse(source, Edition::CURRENT).ok().unwrap();
+    let ty = file
+        .syntax()
+        .descendants()
+        .find_map(ast::TypeAlias::cast)
+        .unwrap()
+        .ty()
+        .unwrap();
+    let mut locations = DeclarationSourceStore::default();
+    let mut map = |range, _| Span::from_text_range(range);
+    let mut recorder = locations.start_owner(&mut map, None);
+    let mut ty = TypeRef::from_ast(&ty, &mut recorder);
+    locations.finish_owner(recorder);
+
+    ty.mark_sysroot_pattern_field();
+    assert_eq!(ty.to_string(), "crate::pattern_type!(*const T is !null)");
+    let TypeRef::RawPointer { inner, .. } = ty.field_type_for_inference() else {
+        panic!("the pattern's base is a pointer");
+    };
+    let TypeRef::Path(path) = inner.as_ref() else {
+        panic!("the pointer's target is a type parameter");
+    };
+    let span = locations.span(path.location.unwrap()).unwrap();
+    assert_eq!(span.start as usize, source.rfind('T').unwrap());
+    assert_eq!(&source[span.start as usize..span.end as usize], "T");
+}
+
+#[test]
 fn nested_imports_keep_their_written_path_ranges() {
     let source = "use ::root::{branch::{First, Second as Alias}, other::Third, self, *};";
     let file = SourceFile::parse(source, Edition::CURRENT)

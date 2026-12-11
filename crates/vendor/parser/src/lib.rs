@@ -91,6 +91,8 @@ pub enum TopEntryPoint {
     MacroItems,
     Pattern,
     Type,
+    /// Arguments to the compiler's `pattern_type!` macro, including delimiters.
+    PatternTypeArgs,
     Expr,
     /// Edge case -- macros generally don't expand to attributes, with the
     /// exception of `cfg_attr` which does!
@@ -106,6 +108,7 @@ impl TopEntryPoint {
             TopEntryPoint::MacroItems => grammar::entry::top::macro_items,
             TopEntryPoint::Pattern => grammar::entry::top::pattern,
             TopEntryPoint::Type => grammar::entry::top::type_,
+            TopEntryPoint::PatternTypeArgs => grammar::entry::top::pattern_type_args,
             TopEntryPoint::Expr => grammar::entry::top::expr,
             TopEntryPoint::MetaItem => grammar::entry::top::meta_item,
         };

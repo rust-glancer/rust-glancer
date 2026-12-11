@@ -136,7 +136,11 @@ where
                 None
             }
         }
-        TypeRef::Unknown(_) | TypeRef::Infer | TypeRef::ImplTrait(_) | TypeRef::DynTrait(_) => None,
+        TypeRef::Unknown(_)
+        | TypeRef::Pattern(_)
+        | TypeRef::Infer
+        | TypeRef::ImplTrait(_)
+        | TypeRef::DynTrait(_) => None,
     };
 
     Ok(head)

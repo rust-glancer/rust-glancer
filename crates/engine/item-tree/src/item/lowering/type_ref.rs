@@ -1,18 +1,88 @@
-use rg_ir_model::Mutability;
+use rg_ir_model::{CrateRef, Mutability, SourceId};
 use rg_syntax::{
-    AstNode as _,
+    AstNode as _, Edition, TextRange,
     ast::{self, HasGenericArgs},
 };
 use rg_text::Name;
+use rg_tt::syntax_bridge::{
+    ExpansionSpanMap, SpanFactory, TokenSourceMap, TopEntryPoint, syntax_node_to_token_tree,
+    token_tree_to_syntax_node,
+};
 
 use super::{FromAst, normalized_syntax};
 use crate::{
     TypeSource,
     item::{
-        ConstExpr, GenericArg, TraitBoundModifier, TypeBound, TypePath, TypePathAnchor,
-        TypePathSegment, TypeRef,
+        ConstExpr, GenericArg, PatternTypeRef, TraitBoundModifier, TypeBound, TypePath,
+        TypePathAnchor, TypePathSegment, TypeRef,
     },
 };
+
+impl TypeRef {
+    fn pattern_from_macro(ty: &ast::MacroType, source: &mut dyn TypeSource) -> Option<Self> {
+        let call = ty.macro_call()?;
+        let path = call.path()?;
+        if path.segment()?.name_ref()?.text() != "pattern_type"
+            || path.first_segment()?.coloncolon_token().is_some()
+            || path.qualifier().is_some_and(|qualifier| {
+                qualifier
+                    .as_single_segment()
+                    .and_then(|segment| segment.crate_token())
+                    .is_none()
+            })
+        {
+            return None;
+        }
+
+        let args = call.token_tree()?;
+        // Keep the original tokens so a generated `$crate` stays one identifier.
+        // The temporary spans only point back into this argument list.
+        let mut input = TokenSourceMap::default();
+        let tokens =
+            syntax_node_to_token_tree(&args, SpanFactory::body(0, 0, Edition::CURRENT), &mut input);
+        let (parsed, spans) =
+            token_tree_to_syntax_node(&tokens, TopEntryPoint::PatternTypeArgs, &mut |ctx| {
+                ctx.edition()
+            });
+        let pattern = parsed.cast::<ast::PatternType>()?.ok().ok()?;
+        let mut source = PatternTypeSource {
+            source,
+            spans,
+            input,
+        };
+        let base = Self::from_ast(&pattern.ty()?, &mut source);
+        Some(Self::Pattern(Box::new(PatternTypeRef {
+            written: normalized_syntax(ty),
+            base,
+            is_sysroot_field: false,
+        })))
+    }
+}
+
+/// The argument parser places tokens at new offsets. Translate them back before
+/// recording locations or looking up the defining crate of `$crate`.
+struct PatternTypeSource<'a> {
+    source: &'a mut dyn TypeSource,
+    spans: ExpansionSpanMap,
+    input: TokenSourceMap,
+}
+
+impl PatternTypeSource<'_> {
+    fn original_range(&self, range: TextRange) -> Option<TextRange> {
+        self.input
+            .resolve(self.spans.span_for_range(range)?.origins)
+    }
+}
+
+impl TypeSource for PatternTypeSource<'_> {
+    fn record_type(&mut self, range: TextRange) -> Option<SourceId> {
+        self.source.record_type(self.original_range(range)?)
+    }
+
+    fn dollar_crate_at(&self, range: TextRange) -> Option<CrateRef> {
+        self.source.dollar_crate_at(self.original_range(range)?)
+    }
+}
 
 impl FromAst for TypeRef {
     type AstNode = ast::Type;
@@ -63,9 +133,8 @@ impl FromAst for TypeRef {
                 Self::ImplTrait(type_bound_list_from_ast(ty.type_bound_list(), source))
             }
             ast::Type::InferType(_) => Self::Infer,
-            ast::Type::MacroType(ty) => Self::unknown_from_text(normalized_syntax(&ty)),
-            // TODO: Consider supporting std's pattern_type! uses if their unknown types
-            // prevent useful analysis of stable APIs (e.g. NonNull).
+            ast::Type::MacroType(ty) => Self::pattern_from_macro(&ty, source)
+                .unwrap_or_else(|| Self::unknown_from_text(normalized_syntax(&ty))),
             ast::Type::PatternType(ty) => Self::unknown_from_text(normalized_syntax(&ty)),
             ast::Type::NeverType(_) => Self::Never,
             ast::Type::ParenType(ty) => ty

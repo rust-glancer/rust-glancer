@@ -31,7 +31,7 @@ impl<'source> LocalItemStoreCollector<'source> {
             def_map: &self.def_map,
             cancellation,
         };
-        let items = ItemStoreLowerer::new(&self.def_map, reader)
+        let items = ItemStoreLowerer::new(&self.def_map, reader, false)
             .lower()
             .context("lower collected body source items")?;
         // Body lowering has already expanded these lists. Allocate each owner's members in a

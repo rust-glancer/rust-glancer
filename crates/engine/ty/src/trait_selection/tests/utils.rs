@@ -995,7 +995,8 @@ impl<'a> TraitSelectionFixtureParser<'a> {
             | TypeRef::FnPointer { .. }
             | TypeRef::ImplTrait(_)
             | TypeRef::DynTrait(_)
-            | TypeRef::Unknown(_) => None,
+            | TypeRef::Unknown(_)
+            | TypeRef::Pattern(_) => None,
         }
     }
 

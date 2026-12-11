@@ -86,6 +86,12 @@ macro_rules! option_env {
 
 #[rustc_builtin_macro]
 #[macro_export]
+macro_rules! pattern_type {
+    ($($args:tt)*) => {};
+}
+
+#[rustc_builtin_macro]
+#[macro_export]
 macro_rules! stringify {
     ($($args:tt)*) => {{ /* compiler built-in */ }};
 }

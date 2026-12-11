@@ -760,7 +760,7 @@ where
             )?;
             fields
                 .into_iter()
-                .map(|field| lower.lower_type_ref(&field.ty))
+                .map(|field| lower.lower_type_ref(field.ty.field_type_for_inference()))
                 .collect::<Result<Vec<_>, _>>()
                 .map(Some)
         })?;

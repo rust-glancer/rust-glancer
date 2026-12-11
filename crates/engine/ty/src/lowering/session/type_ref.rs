@@ -112,7 +112,7 @@ where
         inference: Option<&InferenceTable<'s>>,
     ) -> Result<Ty<'s>, ReadError> {
         match ty {
-            TypeRef::Unknown(_) => Ok(self.cx.unknown()),
+            TypeRef::Unknown(_) | TypeRef::Pattern(_) => Ok(self.cx.unknown()),
             TypeRef::DynTrait(bounds) => {
                 // Only the ordinary trait supplies methods and associated types. Auto traits
                 // are separate predicates, so `dyn Send + Reader` has the same shape as

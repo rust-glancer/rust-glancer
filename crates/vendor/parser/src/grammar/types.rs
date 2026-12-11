@@ -433,15 +433,19 @@ fn pattern_type(p: &mut Parser<'_>) {
     p.bump_remap(T![builtin]);
     p.bump(T![#]);
     if p.eat_contextual_kw(T![pattern_type]) {
-        p.expect(T!['(']);
-        type_(p);
-        if !p.eat_contextual_kw(T![is]) {
-            p.error("expected `is`")
-        }
-        pat_top(p);
-        p.expect(T![')']);
+        pattern_type_args(p);
         m.complete(p, PATTERN_TYPE);
     } else {
         m.abandon(p);
     }
+}
+
+pub(super) fn pattern_type_args(p: &mut Parser<'_>) {
+    p.expect(T!['(']);
+    type_(p);
+    if !p.eat_contextual_kw(T![is]) {
+        p.error("expected `is`")
+    }
+    pat_top(p);
+    p.expect(T![')']);
 }

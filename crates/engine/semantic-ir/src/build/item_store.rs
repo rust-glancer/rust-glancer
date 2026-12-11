@@ -11,7 +11,8 @@ use rg_ir_model::{
     AssocItemId, ItemId, ItemOwner, LocalDefRef, LocalImplRef, ModuleRef, StaticId, TraitId,
 };
 use rg_item_tree::{
-    ConstItem, ImplItem, ItemKind, ItemNode, StaticItem, TraitItem, TypeAliasItem, UserFacingAttrs,
+    ConstItem, FieldList, ImplItem, ItemKind, ItemNode, StaticItem, TraitItem, TypeAliasItem,
+    UserFacingAttrs,
 };
 use rg_std::ExpectedUnique;
 use rg_text::Name;
@@ -35,6 +36,7 @@ pub struct ItemStoreLowerer<'def_map, 'item, R> {
     def_map: &'def_map DefMap,
     reader: R,
     items: ItemStoreBuilder,
+    core_sysroot: bool,
     item_lifetime: PhantomData<&'item ItemNode>,
 }
 
@@ -42,11 +44,12 @@ impl<'def_map, 'item, R> ItemStoreLowerer<'def_map, 'item, R>
 where
     R: ItemStoreSourceReader<'item>,
 {
-    pub fn new(def_map: &'def_map DefMap, reader: R) -> Self {
+    pub fn new(def_map: &'def_map DefMap, reader: R, core_sysroot: bool) -> Self {
         Self {
             def_map,
             reader,
             items: ItemStoreBuilder::new(def_map.own_ref(), def_map.local_defs().len()),
+            core_sysroot,
             item_lifetime: PhantomData,
         }
     }
@@ -185,6 +188,16 @@ where
                 ItemId::Static(self.lower_static(local_def, source, owner, item, static_item))
             }
             (ItemKind::Struct(struct_item), Some(name)) => {
+                let mut fields = struct_item.fields.clone();
+                // Written and generated declarations both reach this arm.
+                // Core uses pattern types in both shapes of struct field.
+                if self.core_sysroot
+                    && let FieldList::Named(fields) | FieldList::Tuple(fields) = &mut fields
+                {
+                    for field in fields {
+                        field.ty.mark_sysroot_pattern_field();
+                    }
+                }
                 let id = self.items.structs.alloc(StructData {
                     local_def,
                     source,
@@ -193,7 +206,7 @@ where
                     visibility: item.visibility.clone(),
                     docs: item.docs.clone(),
                     generics: struct_item.generics.clone(),
-                    fields: struct_item.fields.clone(),
+                    fields,
                 });
                 ItemId::Struct(id)
             }

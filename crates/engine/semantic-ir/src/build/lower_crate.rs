@@ -49,6 +49,7 @@ impl ItemStore {
         definitions: &DefMap,
         item_tree: &ItemTrees,
         generated_items: &GeneratedItemStore,
+        core_sysroot: bool,
     ) -> anyhow::Result<Self> {
         ItemStoreLowerer::new(
             definitions,
@@ -56,6 +57,7 @@ impl ItemStore {
                 item_tree,
                 generated_items,
             },
+            core_sysroot,
         )
         .lower()
     }
