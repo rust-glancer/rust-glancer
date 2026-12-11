@@ -1,6 +1,6 @@
 //! The central registry ships inside the Rust Glancer binary. The build starts with
 //! `central/registry.rgpack`, a JSON map from registry paths to file contents. The
-//! lockfile records which registry commit supplied it and its expected SHA-256.
+//! lockfile records the registry revision it came from and its expected SHA-256.
 //!
 //! The editor reads the package index first when it opens a workspace. Each release
 //! bundle gets its own compressed chunk so looking up one package only opens that

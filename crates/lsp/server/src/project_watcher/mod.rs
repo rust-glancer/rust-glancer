@@ -34,6 +34,8 @@ use crate::{
     recent_editor_saves::RecentEditorSaves,
 };
 
+mod extensions;
+
 const WATCH_DEBOUNCE: Duration = Duration::from_millis(300);
 // The notify debouncer expires paths independently, so a large checkout can produce a stream of
 // batches one tick apart. Wait for a global quiet period before asking the engine to rebuild.
@@ -206,7 +208,7 @@ impl WorkspaceWatcher {
                     };
                     may_change_saved_input
                         && event.event.paths.iter().any(|path| {
-                            WatchedProjectPath::is_watched_project_input(root.as_path(), path)
+                            WatchedProjectPath::classify(root.as_path(), path).is_some()
                         })
                 });
                 (!events.is_empty()).then_some(Ok(events))
@@ -327,13 +329,12 @@ impl WorkspaceWatcher {
             .iter()
             .flat_map(|event| event.event.paths.iter())
             .filter_map(|path| {
-                let project_path = WatchedProjectPath::from_event(root, path);
-                let Some(project_path) = project_path else {
+                let Some(project_path) = WatchedProjectPath::new(root, path) else {
                     ignored_paths += 1;
                     return None;
                 };
-                if snapshot.refresh_path(root, &project_path) {
-                    Some(project_path)
+                if snapshot.refresh_path(&project_path) {
+                    Some(project_path.path)
                 } else {
                     unchanged_paths += 1;
                     None
@@ -357,50 +358,44 @@ impl WorkspaceWatcher {
     }
 }
 
-struct WatchedProjectPath;
+struct WatchedProjectPath {
+    path: NormalizedPathBuf,
+    input: WatchedInput,
+}
+
+#[derive(PartialEq, Eq)]
+enum WatchedInput {
+    /// Track the file by its identity and report removal if it was in the snapshot.
+    File,
+    /// Use the file identity when available. A directory event or removal of a
+    /// file skipped by the snapshot can still change observed project inputs.
+    ChangeHint,
+}
 
 impl WatchedProjectPath {
-    fn from_event(root: &NormalizedPathBuf, path: &Path) -> Option<NormalizedPathBuf> {
+    fn new(root: &NormalizedPathBuf, path: &Path) -> Option<Self> {
         let path = NormalizedPathBuf::from_absolute(path).ok()?;
-        if !Self::is_watched_project_input(root.as_path(), path.as_path()) {
-            return None;
-        }
-
-        Some(path)
+        let input = Self::classify(root.as_path(), path.as_path())?;
+        Some(Self { path, input })
     }
 
-    fn is_watched_project_input(root: &Path, path: &Path) -> bool {
-        !Self::is_ignored(root, path) && Self::is_project_input(path)
-    }
-
-    fn identity(root: &NormalizedPathBuf, path: &NormalizedPathBuf) -> Option<FileIdentity> {
-        if Self::is_ignored(root.as_path(), path.as_path())
-            || !Self::is_project_input(path.as_path())
-        {
-            return None;
-        }
-
-        FileIdentity::read_normalized(path)
-    }
-
-    fn should_visit(root: &Path, path: &Path) -> bool {
-        !Self::is_ignored(root, path)
-    }
-
-    fn is_project_input(path: &Path) -> bool {
+    fn classify(root: &Path, path: &Path) -> Option<WatchedInput> {
+        let path = Self::included_path(root, path)?;
         let file_name = path.file_name().and_then(OsStr::to_str);
-        path.extension().and_then(OsStr::to_str) == Some("rs")
+        if path.extension() == Some(OsStr::new("rs"))
             || matches!(file_name, Some("Cargo.toml" | "Cargo.lock"))
+        {
+            Some(WatchedInput::File)
+        } else {
+            extensions::classify(path)
+        }
     }
 
-    fn is_ignored(root: &Path, path: &Path) -> bool {
+    fn included_path<'path>(root: &Path, path: &'path Path) -> Option<&'path Path> {
         // Ignore directory names only inside the watched workspace. The workspace itself may live
         // below an unrelated `target`, `.git`, or dependency directory on the host filesystem.
-        let Ok(relative) = path.strip_prefix(root) else {
-            return true;
-        };
-
-        relative.components().any(|component| {
+        let relative = path.strip_prefix(root).ok()?;
+        let ignored = relative.components().any(|component| {
             let Component::Normal(name) = component else {
                 return false;
             };
@@ -408,7 +403,8 @@ impl WatchedProjectPath {
                 name.to_str(),
                 Some(".git" | "target" | "node_modules" | ".direnv")
             )
-        })
+        });
+        (!ignored).then_some(relative)
     }
 }
 
@@ -435,7 +431,7 @@ impl ProjectPathSnapshot {
             .git_global(true)
             .git_exclude(true)
             .filter_entry(move |entry| {
-                WatchedProjectPath::should_visit(&filter_root, entry.path())
+                WatchedProjectPath::included_path(&filter_root, entry.path()).is_some()
             });
 
         for entry in builder.build() {
@@ -459,13 +455,13 @@ impl ProjectPathSnapshot {
             }
             files_seen += 1;
 
-            let Ok(path) = NormalizedPathBuf::from_absolute(path) else {
+            let Some(watched) = WatchedProjectPath::new(root, path) else {
                 continue;
             };
-            let Some(identity) = WatchedProjectPath::identity(root, &path) else {
+            let Some(identity) = FileIdentity::read_normalized(&watched.path) else {
                 continue;
             };
-            identities.insert(path, identity);
+            identities.insert(watched.path, identity);
         }
 
         tracing::debug!(
@@ -496,14 +492,17 @@ impl ProjectPathSnapshot {
         changed.into_iter().collect()
     }
 
-    fn refresh_path(&mut self, root: &NormalizedPathBuf, path: &NormalizedPathBuf) -> bool {
-        match WatchedProjectPath::identity(root, path) {
+    fn refresh_path(&mut self, watched: &WatchedProjectPath) -> bool {
+        let path = &watched.path;
+        match FileIdentity::read_normalized(path) {
             Some(identity) => {
                 let changed = self.identities.get(path) != Some(&identity);
                 self.identities.insert(path.clone(), identity);
                 changed
             }
-            None => self.identities.remove(path).is_some(),
+            None => {
+                self.identities.remove(path).is_some() || watched.input == WatchedInput::ChangeHint
+            }
         }
     }
 }
@@ -685,6 +684,69 @@ mod tests {
                 "saved-input mutation event {kind:?} should enter the async watcher queue",
             );
         }
+    }
+
+    #[test]
+    fn watcher_forwards_sqlx_cache_and_query_file_changes() {
+        let fixture = fixture_crate(
+            r#"
+            //- /.ignore
+            .sqlx/
+            //- /.sqlx/query-example.json
+            {}
+            //- /queries/account.sql
+            SELECT id FROM account
+            "#,
+        );
+        let root = NormalizedPathBuf::from_absolute(fixture.path("")).unwrap();
+        let path = |relative| root.as_path().join(relative);
+        let cache = path(".sqlx/query-example.json");
+        let sql = path("queries/account.sql");
+        let mut snapshot = ProjectPathSnapshot::scan(&root);
+
+        // Cargo may replace the whole directory, and a cache entry that was
+        // ignored during startup can disappear before its first file event.
+        std::fs::remove_file(&cache).unwrap();
+        std::fs::write(&sql, "SELECT id, name FROM account").unwrap();
+        let result = WorkspaceWatcher::project_result(
+            &root,
+            Ok(vec![
+                changed_event(cache.clone()),
+                changed_event(sql.clone()),
+                changed_event(path(".sqlx/schema.json")),
+                changed_event(path("target/.sqlx/query-generated.json")),
+            ]),
+        )
+        .expect("query inputs are relevant");
+        let paths = WorkspaceWatcher::changed_paths_for_results(&mut snapshot, &root, vec![result]);
+        let normalized = |path: PathBuf| NormalizedPathBuf::from_absolute(path).unwrap();
+        assert_eq!(paths, [normalized(cache), normalized(sql)]);
+
+        let directory = path(".sqlx");
+        std::fs::remove_dir(&directory).unwrap();
+        let member_cache = path("member/.sqlx");
+        std::fs::create_dir_all(&member_cache).unwrap();
+        let new_entry = member_cache.join("query-new.json");
+        std::fs::write(&new_entry, "{}").unwrap();
+
+        let result = WorkspaceWatcher::project_result(
+            &root,
+            Ok(vec![
+                changed_event(directory.clone()),
+                changed_event(member_cache.clone()),
+                changed_event(new_entry.clone()),
+            ]),
+        )
+        .expect("cache directories can appear or disappear after startup");
+        let paths = WorkspaceWatcher::changed_paths_for_results(&mut snapshot, &root, vec![result]);
+        assert_eq!(
+            paths,
+            [
+                normalized(directory),
+                normalized(member_cache),
+                normalized(new_entry),
+            ]
+        );
     }
 
     #[tokio::test]

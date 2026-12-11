@@ -5,6 +5,7 @@ use rg_syntax::{AstNode as _, Edition, SourceFile, ast};
 use rg_tt::{
     Span, TopSubtree, span::ExpanderInputSource, syntax_bridge::syntax_node_to_token_tree_with_span,
 };
+use serde_json::{Value, json};
 
 use super::expand;
 
@@ -12,6 +13,23 @@ const DESCRIPTION: &str = include_str!("sqlite-query.json");
 const QUERY: &str = "SELECT id, name FROM account WHERE id = ?";
 const CACHE_FILE: &str =
     ".sqlx/query-aa146a4cf2923af11390f0f2eb3826bad22be68d8f2681553a827c3e26fc0672.json";
+
+fn output_text(output: &ExpansionSyntax) -> String {
+    output
+        .parse
+        .syntax_node()
+        .text()
+        .to_string()
+        .split_whitespace()
+        .collect()
+}
+
+fn description_with(columns: Value, nullable: Value) -> Value {
+    let mut description: Value = serde_json::from_str(DESCRIPTION).unwrap();
+    description["describe"]["columns"] = columns;
+    description["describe"]["nullable"] = nullable;
+    description
+}
 
 fn invocation(arguments: &str) -> (TopSubtree, Span) {
     let file = SourceFile::parse(
@@ -67,13 +85,7 @@ fn sqlite_description_provides_a_mapped_query_and_nullable_fields() {
             workspace_cache
         ]
     );
-    let text: String = output
-        .parse
-        .syntax_node()
-        .text()
-        .to_string()
-        .split_whitespace()
-        .collect();
+    let text = output_text(&output);
     for (expected, message) in [
         ("id:i64", "SQLite INTEGER column"),
         (
@@ -87,14 +99,107 @@ fn sqlite_description_provides_a_mapped_query_and_nullable_fields() {
 }
 
 #[test]
+fn named_row_can_use_the_callers_type_with_a_file_backed_query() {
+    let package = Path::new("/workspace/member");
+    let output = query_output(
+        r#"record = model::Account, source_file = "queries/account.sql", args = [id]"#,
+        |path| {
+            let contents = if path == package.join("queries/account.sql") {
+                QUERY
+            } else if path == package.join(CACHE_FILE) {
+                DESCRIPTION
+            } else {
+                panic!("unexpected file read {}", path.display());
+            };
+            Ok(Some(Arc::from(contents)))
+        },
+    )
+    .expect("cache describes the SQL from the file");
+    let text = output_text(&output);
+    assert!(text.contains("::sqlx::Result<model::Account>"), "{text}");
+    assert!(text.contains(".try_map("), "{text}");
+}
+
+#[test]
+fn scalar_queries_use_the_column_type_and_its_overrides() {
+    for (name, type_info, nullable, expected) in [
+        ("COUNT(*)", "Integer", Some(false), "i64"),
+        (
+            "count?",
+            "Integer",
+            Some(false),
+            "::core::option::Option<i64>",
+        ),
+        ("count!: i32", "Unknown", None, "i32"),
+    ] {
+        let data = description_with(
+            json!([{ "name": name, "type_info": type_info, "ordinal": 0 }]),
+            json!([nullable]),
+        );
+        let output = query_output(&format!("scalar = _, source = {QUERY:?}"), |_| {
+            Ok(Some(Arc::from(data.to_string())))
+        })
+        .expect("cache has a single scalar column");
+        let text = output_text(&output);
+        assert!(
+            text.contains(&format!(
+                "::sqlx::query_scalar::<::sqlx::Sqlite,{expected}>"
+            )),
+            "{name}: {text}",
+        );
+    }
+}
+
+#[test]
+fn postgres_and_mysql_columns_use_their_own_type_mappings() {
+    for (database, driver, id, name, expected_id) in [
+        (
+            "PostgreSQL",
+            "Postgres",
+            json!("Int8"),
+            json!("Text"),
+            "i64",
+        ),
+        (
+            "MySQL",
+            "MySql",
+            json!({ "type": "LongLong", "flags": "NOT_NULL | UNSIGNED | BINARY" }),
+            json!({ "type": "VarString", "flags": "" }),
+            "u64",
+        ),
+    ] {
+        let mut data = description_with(
+            json!([
+                { "name": "id?", "type_info": id, "ordinal": 0 },
+                { "name": "name!", "type_info": name, "ordinal": 1 },
+            ]),
+            json!([false, true]),
+        );
+        data["db_name"] = json!(database);
+        let output = query_output(&format!("source = {QUERY:?}"), |_| {
+            Ok(Some(Arc::from(data.to_string())))
+        })
+        .expect("supported database and column types");
+        let text = output_text(&output);
+        for expected in [
+            format!("::sqlx::query::<::sqlx::{driver}>"),
+            format!("id:::core::option::Option<{expected_id}>"),
+            "name:::std::string::String".to_owned(),
+        ] {
+            assert!(text.contains(&expected), "{database}: {text}");
+        }
+    }
+}
+
+#[test]
 fn unknown_or_unsupported_descriptions_leave_the_rule_in_charge() {
     let arguments = format!("source = {QUERY:?}");
     for (data, message) in [
         (None, "missing description"),
         (Some("malformed".to_owned()), "invalid JSON"),
         (
-            Some(DESCRIPTION.replace("SQLite", "PostgreSQL")),
-            "different database",
+            Some(DESCRIPTION.replace("SQLite", "OtherDb")),
+            "unsupported database",
         ),
         (
             Some(DESCRIPTION.replace("name FROM", "title FROM")),
@@ -105,8 +210,8 @@ fn unknown_or_unsupported_descriptions_leave_the_rule_in_charge() {
             "unsupported column type",
         ),
         (
-            Some(DESCRIPTION.replace("\"name\"", "\"name!: String\"")),
-            "column override",
+            Some(DESCRIPTION.replace(r#": "name""#, r#": "name: _""#)),
+            "anonymous row cannot infer a wildcard override",
         ),
     ] {
         assert!(

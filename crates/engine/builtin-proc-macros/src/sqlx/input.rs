@@ -1,53 +1,106 @@
-use rg_tt::{
-    TopSubtree,
-    tt::{DelimiterKind, Leaf, LitKind},
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
 };
 
-/// The written SQL text after Rust string escapes have been decoded.
-pub(super) struct Query(String);
+use proc_macro2::TokenStream;
+use rg_tt::TopSubtree;
+use syn::{
+    Ident, LitBool, LitStr, Token,
+    parse::{Parse, ParseStream},
+    punctuated::Punctuated,
+};
+
+/// The public SQLx macros forward to one export with a source and a result shape.
+/// For example, `query_file_as!(Account, "queries/account.sql", id)` forwards
+/// `record = Account, source_file = "queries/account.sql", args = [id]`.
+pub(super) struct Query {
+    source: QuerySource,
+    pub(super) result: QueryResult,
+}
+
+pub(super) enum QueryResult {
+    Anonymous,
+    Named(syn::Path),
+    Scalar,
+}
+
+enum QuerySource {
+    Inline(String),
+    File(PathBuf),
+}
 
 impl Query {
-    /// Extract the SQL from a forwarded call such as
-    /// `expand_query!(source = "SELECT id FROM account WHERE id = ?", args = [id])`.
-    /// We only need the literal for the cache lookup. The rule handles the bind
-    /// expressions, and a missing `checked` flag means the query is checked.
     pub(super) fn parse(input: &TopSubtree) -> Option<Self> {
-        let mut tokens = input.iter();
-        if tokens.expect_ident().ok()?.sym.as_str() != "source" {
-            return None;
-        }
-        tokens.expect_char('=').ok()?;
-        let Leaf::Literal(sql) = tokens.expect_literal().ok()? else {
-            return None;
-        };
-        if !matches!(sql.kind, LitKind::Str | LitKind::StrRaw(_)) {
-            return None;
-        }
-        while !tokens.is_empty() {
-            tokens.expect_char(',').ok()?;
-            let option = tokens.expect_ident().ok()?;
-            tokens.expect_char('=').ok()?;
-            match option.sym.as_str() {
-                "args" => {
-                    let (args, _) = tokens.expect_subtree().ok()?;
-                    if args.delimiter.kind != DelimiterKind::Bracket {
-                        return None;
-                    }
-                }
-                "checked" => {
-                    if tokens.expect_ident().ok()?.sym.as_str() != "true" {
-                        return None;
-                    }
-                }
-                _ => return None,
-            }
-        }
-        syn::parse_str::<syn::LitStr>(&sql.to_string())
-            .ok()
-            .map(|literal| Self(literal.value()))
+        syn::parse_str(&input.view().token_trees().to_string()).ok()
     }
 
-    pub(super) fn text(&self) -> &str {
-        &self.0
+    /// SQLx resolves file paths from the calling package's manifest directory.
+    pub(super) fn sql(
+        &self,
+        package_root: &Path,
+        read: &mut impl FnMut(&Path) -> anyhow::Result<Option<Arc<str>>>,
+    ) -> anyhow::Result<Option<Arc<str>>> {
+        match &self.source {
+            QuerySource::Inline(sql) => Ok(Some(Arc::from(sql.as_str()))),
+            QuerySource::File(path) => read(&package_root.join(path)),
+        }
+    }
+}
+
+impl Parse for Query {
+    fn parse(input: ParseStream<'_>) -> syn::Result<Self> {
+        let mut source = None;
+        let mut result = QueryResult::Anonymous;
+        while !input.is_empty() {
+            let key: Ident = input.parse()?;
+            input.parse::<Token![=]>()?;
+            match key.to_string().as_str() {
+                "source" if source.is_none() => {
+                    let parts = Punctuated::<LitStr, Token![+]>::parse_separated_nonempty(input)?;
+                    source = Some(QuerySource::Inline(
+                        parts.iter().map(LitStr::value).collect(),
+                    ));
+                }
+                "source_file" if source.is_none() => {
+                    let path = input.parse::<LitStr>()?;
+                    let file = PathBuf::from(path.value());
+                    if file.is_absolute()
+                        || file.parent().is_none_or(|dir| dir.as_os_str().is_empty())
+                    {
+                        return Err(syn::Error::new(
+                            path.span(),
+                            "expected a package-relative SQL file path",
+                        ));
+                    }
+                    source = Some(QuerySource::File(file));
+                }
+                "record" if matches!(result, QueryResult::Anonymous) => {
+                    result = QueryResult::Named(input.parse()?);
+                }
+                "scalar" if matches!(result, QueryResult::Anonymous) => {
+                    input.parse::<Token![_]>()?;
+                    result = QueryResult::Scalar;
+                }
+                "args" => {
+                    // The rule already handles bind expressions, including unfinished ones.
+                    let args;
+                    syn::bracketed!(args in input);
+                    args.parse::<TokenStream>()?;
+                }
+                "checked" => {
+                    let checked: LitBool = input.parse()?;
+                    if !checked.value {
+                        return Err(syn::Error::new(checked.span, "expected a checked query"));
+                    }
+                }
+                _ => return Err(syn::Error::new(key.span(), "unexpected SQLx query option")),
+            }
+            if !input.is_empty() {
+                input.parse::<Token![,]>()?;
+            }
+        }
+        let source = source.ok_or_else(|| input.error("expected a query source"))?;
+        Ok(Self { source, result })
     }
 }

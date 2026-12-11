@@ -1,57 +1,55 @@
 use std::{path::Path, sync::Arc};
 
 use serde::Deserialize;
+use serde_json::Value;
 use sha2::{Digest as _, Sha256};
 
-use super::input::Query;
-
-#[derive(Deserialize)]
-struct OfflineQuery {
-    db_name: String,
-    query: String,
-    hash: String,
-    describe: SqliteDescription,
+#[derive(Clone, Copy, Deserialize)]
+pub(super) enum Database {
+    #[serde(rename = "SQLite")]
+    Sqlite,
+    #[serde(rename = "PostgreSQL")]
+    Postgres,
+    #[serde(rename = "MySQL")]
+    MySql,
 }
 
-/// The part of the offline description needed to construct the result row.
 #[derive(Deserialize)]
-pub(super) struct SqliteDescription {
+pub(super) struct OfflineDescription {
+    #[serde(rename = "db_name")]
+    pub(super) database: Database,
+    query: String,
+    hash: String,
+    pub(super) describe: Columns,
+}
+
+#[derive(Deserialize)]
+pub(super) struct Columns {
     pub(super) columns: Vec<Column>,
-    /// One flag per column, in the same order. JSON `null` means SQLx
-    /// could not tell whether the column can contain `NULL`. We give those
-    /// columns an `Option` field too.
+    /// One flag per column, in the same order. A JSON `null` tells us SQLx
+    /// could not rule out `NULL`, so the Rust field is optional.
     pub(super) nullable: Vec<Option<bool>>,
 }
 
 #[derive(Deserialize)]
 pub(super) struct Column {
     pub(super) name: String,
-    pub(super) type_info: SqliteType,
+    /// The database determines the layout. SQLite uses names like `"Integer"`,
+    /// while MySQL also needs flags such as `UNSIGNED`.
+    pub(super) type_info: Value,
 }
 
-#[derive(Deserialize)]
-pub(super) enum SqliteType {
-    Bool,
-    Int4,
-    Integer,
-    Float,
-    Text,
-    Blob,
-    #[serde(other)]
-    Unsupported,
-}
-
-impl SqliteDescription {
-    /// SQLx hashes the exact SQL text, including its whitespace, to name the
-    /// cache entry. Look in the calling package's `.sqlx` first. If the file
-    /// is missing or unreadable, try the workspace's `.sqlx` directory.
+impl OfflineDescription {
+    /// Look up the exact SQL text, including whitespace. The calling package
+    /// gets first use of its own `.sqlx` directory, with the workspace's cache
+    /// as a fallback if that file is absent.
     pub(super) fn load(
-        query: &Query,
+        sql: &str,
         package_root: &Path,
         workspace_root: &Path,
         mut read: impl FnMut(&Path) -> anyhow::Result<Option<Arc<str>>>,
     ) -> anyhow::Result<Option<Self>> {
-        let hash = hex::encode(Sha256::digest(query.text()));
+        let hash = hex::encode(Sha256::digest(sql));
         let name = format!("query-{hash}.json");
         let mut contents = read(&package_root.join(".sqlx").join(&name))?;
         if contents.is_none() && package_root != workspace_root {
@@ -60,12 +58,12 @@ impl SqliteDescription {
         let Some(contents) = contents else {
             return Ok(None);
         };
-        let Ok(saved) = serde_json::from_str::<OfflineQuery>(&contents) else {
+        let Ok(saved) = serde_json::from_str::<Self>(&contents) else {
             return Ok(None);
         };
-        if saved.db_name != "SQLite" || saved.hash != hash || saved.query != query.text() {
+        if saved.hash != hash || saved.query != sql {
             return Ok(None);
         }
-        Ok(Some(saved.describe))
+        Ok(Some(saved))
     }
 }
