@@ -958,14 +958,21 @@ impl<'a> DeclarationCollector<'a> {
         implementation: LocalDefId,
         order: ItemOrder,
     ) {
-        let Some(export) = &function.proc_macro_export else {
-            return;
-        };
         if !matches!(self.state.target_kind, TargetKind::ProcMacro)
             || module_id != self.state.root_module
         {
             return;
         }
+        let cfg = self.state.cfg_evaluator();
+        // If several export attributes are active while editing, keep the last one in source order.
+        let Some(export) = function.proc_macro_exports.iter().rfind(|export| {
+            export
+                .predicate
+                .as_ref()
+                .is_none_or(|predicate| cfg.is_predicate_enabled(predicate))
+        }) else {
+            return;
+        };
 
         let local_def_id = self.state.def_map_builder.alloc_local_def(LocalDefData {
             module: module_id,

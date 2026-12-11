@@ -3,7 +3,7 @@
 //! Keep paths here rather than deciding that a spelling such as `Clone` is a builtin. Imports can
 //! rename a builtin or bring a different derive with that name into scope.
 
-use rg_cfg_eval::{CfgExpr, CfgGate, CfgPredicate};
+use rg_cfg_eval::{CfgExpr, CfgGate, CfgPredicate, UnsafeAttrHandling, visit_guarded_outer_metas};
 use rg_ir_model::{CrateRef, Path, SourceId};
 use rg_std::{MemorySize, Shrink};
 use rg_syntax::{AstNode as _, T, TextRange, ast};
@@ -116,7 +116,7 @@ impl DeriveMacroCall {
         source: &mut dyn RecordSource,
     ) -> Vec<Self> {
         let mut calls = Vec::new();
-        Self::visit_attrs(item, |meta, predicate| {
+        visit_guarded_outer_metas(item, UnsafeAttrHandling::Keep, |meta, predicate| {
             let Some((name, tokens)) = meta.as_simple_call() else {
                 return;
             };
@@ -144,15 +144,17 @@ impl DeriveMacroCall {
         }
         let mut defaults = Vec::new();
         let mut non_exhaustive = Vec::new();
-        Self::visit_attrs(variant, |meta, predicate| {
-            match meta.as_simple_atom().as_deref() {
+        visit_guarded_outer_metas(
+            variant,
+            UnsafeAttrHandling::Keep,
+            |meta, predicate| match meta.as_simple_atom().as_deref() {
                 Some("default") => defaults.push(predicate.unwrap_or(CfgPredicate::True)),
                 Some("non_exhaustive") => {
                     non_exhaustive.push(predicate.unwrap_or(CfgPredicate::True))
                 }
                 _ => {}
-            }
-        });
+            },
+        );
         if defaults.is_empty() {
             return None;
         }
@@ -167,43 +169,6 @@ impl DeriveMacroCall {
                 )])));
         }
         Some(cfg)
-    }
-
-    /// Read outer attributes together with the `cfg_attr` conditions that guard them.
-    fn visit_attrs(
-        item: &impl ast::HasAttrs,
-        mut visit: impl FnMut(ast::Meta, Option<CfgPredicate>),
-    ) {
-        // TODO: Extract attribute-parsing machinery and such (check r-a for references).
-        for attr in item.attrs().filter(|attr| attr.kind().is_outer()) {
-            let Some(meta) = attr.meta() else { continue };
-            Self::visit_meta(meta, None, &mut visit);
-        }
-    }
-
-    /// Unwrap nested `cfg_attr`s while keeping the conditions that reach each inner attribute.
-    /// For `cfg_attr(a, cfg_attr(b, derive(Clone)))`, the callback receives `derive(Clone)`
-    /// guarded by `all(a, b)`.
-    fn visit_meta(
-        meta: ast::Meta,
-        predicate: Option<CfgPredicate>,
-        visit: &mut impl FnMut(ast::Meta, Option<CfgPredicate>),
-    ) {
-        if let ast::Meta::CfgAttrMeta(meta) = meta {
-            let nested_predicate = meta
-                .cfg_predicate()
-                .map(CfgPredicate::from_ast)
-                .unwrap_or(CfgPredicate::Invalid);
-            let predicate = match predicate {
-                Some(parent) => CfgPredicate::All(vec![parent, nested_predicate]),
-                None => nested_predicate,
-            };
-            for nested in meta.metas() {
-                Self::visit_meta(nested, Some(predicate.clone()), visit);
-            }
-        } else {
-            visit(meta, predicate);
-        }
     }
 
     /// Syntax exposes the arguments of `#[derive(...)]` as a token tree.

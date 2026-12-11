@@ -1,7 +1,8 @@
+use rg_cfg_eval::{CfgPredicate, UnsafeAttrHandling, visit_guarded_outer_metas};
 use rg_ir_model::{CrateRef, FieldKey, Mutability, ProcMacroKind};
 use rg_syntax::{
     AstNode as _,
-    ast::{self, HasAttrs, HasGenericParams, HasName, HasTypeBounds, HasVisibility},
+    ast::{self, HasGenericParams, HasName, HasTypeBounds, HasVisibility},
 };
 use rg_text::Name;
 
@@ -108,70 +109,10 @@ impl FromAst for FunctionItem {
     fn from_ast(item: &Self::AstNode, source: Self::Context<'_>) -> Self {
         // Proc macros are functions syntactically, but their exported name lives in the macro
         // namespace. Retain that identity here so DefMap does not need the original attribute AST.
-        let mut proc_macro_export = None;
-        for attr in item.attrs().filter(|attr| attr.kind().is_outer()) {
-            let Some(meta) = attr.meta() else {
-                continue;
-            };
-            match meta.simple_name().as_deref() {
-                Some("proc_macro") => {
-                    if let Some(name) = item.name() {
-                        proc_macro_export = Some(ProcMacroExport {
-                            name: Name::new(name.text()),
-                            helper_attrs: Vec::new(),
-                            kind: ProcMacroKind::FunctionLike,
-                        });
-                    }
-                }
-                Some("proc_macro_attribute") => {
-                    if let Some(name) = item.name() {
-                        proc_macro_export = Some(ProcMacroExport {
-                            name: Name::new(name.text()),
-                            helper_attrs: Vec::new(),
-                            kind: ProcMacroKind::Attribute,
-                        });
-                    }
-                }
-                Some("proc_macro_derive") => {
-                    let ast::Meta::TokenTreeMeta(meta) = meta else {
-                        continue;
-                    };
-                    let Some(tokens) = meta.token_tree() else {
-                        continue;
-                    };
-                    let mut outer = tokens
-                        .syntax()
-                        .children_with_tokens()
-                        .filter(|e| !e.kind().is_trivia());
-                    let Some(name) =
-                        outer.find_map(|e| e.into_token().filter(|t| t.kind().is_any_identifier()))
-                    else {
-                        continue;
-                    };
-                    let helper_attrs = outer
-                        .find(|e| e.as_token().is_some_and(|t| t.text() == "attributes"))
-                        .and_then(|_| outer.next())
-                        .and_then(|e| e.into_node())
-                        .and_then(ast::TokenTree::cast)
-                        .map(|group| {
-                            group
-                                .syntax()
-                                .children_with_tokens()
-                                .filter_map(|e| e.into_token())
-                                .filter(|token| token.kind().is_any_identifier())
-                                .map(|token| Name::new(token.text()))
-                                .collect()
-                        })
-                        .unwrap_or_default();
-                    proc_macro_export = Some(ProcMacroExport {
-                        name: Name::new(name.text()),
-                        helper_attrs,
-                        kind: ProcMacroKind::Derive,
-                    });
-                }
-                Some(_) | None => {}
-            }
-        }
+        let mut proc_macro_exports = Vec::new();
+        visit_guarded_outer_metas(item, UnsafeAttrHandling::Keep, |meta, predicate| {
+            proc_macro_exports.extend(ProcMacroExport::from_meta(item, meta, predicate));
+        });
 
         Self {
             generics: GenericParams::from_ast(item, source),
@@ -186,8 +127,61 @@ impl FromAst for FunctionItem {
                 is_unsafe: item.unsafe_token().is_some(),
             },
             has_body: item.semicolon_token().is_none(),
-            proc_macro_export,
+            proc_macro_exports,
         }
+    }
+}
+
+impl ProcMacroExport {
+    fn from_meta(item: &ast::Fn, meta: ast::Meta, predicate: Option<CfgPredicate>) -> Option<Self> {
+        let kind = match meta.simple_name().as_deref()? {
+            "proc_macro" => ProcMacroKind::FunctionLike,
+            "proc_macro_attribute" => ProcMacroKind::Attribute,
+            "proc_macro_derive" => ProcMacroKind::Derive,
+            _ => return None,
+        };
+
+        let (name, helper_attrs) = if kind == ProcMacroKind::Derive {
+            // Derives name their public macro and its helpers inside the attribute.
+            let (_, tokens) = meta.as_simple_call()?;
+            let mut outer = tokens
+                .syntax()
+                .children_with_tokens()
+                .filter(|element| !element.kind().is_trivia());
+            let name = outer.find_map(|element| {
+                element
+                    .into_token()
+                    .filter(|token| token.kind().is_any_identifier())
+            })?;
+            let helper_attrs = outer
+                .find(|element| {
+                    element
+                        .as_token()
+                        .is_some_and(|token| token.text() == "attributes")
+                })
+                .and_then(|_| outer.next())
+                .and_then(|element| element.into_node())
+                .and_then(ast::TokenTree::cast)
+                .map(|group| {
+                    group
+                        .syntax()
+                        .children_with_tokens()
+                        .filter_map(|element| element.into_token())
+                        .filter(|token| token.kind().is_any_identifier())
+                        .map(|token| Name::new(token.text()))
+                        .collect()
+                })
+                .unwrap_or_default();
+            (Name::new(name.text()), helper_attrs)
+        } else {
+            (Name::new(item.name()?.text()), Vec::new())
+        };
+        Some(Self {
+            name,
+            helper_attrs,
+            kind,
+            predicate,
+        })
     }
 }
 

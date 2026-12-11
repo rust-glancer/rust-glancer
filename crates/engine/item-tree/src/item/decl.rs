@@ -5,6 +5,7 @@
 
 use std::fmt;
 
+use rg_cfg_eval::CfgPredicate;
 use rg_ir_model::{FieldKey, Mutability, ProcMacroKind, SourceId};
 use rg_std::{MemorySize, Shrink};
 use rg_text::Name;
@@ -221,8 +222,8 @@ pub struct FunctionItem {
     /// Trait completion uses this bit to distinguish required methods from overridable defaults
     /// without retaining the body syntax in the item tree.
     pub has_body: bool,
-    /// Exported proc-macro identity when this function belongs to a proc-macro target.
-    pub proc_macro_export: Option<ProcMacroExport>,
+    /// Export attributes in source order. Only the target knows which conditions are active.
+    pub proc_macro_exports: Vec<ProcMacroExport>,
 }
 
 /// One foreign declaration block and the item-tree nodes declared directly inside it.
@@ -253,6 +254,8 @@ pub struct ProcMacroExport {
     pub helper_attrs: Vec<Name>,
     pub name: Name,
     pub kind: ProcMacroKind,
+    /// The `cfg_attr` condition guarding this export. A direct attribute has no condition.
+    pub predicate: Option<CfgPredicate>,
 }
 
 #[derive(
