@@ -5,8 +5,8 @@
 //! smaller without making downstream crates know about the storage tradeoff.
 
 use rg_item_tree::{
-    ConstItem, FunctionItem, FunctionQualifiers, GenericParams, ParamItem, TypeAliasItem,
-    TypeBound, TypeRef,
+    ConstItem, ExternAbi, FunctionItem, FunctionQualifiers, GenericParams, ParamItem,
+    TypeAliasItem, TypeBound, TypeRef,
 };
 use rg_std::{MemorySize, Shrink};
 use wincode::{SchemaRead, SchemaWrite};
@@ -46,11 +46,13 @@ pub struct FunctionSignature {
     pub(crate) params: Box<[ParamItem]>,
     pub(crate) ret_ty: Option<TypeRef>,
     pub(crate) qualifiers: FunctionQualifiers,
+    extern_abi: Option<Box<ExternAbi>>,
+    is_implicitly_unsafe: bool,
     pub(crate) has_body: bool,
 }
 
 impl FunctionSignature {
-    pub fn from_item(item: &FunctionItem) -> Self {
+    pub fn from_item(item: &FunctionItem, foreign_abi: Option<&ExternAbi>) -> Self {
         let mut params = item.params.clone();
         Shrink::shrink_to_fit(&mut params);
 
@@ -59,6 +61,13 @@ impl FunctionSignature {
             params: params.into_boxed_slice(),
             ret_ty: item.ret_ty.clone(),
             qualifiers: item.qualifiers,
+            extern_abi: item
+                .extern_abi
+                .as_deref()
+                .or(foreign_abi)
+                .cloned()
+                .map(Box::new),
+            is_implicitly_unsafe: foreign_abi.is_some() && !item.is_explicitly_safe,
             has_body: item.has_body,
         }
     }
@@ -77,6 +86,15 @@ impl FunctionSignature {
 
     pub fn qualifiers(&self) -> FunctionQualifiers {
         self.qualifiers
+    }
+
+    /// Whether calling the function requires `unsafe`, including the default in a foreign block.
+    pub fn is_unsafe_to_call(&self) -> bool {
+        self.qualifiers.is_unsafe || self.is_implicitly_unsafe
+    }
+
+    pub fn extern_abi(&self) -> Option<&str> {
+        self.extern_abi.as_deref().map(ExternAbi::as_str)
     }
 
     /// Returns whether this declaration provides an implementation body.

@@ -3,6 +3,71 @@ use expect_test::expect;
 use super::utils::{check_analysis, check_analysis_with_fake_sysroot};
 
 #[test]
+fn hovers_with_function_abis() {
+    check_analysis(
+        r#"
+//- /src/lib.rs crate:extern_abi_hover
+pub unsafe extern "C-unwind" fn unwi$0nd(value: u32) -> u32 { value } // hover("written ABI")
+pub extern fn defa$0ult_abi() {} // hover("bare extern")
+
+unsafe extern "system" {
+    pub fn imported(value: u32) -> u32;
+    pub safe fn safe_import();
+}
+
+fn demo() {
+    unsafe extern {
+        fn local_import();
+    }
+    let _ = impo$0rted; // hover("ABI and default safety from foreign block")
+    let _ = safe_im$0port; // hover("explicitly safe foreign function")
+    let _ = local_im$0port; // hover("default ABI from local foreign block")
+}
+"#,
+        expect![[r#"
+            // written ABI
+            range: 1:33-1:39
+            block:
+              kind: fn
+              path: extern_abi_hover::unwind
+              signature:
+                pub unsafe extern "C-unwind" fn unwind(value: u32) -> u32
+
+            // bare extern
+            range: 2:15-2:26
+            block:
+              kind: fn
+              path: extern_abi_hover::default_abi
+              signature:
+                pub extern "C" fn default_abi()
+
+            // ABI and default safety from foreign block
+            range: 13:13-13:21
+            block:
+              kind: fn
+              path: extern_abi_hover::imported
+              signature:
+                pub unsafe extern "system" fn imported(value: u32) -> u32
+
+            // explicitly safe foreign function
+            range: 14:13-14:24
+            block:
+              kind: fn
+              path: extern_abi_hover::safe_import
+              signature:
+                pub extern "system" fn safe_import()
+
+            // default ABI from local foreign block
+            range: 15:13-15:25
+            block:
+              kind: fn
+              signature:
+                unsafe extern "C" fn local_import()
+        "#]],
+    );
+}
+
+#[test]
 fn hovers_with_evaluated_const_values() {
     check_analysis(
         r#"

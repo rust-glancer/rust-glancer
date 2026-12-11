@@ -110,6 +110,38 @@ fn resolved_expanders_contribute_declarations_and_consumed_references() {
 }
 
 #[test]
+fn hovers_with_the_abi_of_a_rewritten_function() {
+    let fixture = ProjectFixture::build(&attribute_fixture_spec(
+        r#"
+macro_rules! observe {
+    attr() (pub fn $name:ident(value: u32) -> u32 $body:block) => {
+        pub extern "system" fn $name(value: u32) -> u32 $body
+    };
+}
+"#,
+        r#"
+#[provider::observe]
+pub fn callback(value: u32) -> u32 { value }
+
+fn use_callback() {
+    let _ = $callback$callback;
+}
+"#,
+    ));
+
+    fixture.project().inspect(|snapshot| {
+        let editor = EditorQueries {
+            fixture: &fixture,
+            snapshot,
+        };
+        editor.check_hover_signatures(&[(
+            "callback",
+            "pub extern \"system\" fn callback(value: u32) -> u32",
+        )]);
+    });
+}
+
+#[test]
 fn macro_reexport_from_an_rlib_dependency_supplies_generated_items() {
     let fixture = ProjectFixture::build(
         r#"

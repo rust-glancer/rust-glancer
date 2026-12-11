@@ -19,8 +19,8 @@ use rg_item_tree::{
     VisibilityLevel, WherePredicate,
 };
 use rg_semantic_ir::{
-    ConstData, EnumData, FieldData, FunctionData, ItemStoreQuery, StaticData, StructData,
-    TraitData, TypeAliasData, UnionData,
+    ConstData, EnumData, FieldData, FunctionData, FunctionSignature, ItemStoreQuery, StaticData,
+    StructData, TraitData, TypeAliasData, UnionData,
 };
 use rg_text::RustEdition;
 use rg_ty::{
@@ -152,17 +152,7 @@ impl SignatureRenderer {
         application: &TraitApplication,
     ) -> anyhow::Result<String> {
         let mut signature = String::new();
-        let qualifiers = data.signature.qualifiers();
-        if qualifiers.is_const {
-            signature.push_str("const ");
-        }
-        if qualifiers.is_unsafe {
-            signature.push_str("unsafe ");
-        }
-        if qualifiers.is_async {
-            signature.push_str("async ");
-        }
-        signature.push_str("fn ");
+        Self::write_function_prefix(&mut signature, &data.signature);
         write!(signature, "{}", self.syntax.identifier(&data.name))
             .expect("string writes should not fail");
         self.write_trait_impl_generic_params(&mut signature, data.signature.generics());
@@ -433,24 +423,32 @@ impl SignatureRenderer {
         }
     }
 
+    fn write_function_prefix(output: &mut String, signature: &FunctionSignature) {
+        let qualifiers = signature.qualifiers();
+        if qualifiers.is_const {
+            output.push_str("const ");
+        }
+        if qualifiers.is_async {
+            output.push_str("async ");
+        }
+        if signature.is_unsafe_to_call() {
+            output.push_str("unsafe ");
+        }
+        if let Some(abi) = signature.extern_abi() {
+            output.push_str("extern ");
+            output.push_str(abi);
+            output.push(' ');
+        }
+        output.push_str("fn ");
+    }
+
     fn render_function_signature(
         &self,
         data: &FunctionData,
         mut parameter_range: impl FnMut(usize, Range<usize>),
     ) -> String {
         let mut signature = Self::visibility_prefix(&data.visibility);
-        let qualifiers = data.signature.qualifiers();
-        if qualifiers.is_const {
-            signature.push_str("const ");
-        }
-        if qualifiers.is_unsafe {
-            signature.push_str("unsafe ");
-        }
-        if qualifiers.is_async {
-            signature.push_str("async ");
-        }
-
-        signature.push_str("fn ");
+        Self::write_function_prefix(&mut signature, &data.signature);
         write!(signature, "{}", self.syntax.identifier(&data.name))
             .expect("string writes should not fail");
         let generics = data.signature.generics();

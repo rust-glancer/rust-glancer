@@ -743,14 +743,19 @@ impl<'a> TraitSelectionFixtureParser<'a> {
             name: Name::new(name),
             visibility: VisibilityLevel::Public,
             docs: None,
-            signature: FunctionSignature::from_item(&FunctionItem {
-                generics,
-                params: Vec::new(),
-                ret_ty: Some(parse_type_ref(ret_ty)),
-                qualifiers: FunctionQualifiers::default(),
-                has_body: false,
-                proc_macro_exports: Vec::new(),
-            }),
+            signature: FunctionSignature::from_item(
+                &FunctionItem {
+                    generics,
+                    params: Vec::new(),
+                    ret_ty: Some(parse_type_ref(ret_ty)),
+                    qualifiers: FunctionQualifiers::default(),
+                    extern_abi: None,
+                    is_explicitly_safe: false,
+                    has_body: false,
+                    proc_macro_exports: Vec::new(),
+                },
+                None,
+            ),
         });
     }
 

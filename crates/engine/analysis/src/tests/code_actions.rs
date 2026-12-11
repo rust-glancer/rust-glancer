@@ -14,7 +14,7 @@ trait Service<T> {
     const REQUIRED: T;
     const DEFAULTED: T = loop {};
 
-    fn required(&self, value: T) -> Self::Output;
+    extern "C" fn required(&self, value: T) -> Self::Output;
     async fn load(&self) -> T;
     fn defaulted(&self) -> T { loop {} }
 }
@@ -36,7 +36,7 @@ impl Service$0<u8> for Worker { // code_actions("implement missing members").in_
                     const REQUIRED: T;
                     const DEFAULTED: T = loop {};
 
-                    fn required(&self, value: T) -> Self::Output;
+                    extern "C" fn required(&self, value: T) -> Self::Output;
                     async fn load(&self) -> T;
                     fn defaulted(&self) -> T { loop {} }
                 }
@@ -48,7 +48,7 @@ impl Service$0<u8> for Worker { // code_actions("implement missing members").in_
 
                     const REQUIRED: u8 = todo!();
 
-                    fn required(&self, value: u8) -> Self::Output {
+                    extern "C" fn required(&self, value: u8) -> Self::Output {
                         todo!()
                     }
 

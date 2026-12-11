@@ -217,6 +217,9 @@ pub struct FunctionItem {
     pub params: Vec<ParamItem>,
     pub ret_ty: Option<TypeRef>,
     pub qualifiers: FunctionQualifiers,
+    pub extern_abi: Option<Box<ExternAbi>>,
+    /// Whether the declaration is written `safe fn` inside a foreign block.
+    pub is_explicitly_safe: bool,
     /// Whether the declaration has a body instead of ending with `;`.
     ///
     /// Trait completion uses this bit to distinguish required methods from overridable defaults
@@ -235,10 +238,25 @@ pub struct FunctionItem {
 pub struct ExternBlockItem {
     /// Direct child declarations in source order.
     pub items: Vec<ItemTreeId>,
-    /// Explicit ABI token text, including quotes, such as `"C"`.
-    pub abi: Option<String>,
+    pub abi: ExternAbi,
     /// Whether the block was written as `unsafe extern ...`.
     pub is_unsafe: bool,
+}
+
+/// ABI string literal, including the quotes. Bare `extern` uses `"C"`.
+#[derive(Debug, Clone, PartialEq, Eq, SchemaRead, SchemaWrite, MemorySize, Shrink)]
+pub struct ExternAbi(pub(crate) String);
+
+impl ExternAbi {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl Default for ExternAbi {
+    fn default() -> Self {
+        Self("\"C\"".to_owned())
+    }
 }
 
 /// Macro-namespace export declared by an attribute on a function-shaped item.

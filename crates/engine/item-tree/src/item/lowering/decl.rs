@@ -11,10 +11,10 @@ use crate::{
     RecordSource, SourceRole,
     item::{
         ConstExpr, ConstItem, ConstParamData, DeriveAttrs, Documentation, EnumItem,
-        EnumVariantItem, ExternBlockItem, FieldItem, FieldList, FunctionItem, FunctionQualifiers,
-        GenericParams, ImplItem, ImplPolarity, ItemTreeId, LifetimeParamData, ParamItem, ParamKind,
-        ProcMacroExport, StaticItem, StructItem, TraitItem, TypeAliasItem, TypeParamData, TypeRef,
-        UnionItem, UserFacingAttrs, VisibilityLevel, WherePredicate,
+        EnumVariantItem, ExternAbi, ExternBlockItem, FieldItem, FieldList, FunctionItem,
+        FunctionQualifiers, GenericParams, ImplItem, ImplPolarity, ItemTreeId, LifetimeParamData,
+        ParamItem, ParamKind, ProcMacroExport, StaticItem, StructItem, TraitItem, TypeAliasItem,
+        TypeParamData, TypeRef, UnionItem, UserFacingAttrs, VisibilityLevel, WherePredicate,
     },
 };
 
@@ -126,6 +126,10 @@ impl FromAst for FunctionItem {
                 is_const: item.const_token().is_some(),
                 is_unsafe: item.unsafe_token().is_some(),
             },
+            extern_abi: item
+                .abi()
+                .map(|abi| Box::new(ExternAbi::from_ast(&abi, ()))),
+            is_explicitly_safe: item.safe_token().is_some(),
             has_body: item.semicolon_token().is_none(),
             proc_macro_exports,
         }
@@ -194,10 +198,19 @@ impl FromAst for ExternBlockItem {
             items,
             abi: block
                 .abi()
-                .and_then(|abi| abi.string_token())
-                .map(|token| token.text().to_string()),
+                .map_or_else(ExternAbi::default, |abi| ExternAbi::from_ast(&abi, ())),
             is_unsafe: block.unsafe_token().is_some(),
         }
+    }
+}
+
+impl FromAst for ExternAbi {
+    type AstNode = ast::Abi;
+    type Context<'a> = ();
+
+    fn from_ast(abi: &Self::AstNode, (): Self::Context<'_>) -> Self {
+        abi.string_token()
+            .map_or_else(Self::default, |token| Self(token.text().to_owned()))
     }
 }
 
