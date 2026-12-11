@@ -2,10 +2,69 @@ mod utils;
 
 use std::{fmt::Write as _, fs};
 
+use rg_builtin_proc_macros::BuiltinProcMacro;
+
 use self::utils::{RegistryFixture, export_names, select};
 use crate::registry::{
     DisabledExpander, ProcExpanderRegistry, ProcExpanderRegistryOptions, SelectedExpander,
 };
+
+#[test]
+fn sqlx_builtin_follows_bundled_rule_selection() {
+    let fixture = RegistryFixture::new(
+        r#"
+//- /local/bundle.toml
+format = 1
+edition = "2024"
+[applies]
+package = "sqlx-macros"
+source = "crates-io"
+version = ">=0.8"
+[[macros]]
+kind = "function"
+export = "expand_query"
+rules = "rules.rge"
+//- /local/rules.rge
+macro_rules! expand_query { ($($input:tt)*) => opaque(u8); }
+"#,
+    );
+    let bundled = fixture.load([]);
+    let sqlx = |registry: &ProcExpanderRegistry, version: &str| {
+        select(registry, "sqlx-macros", version, "crates-io").expect("select SQLx rules")
+    };
+    for (version, expected) in [
+        ("0.8.6", Some(BuiltinProcMacro::SqlxQuery)),
+        ("0.9.0", Some(BuiltinProcMacro::SqlxQuery)),
+        ("0.10.0", None),
+        ("1.0.0", None),
+    ] {
+        let selected = sqlx(&bundled, version);
+        let query = selected
+            .iter()
+            .find(|rule| rule.definition.export.as_str() == "expand_query")
+            .expect("the registry supplies the query rule");
+        assert_eq!(query.builtin, expected, "{version}");
+    }
+    let disabled = DisabledExpander::new(
+        "sqlx-macros",
+        "crates-io",
+        ">=0.8",
+        "function",
+        "expand_query",
+    )
+    .expect("valid disable rule");
+    assert!(!export_names(&sqlx(&fixture.load([disabled]), "0.8.6")).contains(&"expand_query"));
+
+    let fixture = fixture.with_sources(&["local"], &[]);
+    let local = fixture.load([]);
+    let selected = sqlx(&local, "0.8.6");
+    let query = selected
+        .iter()
+        .find(|rule| rule.definition.export.as_str() == "expand_query")
+        .expect("the override supplies a query rule");
+    assert!(query.definition.rules.contains("opaque(u8)"));
+    assert_eq!(query.builtin, None);
+}
 
 fn disable_primary() -> DisabledExpander {
     DisabledExpander::new("provider", "crates-io", ">=2", "derive", "Primary").unwrap()

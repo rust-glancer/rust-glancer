@@ -1941,6 +1941,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "rg_builtin_proc_macros"
+version = "0.0.0"
+dependencies = [
+ "anyhow",
+ "cargo_metadata",
+ "hex",
+ "rg_ir_model",
+ "rg_macro_expand",
+ "rg_std",
+ "rg_syntax",
+ "rg_tt",
+ "serde",
+ "serde_json",
+ "sha2",
+ "syn 2.0.117",
+ "wincode",
+]
+
+[[package]]
 name = "rg_cfg_eval"
 version = "0.0.0"
 dependencies = [
@@ -1991,6 +2010,7 @@ dependencies = [
  "derive_more",
  "expect-test",
  "rg_arena",
+ "rg_builtin_proc_macros",
  "rg_cfg_eval",
  "rg_ir_model",
  "rg_item_tree",
@@ -2205,6 +2225,7 @@ dependencies = [
  "proc-macro2",
  "quote",
  "rg_arena",
+ "rg_builtin_proc_macros",
  "rg_cfg_eval",
  "rg_ir_model",
  "rg_macro_expand",
@@ -2396,6 +2417,7 @@ dependencies = [
  "depinfo",
  "derive_more",
  "expect-test",
+ "rg_builtin_proc_macros",
  "rg_cfg_eval",
  "rg_ir_model",
  "rg_proc_macro_expander",

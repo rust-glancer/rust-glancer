@@ -4,6 +4,7 @@ use std::{collections::BTreeMap, sync::Arc};
 
 use anyhow::{Context as _, Result};
 use cargo_metadata::semver::VersionReq;
+use rg_builtin_proc_macros::BuiltinProcMacro;
 use rg_ir_model::ProcMacroKind;
 use rg_std::MemorySize;
 use rg_text::Name;
@@ -16,11 +17,13 @@ use super::{
 };
 use crate::{ExpanderDefinition, ExpanderDocumentation};
 
-/// The rule and hover documentation chosen for one macro export.
+/// The rule and hover documentation chosen for one macro export, along with
+/// any built-in that can supplement the rule.
 #[derive(Debug, Clone, PartialEq, Eq, MemorySize)]
 pub struct SelectedExpander {
     pub definition: Arc<ExpanderDefinition>,
     pub documentation: Arc<ExpanderDocumentation>,
+    pub builtin: Option<BuiltinProcMacro>,
 }
 
 /// A workspace can turn off one export for a range of upstream Cargo versions.
@@ -142,9 +145,23 @@ impl ProcExpanderRegistry {
                             bundle_path()
                         )
                     })?;
+                // A built-in belongs to the bundled rule for a crates.io
+                // export. A workspace override takes precedence over both.
+                let builtin =
+                    if matches!(files, Files::Embedded) && package.source == Some("crates-io") {
+                        BuiltinProcMacro::for_export(
+                            package.name,
+                            package.version,
+                            entry.kind,
+                            entry.export.as_str(),
+                        )
+                    } else {
+                        None
+                    };
                 let expander = SelectedExpander {
                     definition: Arc::new(manifest.definition(entry, text)),
                     documentation: Arc::clone(&manifest.documentation),
+                    builtin,
                 };
                 rules.insert(key, (expander, files, dir));
             }

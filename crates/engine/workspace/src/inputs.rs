@@ -7,6 +7,7 @@
 use std::sync::Arc;
 
 use ajika::InputInit;
+use rg_builtin_proc_macros::BuiltinProcMacro;
 use rg_cfg_eval::CfgOptions;
 use rg_ir_model::{CrateRef, PackageSlot, ProcMacroKind};
 use rg_proc_macro_expander::{ExpanderDefinition, ExpanderDocumentation};
@@ -21,6 +22,8 @@ pub struct PackageInput {
     #[input(arc)]
     cfg: CfgOptions,
     name: String,
+    /// The package directory, used to find data next to the caller's Cargo.toml.
+    root_dir: NativeOsString,
     /// True if this package or any of its dependencies supplies a selected expander.
     /// Otherwise item collection can skip looking up potential macro attributes.
     expanders_in_dependencies: bool,
@@ -37,6 +40,8 @@ pub struct ExpanderDefinitionInput {
     definition: Option<Arc<ExpanderDefinition>>,
     #[input(initialize = ExpanderDefinitionInput::missing)]
     documentation: Option<Arc<ExpanderDocumentation>>,
+    #[input(initialize = ExpanderDefinitionInput::missing)]
+    builtin: Option<BuiltinProcMacro>,
 }
 
 impl ExpanderDefinitionInput {
@@ -50,6 +55,7 @@ impl ExpanderDefinitionInput {
 
 #[ajika::input(key = (), durability = High)]
 pub struct WorkspaceInput {
+    root_dir: NativeOsString,
     #[input(arc)]
     target_cfg: CfgOptions,
     /// Analyzed targets in package/target order.

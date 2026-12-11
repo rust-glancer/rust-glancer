@@ -6,6 +6,7 @@
 
 use std::sync::Arc;
 
+use rg_builtin_proc_macros::BuiltinProcMacro;
 use rg_ir_model::{CrateRef, LocalDefId, LocalDefRef, ProcMacroKind};
 use rg_item_tree::{BuiltinMacroKind, Documentation, MacroDefinitionItem};
 use rg_macro_runtime::DeclarativeMacroDefinition;
@@ -229,6 +230,16 @@ impl<'a> MacroDefinitionView<'a> {
         Ok(input
             .documentation(db)?
             .and_then(|docs| docs.get(description_id).map(str::to_owned)))
+    }
+
+    pub(crate) fn builtin_proc_macro(
+        self,
+        db: &QueryContext<'_>,
+    ) -> ajika::Result<Option<BuiltinProcMacro>> {
+        let Some(input) = self.expander_definition_input() else {
+            return Ok(None);
+        };
+        input.builtin(db)
     }
 
     fn expander_definition_input(self) -> Option<ExpanderDefinitionInput> {

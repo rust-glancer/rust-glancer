@@ -111,9 +111,11 @@ impl WorkspaceMetadata {
         update.forget_all(PackageInput::EDITION);
         update.forget_all(PackageInput::CFG);
         update.forget_all(PackageInput::NAME);
+        update.forget_all(PackageInput::ROOT_DIR);
         update.forget_all(PackageInput::ORIGIN);
         update.forget_all(ExpanderDefinitionInput::DEFINITION);
         update.forget_all(ExpanderDefinitionInput::DOCUMENTATION);
+        update.forget_all(ExpanderDefinitionInput::BUILTIN);
         update.forget_all(PackageInput::EXPANDERS_IN_DEPENDENCIES);
         // Follow reverse dependencies once. Unrelated targets and the sysroot can keep
         // collecting declarations without opening annotated source for macro lookup.
@@ -149,6 +151,10 @@ impl WorkspaceMetadata {
             input.set_edition(update, package.edition)?;
             input.set_cfg(update, package.cfg_options.clone())?;
             input.set_name(update, package.name.clone())?;
+            input.set_root_dir(
+                update,
+                NativeOsString::from_os_str(package.root_dir().as_os_str()),
+            )?;
             input.set_origin(update, package.origin.clone())?;
             input.set_expanders_in_dependencies(update, reachable[slot.0])?;
             for expander in &package.proc_macro_expanders {
@@ -157,6 +163,9 @@ impl WorkspaceMetadata {
                     ExpanderDefinitionInput::at((slot, definition.kind, definition.export.clone()));
                 input.set_definition(update, Some(Arc::clone(definition)))?;
                 input.set_documentation(update, Some(Arc::clone(&expander.documentation)))?;
+                if let Some(builtin) = expander.builtin {
+                    input.set_builtin(update, Some(builtin))?;
+                }
             }
             input.set_generated_sources(update, package.cargo_generated_sources.clone())?;
         }
@@ -172,6 +181,10 @@ impl WorkspaceMetadata {
             input.set_kind(update, target.kind.clone())?;
         }
         let workspace = WorkspaceInput::at(());
+        workspace.set_root_dir(
+            update,
+            NativeOsString::from_os_str(self.workspace_root().as_os_str()),
+        )?;
         workspace.set_targets(update, targets)?;
         workspace.set_target_cfg(update, self.target_cfg_options.clone())
     }

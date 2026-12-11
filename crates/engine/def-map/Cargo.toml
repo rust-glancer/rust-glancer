@@ -17,6 +17,7 @@ rustc-hash.workspace = true
 tracing.workspace = true
 wincode.workspace = true
 rg_arena.workspace = true
+rg_builtin_proc_macros.workspace = true
 rg_cfg_eval.workspace = true
 rg_macro_runtime.workspace = true
 rg_profile.workspace = true

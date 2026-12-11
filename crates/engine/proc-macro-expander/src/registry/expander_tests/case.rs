@@ -109,6 +109,7 @@ impl TestCase<'_> {
 
     /// A `miss` expects that no arm matched. An `unknown` case expects a matching
     /// arm with no generated Rust, so we still check any reads and hover notes.
+    /// An `opaque` case checks the result type in place of generated Rust.
     fn check_expansion(
         &self,
         definition: &ExpanderDefinition,
@@ -182,7 +183,22 @@ impl TestCase<'_> {
                 Some("type") => ExpansionParseKind::Type,
                 Some(position) => anyhow::bail!("unknown test position {position}"),
             };
-            let syntax = result.syntax(kind).context("invalid expander output")?;
+            let checks_opaque = self.table.get("opaque").and_then(Item::as_bool) == Some(true);
+            let output = result
+                .output
+                .parse(kind)
+                .context("invalid expander output")?;
+            let syntax = match (output, checks_opaque) {
+                (ExpanderResult::Rust(syntax), false) | (ExpanderResult::Opaque(syntax), true) => {
+                    syntax
+                }
+                (ExpanderResult::Opaque(ty), false) => anyhow::bail!(
+                    "expected generated Rust, got opaque type {}",
+                    ty.parse.syntax_node().text()
+                ),
+                (_, true) => anyhow::bail!("expected an opaque result type"),
+                (ExpanderResult::Unknown, false) => anyhow::bail!("expected generated Rust"),
+            };
             let text: String = syntax
                 .parse
                 .syntax_node()

@@ -7,11 +7,13 @@
 
 use std::{
     cell::{Cell, RefCell},
+    path::PathBuf,
     rc::Rc,
     sync::Arc,
 };
 
 use anyhow::Context as _;
+use rg_builtin_proc_macros::BuiltinProcMacro;
 use rg_ir_model::{BuiltinMacroExprKind, CrateRef, DefMapRef, ModuleId, ModuleRef, Path};
 use rg_item_tree::BuiltinMacroKind;
 use rg_macro_runtime::{
@@ -19,9 +21,10 @@ use rg_macro_runtime::{
     expander_limits,
 };
 use rg_proc_macro_expander::{ExpanderDefinition, ExpanderResult};
-use rg_source::QueryContext;
+use rg_source::{QueryContext, SourceInput};
 use rg_syntax::{AstNode, Parse, SyntaxNode, ast};
 use rg_text::Name;
+use rg_workspace::{PackageInput, WorkspaceInput};
 
 use self::call::{BodyMacroCallee, BodyMacroInvocation, ResolvedBodyMacroCall};
 use super::{DefMapQuery, DefinitionReader, MacroDefinitionView, NameResolutionEnv};
@@ -185,7 +188,8 @@ impl<'db, 'txn> BodyMacroExpander<'db, 'txn> {
             &site,
             ast_call,
             ExpansionParseKind::Expr,
-        ) else {
+        )?
+        else {
             return Ok(Some(BodyMacroExpansionOutcome::new(definition, None)));
         };
         Ok(Some(expanded.map_expansion(|expansion| {
@@ -260,7 +264,7 @@ impl<'db, 'txn> BodyMacroExpander<'db, 'txn> {
             return Ok(Some(empty));
         }
         Ok(Some(
-            self.expand_resolved_syntax(&resolved, site, call, parse_kind)
+            self.expand_resolved_syntax(&resolved, site, call, parse_kind)?
                 .unwrap_or(empty),
         ))
     }
@@ -273,38 +277,46 @@ impl<'db, 'txn> BodyMacroExpander<'db, 'txn> {
         site: &BodyMacroCallSite<'_>,
         call: &ast::MacroCall,
         parse_kind: ExpansionParseKind,
-    ) -> Option<BodyMacroExpansionOutcome<BodyMacroSyntaxExpansion<N>>> {
+    ) -> anyhow::Result<Option<BodyMacroExpansionOutcome<BodyMacroSyntaxExpansion<N>>>> {
         let invocation = || resolved.invocation(site, call);
         let syntax = match &resolved.callee {
             BodyMacroCallee::ProcExpander(definition, expander) => {
+                let Some(invocation) = invocation() else {
+                    return Ok(None);
+                };
                 return self.expand_proc_macro_body(
-                    &invocation()?,
+                    &invocation,
                     site,
                     *definition,
                     expander,
                     parse_kind,
                 );
             }
-            BodyMacroCallee::Declarative(definition) => self.expand_call_output(
-                &invocation()?,
-                site.expansion_origin(),
-                *definition,
-                parse_kind,
-            )?,
+            BodyMacroCallee::Declarative(definition) => invocation().and_then(|invocation| {
+                self.expand_call_output(
+                    &invocation,
+                    site.expansion_origin(),
+                    *definition,
+                    parse_kind,
+                )
+            }),
             BodyMacroCallee::Builtin {
                 kind: BuiltinMacroKind::CfgSelect,
                 ..
-            } => Self::expand_cfg_select(&invocation()?, site, parse_kind)?,
+            } => invocation()
+                .and_then(|invocation| Self::expand_cfg_select(&invocation, site, parse_kind)),
             BodyMacroCallee::Builtin { .. } | BodyMacroCallee::ProcMacroWithoutExpander(_) => {
-                return None;
+                return Ok(None);
             }
         };
-        Some(BodyMacroExpansionOutcome::new(
-            resolved.definition(),
-            syntax
-                .cast_root_or_child::<N>()
-                .map(BodyMacroSyntaxExpansion::Rust),
-        ))
+        Ok(syntax.map(|syntax| {
+            BodyMacroExpansionOutcome::new(
+                resolved.definition(),
+                syntax
+                    .cast_root_or_child::<N>()
+                    .map(BodyMacroSyntaxExpansion::Rust),
+            )
+        }))
     }
 
     fn resolve_body_macro_call<'a>(
@@ -376,16 +388,31 @@ impl<'db, 'txn> BodyMacroExpander<'db, 'txn> {
         resolved: MacroDefinitionView<'_>,
         definition: &Arc<ExpanderDefinition>,
         position: ExpansionParseKind,
-    ) -> Option<BodyMacroExpansionOutcome<BodyMacroSyntaxExpansion<N>>> {
-        let expander = self.runtime.expander(resolved.def_ref, definition)?;
-        let syntax = expander
+    ) -> anyhow::Result<Option<BodyMacroExpansionOutcome<BodyMacroSyntaxExpansion<N>>>> {
+        let Some(expander) = self.runtime.expander(resolved.def_ref, definition) else {
+            return Ok(None);
+        };
+        let Some(mut syntax) = expander
             .body_syntax(
                 invocation.args(),
                 invocation.call_site(),
                 site.cfg(),
                 position,
             )
-            .ok()??;
+            .ok()
+            .flatten()
+        else {
+            return Ok(None);
+        };
+        // Keep the rule's reads and hover notes. A built-in can fill in an
+        // unknown result when it understands the call and its project data.
+        if matches!(syntax.output, ExpanderResult::Unknown)
+            && let Some(builtin) = resolved.builtin_proc_macro(self.db)?
+            && let Some(generated) =
+                self.expand_builtin_body(builtin, invocation, site, position)?
+        {
+            syntax.output = ExpanderResult::Rust(generated);
+        }
         let mapped = |syntax| {
             ExpandedBodyMacro::from_expansion(
                 syntax,
@@ -394,7 +421,15 @@ impl<'db, 'txn> BodyMacroExpander<'db, 'txn> {
                 resolved.data.dollar_crate,
             )
         };
-        Some(BodyMacroExpansionOutcome {
+        let Some(reads) = syntax
+            .reads
+            .into_iter()
+            .map(|s| mapped(s).cast_root_or_child::<ast::Expr>())
+            .collect::<Option<Vec<_>>>()
+        else {
+            return Ok(None);
+        };
+        Ok(Some(BodyMacroExpansionOutcome {
             definition: resolved.def_ref,
             expansion: match syntax.output {
                 ExpanderResult::Rust(output) => mapped(output)
@@ -421,12 +456,48 @@ impl<'db, 'txn> BodyMacroExpander<'db, 'txn> {
                     ))
                 })
                 .collect(),
-            reads: syntax
-                .reads
-                .into_iter()
-                .map(|s| mapped(s).cast_root_or_child::<ast::Expr>())
-                .collect::<Option<Vec<_>>>()?,
-        })
+            reads,
+        }))
+    }
+
+    /// Give the built-in access to files through this query's input view.
+    /// For `sqlx::query!`, the package root belongs to the code calling the
+    /// macro, even though the proc-macro export comes from `sqlx-macros`.
+    fn expand_builtin_body(
+        &self,
+        builtin: BuiltinProcMacro,
+        invocation: &BodyMacroInvocation,
+        site: &BodyMacroCallSite<'_>,
+        position: ExpansionParseKind,
+    ) -> anyhow::Result<Option<ExpansionSyntax>> {
+        let Some(caller) = site.crate_ref() else {
+            return Ok(None);
+        };
+        let package = PackageInput::at(caller.package).root_dir(self.db)?;
+        let workspace = WorkspaceInput::at(()).root_dir(self.db)?;
+        let (Some(package), Some(workspace)) =
+            (package.into_os_string(), workspace.into_os_string())
+        else {
+            return Ok(None);
+        };
+        builtin.expand(
+            invocation.args(),
+            invocation.call_site(),
+            position,
+            &PathBuf::from(package),
+            &PathBuf::from(workspace),
+            |path| {
+                // Track missing files too. A later input view may include a
+                // cache file that was missing when this body was analyzed.
+                if let Some(file) = SourceInput::file_at(self.db, path)?
+                    && SourceInput::is_readable(self.db, file)?
+                {
+                    Ok(Some(SourceInput::entry(self.db, file)?.text()?))
+                } else {
+                    Ok(None)
+                }
+            },
+        )
     }
 
     fn expand_call_output(

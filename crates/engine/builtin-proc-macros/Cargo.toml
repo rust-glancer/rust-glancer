@@ -1,0 +1,27 @@
+[package]
+name = "rg_builtin_proc_macros"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+description = "Built-in procedural macro expansion for Rust Glancer."
+
+[dependencies]
+anyhow.workspace = true
+cargo_metadata.workspace = true
+hex.workspace = true
+rg_ir_model.workspace = true
+rg_macro_expand.workspace = true
+rg_std.workspace = true
+rg_syntax.workspace = true
+rg_tt.workspace = true
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
+sha2.workspace = true
+syn.workspace = true
+wincode.workspace = true
+
+[lints]
+workspace = true
