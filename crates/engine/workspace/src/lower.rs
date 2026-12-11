@@ -335,7 +335,14 @@ impl CargoMetadataLowerer {
     fn target_kind(&self, target: &cargo_metadata::Target) -> TargetKind {
         if target.is_kind(cargo_metadata::TargetKind::ProcMacro) {
             TargetKind::ProcMacro
-        } else if target.is_kind(cargo_metadata::TargetKind::Lib) {
+        } else if target.kind.iter().any(|kind| {
+            matches!(
+                kind,
+                cargo_metadata::TargetKind::Lib
+                    | cargo_metadata::TargetKind::RLib
+                    | cargo_metadata::TargetKind::DyLib
+            )
+        }) {
             TargetKind::Lib
         } else if target.is_kind(cargo_metadata::TargetKind::Bin) {
             TargetKind::Bin

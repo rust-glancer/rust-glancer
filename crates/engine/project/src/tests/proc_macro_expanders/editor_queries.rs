@@ -110,6 +110,88 @@ fn resolved_expanders_contribute_declarations_and_consumed_references() {
 }
 
 #[test]
+fn macro_reexport_from_an_rlib_dependency_supplies_generated_items() {
+    let fixture = ProjectFixture::build(
+        r#"
+//- /Cargo.toml
+[package]
+name = "consumer"
+version = "0.1.0"
+edition = "2024"
+[dependencies]
+facade = { path = "facade" }
+[workspace]
+exclude = ["facade", "provider"]
+//- /facade/Cargo.toml
+[package]
+name = "facade"
+version = "1.0.0"
+edition = "2024"
+[lib]
+crate-type = ["rlib"]
+[dependencies]
+provider = { path = "../provider" }
+//- /facade/src/lib.rs
+pub use provider::generate;
+//- /provider/Cargo.toml
+[package]
+name = "provider"
+version = "1.0.0"
+edition = "2024"
+[lib]
+proc-macro = true
+//- /provider/src/lib.rs
+extern crate proc_macro;
+
+#[proc_macro]
+pub fn generate(_: proc_macro::TokenStream) -> proc_macro::TokenStream {
+    proc_macro::TokenStream::new()
+}
+//- /.rust-glancer/config.toml
+[proc-macros]
+bundles = ["expanders"]
+//- /expanders/bundle.toml
+format = 1
+edition = "2024"
+[applies]
+package = "provider"
+source = "path:provider"
+version = "1.0.0"
+[[macros]]
+kind = "function"
+export = "generate"
+rules = "generate.rge"
+//- /expanders/generate.rge
+macro_rules! generate {
+    ($name:ident) => { pub fn $name() -> u16 { 42 } };
+}
+//- /src/lib.rs
+facade::generate!($macro_input$accessor);
+
+fn call() {
+    let _ = $call$accessor();
+}
+"#,
+    );
+
+    fixture.project().inspect(|snapshot| {
+        let editor = EditorQueries {
+            fixture: &fixture,
+            snapshot,
+        };
+        editor.check_hover_signatures(&[("call", "pub fn accessor() -> u16")]);
+
+        let (context, offset) = editor.position("macro_input");
+        let targets = editor.definitions_at("call");
+        let [target] = targets.as_slice() else {
+            panic!("expected one definition for the generated function: {targets:?}");
+        };
+        assert_eq!(target.file_id, context.file);
+        assert_eq!(target.span.expect("macro input range").start, offset);
+    });
+}
+
+#[test]
 fn opaque_expander_results_supply_types_and_keep_input_reads() {
     let fixture = ProjectFixture::build(&function_fixture_spec(
         r#"
