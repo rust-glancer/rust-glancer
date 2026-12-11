@@ -594,7 +594,6 @@ impl<'a> DeclarationCollector<'a> {
         self.state.cfg_evaluator().is_enabled(&item.cfg)
     }
 
-    /// Allocate a named declaration and insert its bindings into each namespace it occupies.
     fn collect_local_def(
         &mut self,
         module_id: ModuleId,
@@ -602,48 +601,9 @@ impl<'a> DeclarationCollector<'a> {
         source: ItemSource,
         provenance: NameBindingProvenance,
     ) -> Option<LocalDefId> {
-        let kind = LocalDefKind::from_item_tag(item.kind.tag())?;
-        let namespaces = kind.scope_namespaces(&item.kind);
-        let name = item.name.clone()?;
-        let visibilities = self.state.def_map_builder.resolve_local_def_visibilities(
-            module_id,
-            &item.kind,
-            &item.visibility,
-        );
-
-        // Keep the item's source identity for Semantic IR while making its name visible now.
-        let local_def_id = self.state.def_map_builder.alloc_local_def(LocalDefData {
-            module: module_id,
-            name: name.clone(),
-            kind,
-            namespaces,
-            visibility: item.visibility.clone(),
-            source,
-            file_id: item.file_id,
-            name_location: item.name_location,
-            location: item.location,
-            user_facing_attrs: item.user_facing_attrs,
-        });
         self.state
             .def_map_builder
-            .module_mut(module_id)
-            .expect("module should exist for local definition")
-            .local_defs
-            .push(local_def_id);
-        let def = DefId::Local(LocalDefRef {
-            origin: DefMapRef::Crate(self.state.crate_ref),
-            local_def: local_def_id,
-        });
-        for namespace in namespaces.iter() {
-            self.state.def_map_builder.insert_direct_binding(
-                module_id,
-                &name,
-                namespace,
-                NameBinding::new(def, *visibilities.get(namespace), provenance),
-            );
-        }
-
-        Some(local_def_id)
+            .collect_local_def(module_id, item, source, provenance)
     }
 
     /// Retain variant targets for qualified paths and imports without adding bare names to the module.
@@ -986,12 +946,6 @@ impl<'a> DeclarationCollector<'a> {
             location: item.location,
             user_facing_attrs: item.user_facing_attrs,
         });
-        self.state
-            .def_map_builder
-            .module_mut(module_id)
-            .expect("proc-macro root module should exist")
-            .local_defs
-            .push(local_def_id);
 
         let def = DefId::Local(LocalDefRef {
             origin: DefMapRef::Crate(self.state.crate_ref),

@@ -9,10 +9,10 @@ use std::{collections::HashMap, convert::Infallible, mem};
 
 use rg_arena::Arena;
 use rg_ir_model::{
-    DefMapRef, ImportId, LocalDefId, LocalDefRef, LocalEnumVariantId, LocalImplId, LocalImplRef,
-    ModuleId, ModuleRef,
+    DefId, DefMapRef, ImportId, LocalDefId, LocalDefRef, LocalEnumVariantId, LocalImplId,
+    LocalImplRef, ModuleId, ModuleRef,
 };
-use rg_item_tree::{EnumItem, FieldList, ItemKind, VisibilityLevel};
+use rg_item_tree::{EnumItem, FieldList, ItemKind, ItemNode, VisibilityLevel};
 use rg_std::{MemoryRecorder, MemorySize, Shrink};
 use rg_text::{Name, identifier_text};
 use wincode::{SchemaRead, SchemaWrite};
@@ -20,10 +20,12 @@ use wincode::{SchemaRead, SchemaWrite};
 pub use self::read::{DefMapView, StoredDefMap};
 use crate::{
     ItemScope, ItemSource, ModuleDocumentation,
-    binding::{NameBinding, Namespace, NamespaceSet, PerNs, Visibility},
+    binding::{NameBinding, NameBindingProvenance, Namespace, NamespaceSet, PerNs, Visibility},
     import::ImportData,
     item_scope::ItemScopeBuilder,
-    local::{LocalDefData, LocalEnumVariantData, LocalEnumVariantEntry, LocalImplData},
+    local::{
+        LocalDefData, LocalDefKind, LocalEnumVariantData, LocalEnumVariantEntry, LocalImplData,
+    },
     macro_definition::MacroDefinitionData,
     module::{ModuleBuilder, ModuleData},
 };
@@ -160,8 +162,61 @@ impl DefMapBuilder {
         module.unresolved_imports = unresolved_imports;
     }
 
+    /// Retain the declaration for semantic lowering and publish any names it introduces.
+    pub fn collect_local_def(
+        &mut self,
+        module: ModuleId,
+        item: &ItemNode,
+        source: ItemSource,
+        provenance: NameBindingProvenance,
+    ) -> Option<LocalDefId> {
+        let kind = LocalDefKind::from_item_tag(item.kind.tag())?;
+        let (name, namespaces) = match &item.kind {
+            // `const _` owns an initializer body and introduces no name in its scope.
+            ItemKind::Const(declaration) if declaration.is_unnamed => {
+                (Name::missing(), NamespaceSet::EMPTY)
+            }
+            _ => (item.name.clone()?, kind.scope_namespaces(&item.kind)),
+        };
+        let visibilities =
+            self.resolve_local_def_visibilities(module, &item.kind, &item.visibility);
+        let local_def = self.alloc_local_def(LocalDefData {
+            module,
+            name: name.clone(),
+            kind,
+            namespaces,
+            visibility: item.visibility.clone(),
+            source,
+            file_id: item.file_id,
+            name_location: item.name_location,
+            location: item.location,
+            user_facing_attrs: item.user_facing_attrs,
+        });
+
+        let def = DefId::Local(LocalDefRef {
+            origin: self.own_ref,
+            local_def,
+        });
+        for namespace in namespaces.iter() {
+            self.insert_direct_binding(
+                module,
+                &name,
+                namespace,
+                NameBinding::new(def, *visibilities.get(namespace), provenance),
+            );
+        }
+        Some(local_def)
+    }
+
+    /// Allocate a declaration and register it with its module. Bindings are added separately.
     pub fn alloc_local_def(&mut self, local_def: LocalDefData) -> LocalDefId {
-        self.local_defs.alloc(local_def)
+        let module = local_def.module;
+        let id = self.local_defs.alloc(local_def);
+        self.module_mut(module)
+            .expect("module should exist for local definition")
+            .local_defs
+            .push(id);
+        id
     }
 
     pub fn alloc_local_enum_variant(
@@ -256,7 +311,7 @@ impl DefMapBuilder {
     ///
     /// For `pub struct Id(u8)`, the type slot is public but the value slot is limited to the module
     /// that can see the private field.
-    pub fn resolve_local_def_visibilities(
+    fn resolve_local_def_visibilities(
         &self,
         owner: ModuleId,
         item: &ItemKind,

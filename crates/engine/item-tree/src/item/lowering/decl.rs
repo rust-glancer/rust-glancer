@@ -350,6 +350,7 @@ impl FromAst for ConstItem {
         Self {
             generics: GenericParams::from_ast(item, source),
             ty: item.ty().map(|ty| TypeRef::from_ast(&ty, source)),
+            is_unnamed: item.underscore_token().is_some(),
             has_value: item.eq_token().is_some(),
             initializer_location: item.body().map(|body| source.record_initializer(&body)),
         }

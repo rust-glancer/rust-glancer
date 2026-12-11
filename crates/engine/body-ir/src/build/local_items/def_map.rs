@@ -9,10 +9,10 @@
 use rg_def_map::{
     BodyItemSourceRef, CrateResolutionEnv, DefMap, DefMapBuilder, DefMapSource, ImportBinding,
     ImportCollectionEnv, ImportCollector, ImportData, ImportKind, ImportPath, ItemSource,
-    LocalDefData, LocalDefKind, LocalEnumVariantData, LocalEnumVariantEntry, LocalImplData,
-    MacroDefinitionEnv, MacroDefinitionView, ModuleBuilder, ModuleDocumentation,
-    ModuleFileSelection, ModuleImportInput, ModuleOrigin, ModuleResolutionView, NameBinding,
-    NameBindingProvenance, NameBindingsView, NameResolutionEnv, Namespace, Visibility,
+    LocalDefData, LocalEnumVariantData, LocalEnumVariantEntry, LocalImplData, MacroDefinitionEnv,
+    MacroDefinitionView, ModuleBuilder, ModuleDocumentation, ModuleFileSelection,
+    ModuleImportInput, ModuleOrigin, ModuleResolutionView, NameBinding, NameBindingProvenance,
+    NameBindingsView, NameResolutionEnv, Namespace, Visibility,
 };
 use rg_ir_model::{
     BodyRef, CrateRef, DefId, DefMapRef, ImportRef, LocalDefId, LocalDefRef, LocalEnumVariantRef,
@@ -143,47 +143,12 @@ impl<'source> LocalDefMapCollector<'source> {
         item_id: ItemTreeId,
         item: &ItemNode,
     ) -> Option<LocalDefId> {
-        let kind = LocalDefKind::from_item_tag(item.kind.tag())?;
-        let name = item.name.clone()?;
-        let namespaces = kind.scope_namespaces(&item.kind);
-        let visibilities =
-            self.builder
-                .resolve_local_def_visibilities(module, &item.kind, &item.visibility);
-
-        let local_def = self.builder.alloc_local_def(LocalDefData {
+        self.builder.collect_local_def(
             module,
-            name: name.clone(),
-            kind,
-            namespaces,
-            visibility: item.visibility.clone(),
-            source: self.item_source(item_id, item),
-            file_id: item.file_id,
-            name_location: item.name_location,
-            location: item.location,
-            user_facing_attrs: item.user_facing_attrs,
-        });
-        self.builder
-            .module_mut(module)
-            .expect("module should exist for body local definition")
-            .local_defs
-            .push(local_def);
-        let def = DefId::Local(LocalDefRef {
-            origin: DefMapRef::Body(self.body_ref),
-            local_def,
-        });
-        for namespace in namespaces.iter() {
-            self.builder.insert_direct_binding(
-                module,
-                &name,
-                namespace,
-                NameBinding::new(
-                    def,
-                    *visibilities.get(namespace),
-                    NameBindingProvenance::Direct,
-                ),
-            );
-        }
-        Some(local_def)
+            item,
+            self.item_source(item_id, item),
+            NameBindingProvenance::Direct,
+        )
     }
 
     fn collect_enum(

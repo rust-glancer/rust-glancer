@@ -837,8 +837,6 @@ impl<'a> TraitSelectionFixtureParser<'a> {
         ));
         debug_assert_eq!(root_module, module().module);
 
-        let mut local_defs = Vec::new();
-
         // The fixture language describes semantic items directly, but trait selection resolves names
         // through `ItemPathQuery` just like production code. Build the smallest root module scope that
         // can resolve declared structs and traits instead of relying on a production same-name
@@ -861,7 +859,6 @@ impl<'a> TraitSelectionFixtureParser<'a> {
                 local_def,
             };
             struct_data.local_def = local_def_ref;
-            local_defs.push(local_def);
             def_map_builder.insert_direct_binding(
                 root_module,
                 &struct_data.name,
@@ -892,7 +889,6 @@ impl<'a> TraitSelectionFixtureParser<'a> {
                 local_def,
             };
             trait_data.local_def = local_def_ref;
-            local_defs.push(local_def);
             def_map_builder.insert_direct_binding(
                 root_module,
                 &trait_data.name,
@@ -905,13 +901,7 @@ impl<'a> TraitSelectionFixtureParser<'a> {
             );
         }
 
-        let module_data = def_map_builder
-            .module_mut(root_module)
-            .expect("fixture root module should exist");
-        let local_def_count = local_defs.len();
-        module_data.local_defs = local_defs;
-
-        let mut builder = ItemStoreBuilder::new(origin(), local_def_count);
+        let mut builder = ItemStoreBuilder::new(origin(), structs.len() + traits.len());
         for struct_data in structs {
             let local_def = struct_data.local_def.local_def;
             let struct_id = builder.structs.alloc(struct_data);

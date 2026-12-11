@@ -206,7 +206,7 @@ impl<'a> SemanticItemView<'a> {
             SemanticItemData::Impl(_) => None,
             SemanticItemData::Function(data) => Some(&data.name),
             SemanticItemData::TypeAlias(data) => Some(&data.name),
-            SemanticItemData::Const(data) => Some(&data.name),
+            SemanticItemData::Const(data) => (!data.name.is_missing()).then_some(&data.name),
             SemanticItemData::Static(data) => Some(&data.name),
         }
     }

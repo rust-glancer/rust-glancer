@@ -29,6 +29,43 @@ pub fn use_it() {
 }
 
 #[test]
+fn resolves_references_in_unnamed_const_initializers() {
+    check_analysis_queries(
+        r#"
+//- /src/lib.rs crate:unnamed_const
+struct Buffer;
+impl Buffer {
+    fn len(&self) -> u32 { 0 }
+}
+
+const _: fn(&Buffer) -> u32 = Buffer::$method$len;
+
+fn use_local() {
+    fn value() -> u32 { 7 }
+    const _: fn() -> u32 = $free$value;
+}
+"#,
+        &[
+            AnalysisQuery::hover("method in module const", "method"),
+            AnalysisQuery::goto("method in module const", "method"),
+            AnalysisQuery::goto("function in block-local const", "free"),
+        ],
+        expect![[r#"
+            // method in module const
+            range: 6:39-6:42
+            block:
+              kind: method
+              path: unnamed_const::Buffer::len
+              signature:
+                fn len(&self) -> u32
+
+            fn len @ 3:8-3:11 // method in module const
+            fn value @ 9:8-9:13 // function in block-local const
+        "#]],
+    );
+}
+
+#[test]
 fn resolves_binding_declarations_to_themselves() {
     check_analysis(
         r#"

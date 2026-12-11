@@ -54,6 +54,21 @@ impl CliApi {
 }
 
 #[test]
+fn searches_only_named_constants() {
+    check_workspace_symbols(
+        r#"
+//- /src/lib.rs crate:const_symbols
+const VALUE: u32 = 1;
+const _: u32 = VALUE;
+"#,
+        "",
+        expect![[r#"
+            const VALUE @ const_symbols[lib] src/lib.rs:1:7-1:12 // workspace symbols ``
+        "#]],
+    );
+}
+
+#[test]
 fn searches_module_declarations() {
     check_workspace_symbols(
         r#"

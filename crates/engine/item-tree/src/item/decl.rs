@@ -404,6 +404,8 @@ pub struct TypeAliasItem {
 pub struct ConstItem {
     pub generics: GenericParams,
     pub ty: Option<TypeRef>,
+    /// Whether the declaration uses an explicit `_` in place of a name.
+    pub is_unnamed: bool,
     /// Whether the declaration supplies a value after `=`.
     pub has_value: bool,
     /// One occurrence for the initializer. Its contents belong to body and source storage.
