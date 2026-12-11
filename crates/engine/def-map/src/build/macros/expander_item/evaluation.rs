@@ -153,13 +153,15 @@ impl ExpanderEvaluation {
             // Protect the full item when the rule emits generated declarations.
             self.rename_protected_span =
                 Some(owner.invocation_site(owner.item.syntax().text_range()));
+            let replaces_item = call.rule.kind == ProcMacroKind::Attribute;
             let contribution = Contribution {
                 syntax,
                 name: call.rule.export.to_string(),
                 defining_crate: call.definition.data.dollar_crate,
                 site: call.site,
+                macro_input_span: replaces_item.then(|| owner.macro_input_span()),
             };
-            if call.rule.kind == ProcMacroKind::Attribute {
+            if replaces_item {
                 self.replacement = Some(contribution);
             } else {
                 self.additions.push(contribution);
@@ -248,4 +250,5 @@ pub(crate) struct Contribution {
     pub(super) name: String,
     pub(crate) defining_crate: CrateRef,
     pub(crate) site: TtSpan,
+    pub(crate) macro_input_span: Option<TtSpan>,
 }

@@ -18,6 +18,8 @@ use wincode::{SchemaRead, SchemaWrite};
 /// recording sequence. Comments and changing byte offsets do not change that sequence.
 #[derive(Debug, Default, Clone, PartialEq, Eq, SchemaRead, SchemaWrite, MemorySize, Shrink)]
 pub struct BodySourceStore {
+    /// The written input can cover more than the generated body's fallback location.
+    pub(crate) macro_input_span: Option<Span>,
     entries: Vec<BodySource>,
     initializer_previews: HashMap<SourceId, String>,
     // Only tracked macro arguments need a link to the expansion's copy inventory.

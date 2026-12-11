@@ -25,6 +25,7 @@ use rg_text::Name;
 
 use self::call::{BodyMacroCallee, BodyMacroInvocation, ResolvedBodyMacroCall};
 use super::{DefMapQuery, DefinitionReader, MacroDefinitionView, NameResolutionEnv};
+use crate::ExpanderInputNote;
 pub use crate::body_macros::{
     call::{BodyMacroCallOrigin, BodyMacroCallSite},
     expanded::{
@@ -34,7 +35,6 @@ pub use crate::body_macros::{
     },
     fragments::CopiedArgumentFragments,
 };
-use crate::{ExpanderInputNote, macro_copies::is_argument_origin};
 
 mod call;
 mod expanded;
@@ -397,19 +397,16 @@ impl<'db, 'txn> BodyMacroExpander<'db, 'txn> {
                 .notes
                 .into_iter()
                 .filter_map(|note| {
-                    if !is_argument_origin(invocation.call_site(), note.token) {
-                        return None;
-                    }
-                    let span = invocation.input_sources().span(note.token)?;
-                    site.source().span.contains_span(span).then(|| {
-                        ExpanderInputNote::new(
-                            site.module(),
-                            site.source().file_id,
-                            span,
-                            resolved.def_ref,
-                            note,
-                        )
-                    })
+                    let span = invocation
+                        .input_sources()
+                        .argument_span(invocation.call_site(), note.token)?;
+                    Some(ExpanderInputNote::new(
+                        site.module(),
+                        site.source().file_id,
+                        span,
+                        resolved.def_ref,
+                        note,
+                    ))
                 })
                 .collect(),
             reads: syntax

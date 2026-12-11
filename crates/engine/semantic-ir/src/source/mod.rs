@@ -107,12 +107,10 @@ impl<'db> ItemSourceView<'db> {
         Self::generated_sources(db, krate, item.source_store())?.body_syntax(db, krate, item)
     }
 
-    /// Return the invocation that bounds a generated body's exact source occurrences in its file.
-    ///
-    /// A generated item's full declaration maps to the invocation used to lower its body.
-    /// For `make!(name)`, exact occurrences in the generated body must be copied from that
-    /// invocation. Read the declaration's origin without reopening the expanded tokens.
-    pub fn generated_body_invocation(
+    /// Bound a generated body's exact source occurrences without reopening the expanded tokens.
+    /// A replacing attribute gets the annotated item as input. For `make!(name)`, the
+    /// declaration's fallback location gives the invocation that supplied the input.
+    pub fn generated_body_input_span(
         db: &'db QueryContext<'db>,
         owner: &BodyOwnerData,
     ) -> ajika::Result<Option<Span>> {
@@ -121,6 +119,9 @@ impl<'db> ItemSourceView<'db> {
         };
         let sources =
             Self::generated_sources(db, owner.module.origin.origin_crate(), item.source_store())?;
+        if let Some(span) = sources.rewritten_body_input_span(db, item.source(), owner.file)? {
+            return Ok(Some(span));
+        }
         let Some(GeneratedLocations::Expansion(locations)) = sources.get(item.source()) else {
             return Ok(None);
         };

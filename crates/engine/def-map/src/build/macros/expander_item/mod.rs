@@ -244,6 +244,7 @@ impl ExpanderItem {
             source,
             file_id: self.source.file_id,
             call_site: contribution.site,
+            macro_input_span: contribution.macro_input_span,
             forwarding: None,
             order: self.order.clone(),
             dollar_crate: Some(contribution.defining_crate),

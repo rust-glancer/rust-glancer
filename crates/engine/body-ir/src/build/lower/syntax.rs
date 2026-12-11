@@ -76,7 +76,7 @@ impl BodyLowering<'_> {
     }
 
     fn expand_macro_type(&mut self, ty: &ast::MacroType, scope: ScopeId) -> Option<TypeRef> {
-        let call_source = self.source(ty.syntax());
+        let call_source = self.fragment_source(ty.syntax());
         let call = ty.macro_call()?;
         let _expansion_scope = self.macro_expansion.expansion_scope()?;
         let module = self.macro_resolution_module();

@@ -52,6 +52,7 @@ impl GeneratedSourceLowering<'_> {
         origin_source: ItemTreeRef,
         file_id: FileId,
         call_site: TtSpan,
+        macro_input_span: Option<TtSpan>,
         dollar_crate: Option<CrateRef>,
         expansion: ExpansionSyntax,
         forwarding: Option<&ForwardedMacroInputs>,
@@ -92,6 +93,8 @@ impl GeneratedSourceLowering<'_> {
             )),
             expansion: Some(GeneratedItemExpansion {
                 expander_items: lowering.expander_items,
+                // Body locations only accept copied tokens from the call site's input table.
+                macro_input_span: macro_input_span.filter(|input| input.anchor == call_site.anchor),
                 syntax: ExpandedItemSyntax {
                     expansion_origin,
                     tokens: item_tokens.expect("item expansion keeps its expanded tokens"),

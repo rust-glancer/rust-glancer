@@ -65,6 +65,13 @@ impl<T> ExpandedBodyMacro<T> {
         self.expansion_origin
     }
 
+    pub fn macro_input_span(&self) -> Option<Span> {
+        match &self.input_sources {
+            BodyMacroInputSources::Declaration { input_span, .. } => Some(*input_span),
+            BodyMacroInputSources::Body(_) => None,
+        }
+    }
+
     pub fn call_origin(&self) -> BodyMacroCallOrigin {
         BodyMacroCallOrigin::Generated {
             expansion_origin: self.expansion_origin,
@@ -104,8 +111,8 @@ impl<T> ExpandedBodyMacro<T> {
     /// Accept only unchanged tokens copied from this invocation.
     ///
     /// Compare the complete source file identity: caller and definition packages can reuse file IDs.
-    /// Require the span to be inside this call and keep the original token's length, so a template
-    /// token or whole-call fallback cannot pass as a written argument.
+    /// Require a real input origin and keep the token's original length, so a template token
+    /// or whole-call fallback cannot pass as a written argument.
     fn source_for_token_range(&self, call_source: BodySource, range: TextRange) -> Option<Span> {
         let (span, _) = self.argument_origin(call_source, range)?;
         (span.len() == u32::from(range.len())).then_some(span)
@@ -121,14 +128,11 @@ impl<T> ExpandedBodyMacro<T> {
         Some((span, origin))
     }
 
-    fn input_span(&self, call_source: BodySource, span: TtSpan) -> Option<Span> {
-        if span.anchor.file_id.raw_file_id() != call_source.file_id.as_raw()
-            || !is_argument_origin(self.call_site, span)
-        {
+    fn input_span(&self, call_source: BodySource, token: TtSpan) -> Option<Span> {
+        if token.anchor.file_id.raw_file_id() != call_source.file_id.as_raw() {
             return None;
         }
-        let span = self.input_sources.span(span)?;
-        call_source.span.contains_span(span).then_some(span)
+        self.input_sources.argument_span(self.call_site, token)
     }
 
     /// A forwarded `$crate` can come from a different crate than the expansion around it.
@@ -309,18 +313,31 @@ impl ExpandedBodyMacro<Parse<SyntaxNode>> {
 pub enum BodyMacroInputSources {
     /// A transient table from tokenizing a call found during body lowering.
     Body(Arc<BodyMacroInputMap>),
-    /// The file's declaration table supplied the IDs in an item macro's input.
-    Declaration(Arc<DeclarationSourceStore<Span>>),
+    /// The file's declaration table also contains other invocations, so keep the input range.
+    Declaration {
+        sources: Arc<DeclarationSourceStore<Span>>,
+        input_span: Span,
+    },
 }
 
 impl BodyMacroInputSources {
-    pub(super) fn span(&self, token: TtSpan) -> Option<Span> {
+    pub(super) fn argument_span(&self, call: TtSpan, token: TtSpan) -> Option<Span> {
+        if !is_argument_origin(call, token) {
+            return None;
+        }
         match self {
+            // This table contains only inputs to this invocation. A generated helper can
+            // receive written tokens outside the helper's fallback location.
             Self::Body(map) => map
                 .written
                 .resolve(token.origins)
                 .map(Span::from_text_range),
-            Self::Declaration(sources) => sources.token_span(token),
+            Self::Declaration {
+                sources,
+                input_span,
+            } => sources
+                .token_span(token)
+                .filter(|span| input_span.contains_span(*span)),
         }
     }
 

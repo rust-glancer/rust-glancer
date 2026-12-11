@@ -26,6 +26,10 @@ pub(crate) struct GeneratedItemExpansion {
     /// or derive, its expander can use this range to reopen the whole declaration.
     pub(crate) expander_items: Vec<(ItemTreeId, Span)>,
     pub(crate) syntax: ExpandedItemSyntax,
+    /// A replacing attribute can copy tokens from the annotated item as well as the call site.
+    #[memsize(skip)]
+    #[shrink(skip)]
+    pub(crate) macro_input_span: Option<TtSpan>,
     /// A generated invocation keeps its parent even when its forwarding table is empty.
     /// `None` identifies a root invocation for rename coverage.
     pub(crate) forwarding: Option<ForwardedMacroInputs>,
@@ -44,12 +48,12 @@ impl SavedItemExpansion {
     pub(super) fn load<'db>(
         &self,
         db: &'db QueryContext<'db>,
-    ) -> ajika::Result<(&'db ExpandedItemSyntax, Option<&'db ForwardedMacroInputs>)> {
+    ) -> ajika::Result<(&'db ExpandedItemSyntax, Option<&'db GeneratedItemExpansion>)> {
         match self {
             Self::File(output) => Ok((output.value_ref(db)?, None)),
             Self::Macro(output) => {
                 let data = output.value_ref(db)?;
-                Ok((&data.syntax, data.forwarding.as_ref()))
+                Ok((&data.syntax, Some(data)))
             }
         }
     }

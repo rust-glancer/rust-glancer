@@ -30,6 +30,7 @@ enum OwnerOrigin {
     Generated {
         spans: ExpansionSpanMap,
         fallback: TtSpan,
+        macro_input_span: Option<TtSpan>,
     },
 }
 
@@ -113,6 +114,7 @@ impl OwnerSyntax {
                     OwnerOrigin::Generated {
                         spans,
                         fallback: expansion.syntax.call_site,
+                        macro_input_span: expansion.macro_input_span,
                     },
                 )
             }
@@ -137,13 +139,13 @@ impl OwnerSyntax {
     pub(super) fn span(&self, range: TextRange) -> TtSpan {
         match &self.origin {
             OwnerOrigin::Written(source) => source.span(range),
-            OwnerOrigin::Generated { spans, fallback } => {
-                spans.span_for_range(range).unwrap_or_else(|| {
-                    let mut synthetic = *fallback;
-                    synthetic.origins = TokenOrigins::synthetic(synthetic.origins.first());
-                    synthetic
-                })
-            }
+            OwnerOrigin::Generated {
+                spans, fallback, ..
+            } => spans.span_for_range(range).unwrap_or_else(|| {
+                let mut synthetic = *fallback;
+                synthetic.origins = TokenOrigins::synthetic(synthetic.origins.first());
+                synthetic
+            }),
         }
     }
 
@@ -177,6 +179,19 @@ impl OwnerSyntax {
         match &self.origin {
             OwnerOrigin::Generated { fallback, .. } if span.origins.last().is_none() => *fallback,
             _ => span,
+        }
+    }
+
+    /// An attribute rule can copy from the entire item. If another expansion produced the
+    /// item, use that expansion's input bounds for the tokens it passed on.
+    pub(super) fn macro_input_span(&self) -> TtSpan {
+        match &self.origin {
+            OwnerOrigin::Written(source) => source.span(self.item.syntax().text_range()),
+            OwnerOrigin::Generated {
+                fallback,
+                macro_input_span,
+                ..
+            } => macro_input_span.unwrap_or(*fallback),
         }
     }
 

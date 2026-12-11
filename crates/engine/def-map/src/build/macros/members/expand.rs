@@ -73,6 +73,7 @@ enum MemberExpansion<'call> {
     Generated {
         syntax: ExpansionSyntax,
         call_site: TtSpan,
+        macro_input_span: Option<TtSpan>,
         dollar_crate: Option<CrateRef>,
     },
 }
@@ -81,6 +82,7 @@ impl MemberExpansion<'_> {
     fn from_syntax(
         syntax: ExpansionSyntax,
         call_site: TtSpan,
+        macro_input_span: Option<TtSpan>,
         dollar_crate: Option<CrateRef>,
     ) -> Option<Self> {
         // Malformed item syntax contributes no declarations or generated source slots.
@@ -100,6 +102,7 @@ impl MemberExpansion<'_> {
             .then_some(Self::Generated {
                 syntax,
                 call_site,
+                macro_input_span,
                 dollar_crate,
             })
     }
@@ -290,6 +293,7 @@ impl<E: CrateResolutionEnv + MacroDefinitionEnv> MemberExpansionBuilder<'_, '_, 
             MemberExpansion::from_syntax(
                 contribution.syntax,
                 contribution.site,
+                contribution.macro_input_span,
                 Some(contribution.defining_crate),
             )
         });
@@ -304,6 +308,7 @@ impl<E: CrateResolutionEnv + MacroDefinitionEnv> MemberExpansionBuilder<'_, '_, 
             let Some(expansion) = MemberExpansion::from_syntax(
                 contribution.syntax,
                 contribution.site,
+                contribution.macro_input_span,
                 Some(contribution.defining_crate),
             ) else {
                 // Invalid output for an impl or trait leaves its original member visible.
@@ -366,9 +371,12 @@ impl<E: CrateResolutionEnv + MacroDefinitionEnv> MemberExpansionBuilder<'_, '_, 
                 );
                 return Ok(arm.and_then(|arm| match arm {
                     SelectedCfgArm::Lowered(items) => Some(MemberExpansion::SelectedItems(items)),
-                    SelectedCfgArm::Generated(syntax) => {
-                        MemberExpansion::from_syntax(syntax, input.call_site, member.dollar_crate)
-                    }
+                    SelectedCfgArm::Generated(syntax) => MemberExpansion::from_syntax(
+                        syntax,
+                        input.call_site,
+                        None,
+                        member.dollar_crate,
+                    ),
                 }));
             }
             ItemMacroCallee::ProcExpander(rule) => {
@@ -410,6 +418,7 @@ impl<E: CrateResolutionEnv + MacroDefinitionEnv> MemberExpansionBuilder<'_, '_, 
             MemberExpansion::from_syntax(
                 syntax,
                 input.call_site,
+                None,
                 Some(definition.data.dollar_crate),
             )
         }))
@@ -501,6 +510,7 @@ impl<E: CrateResolutionEnv + MacroDefinitionEnv> MemberExpansionBuilder<'_, '_, 
             MemberExpansion::Generated {
                 syntax,
                 call_site,
+                macro_input_span,
                 dollar_crate,
             } => {
                 let expansion_origin = syntax.origin;
@@ -511,6 +521,7 @@ impl<E: CrateResolutionEnv + MacroDefinitionEnv> MemberExpansionBuilder<'_, '_, 
                     parent.origin_source,
                     parent.source.file_id,
                     call_site,
+                    macro_input_span,
                     dollar_crate,
                     syntax,
                     forwarding.as_ref(),

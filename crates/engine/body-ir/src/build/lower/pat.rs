@@ -383,7 +383,7 @@ impl BodyLowering<'_> {
         options: PatLoweringOptions,
         bindings: &mut Vec<BindingId>,
     ) -> Option<PatId> {
-        let call_source = self.source(pat.syntax());
+        let call_source = self.fragment_source(pat.syntax());
         let call = pat.macro_call()?;
         let _expansion_scope = self.macro_expansion.expansion_scope()?;
         let module = self.macro_resolution_module();

@@ -232,12 +232,12 @@ impl ReferenceSourceSelection {
                     selected.push(key(owner.owner));
                     continue;
                 }
-                let Some(invocation) = db.body_ir.generated_body_invocation(&owner)? else {
+                let Some(input) = db.body_ir.generated_body_input_span(&owner)? else {
                     // Keep owners whose exact occurrences have no known bound in this file.
                     selected.push(key(owner.owner));
                     continue;
                 };
-                invocation
+                input
             } else {
                 if tokens.is_empty() {
                     continue;

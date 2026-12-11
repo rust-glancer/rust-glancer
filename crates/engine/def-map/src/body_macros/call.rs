@@ -308,10 +308,8 @@ impl BodyMacroInvocation {
                 let mut token = source_map
                     .span_for_range(range)
                     .unwrap_or(*parent_call_site);
-                if token.anchor == parent_call_site.anchor
-                    && let Some(source) = input_sources.span(token)
-                    && source != span
-                    && span.contains_span(source)
+                if parent_call_site.anchor.file_id.raw_file_id() == file_id.as_raw()
+                    && let Some(source) = input_sources.argument_span(*parent_call_site, token)
                 {
                     // If `outer!(x)` emits `inner!(x, x)`, give each copy its own input ID
                     // even though both point to the same written x. Preserve its hygiene.

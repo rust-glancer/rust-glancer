@@ -244,7 +244,10 @@ impl ExpanderBodyExpression {
         }
         let expanded = ExpandedBodyMacro::from_expansion(
             syntax,
-            BodyMacroInputSources::Declaration(inputs),
+            BodyMacroInputSources::Declaration {
+                sources: inputs,
+                input_span: span,
+            },
             self.site,
             self.defining_crate,
         );

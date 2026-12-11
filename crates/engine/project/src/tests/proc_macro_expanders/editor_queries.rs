@@ -110,6 +110,102 @@ fn resolved_expanders_contribute_declarations_and_consumed_references() {
 }
 
 #[test]
+fn copied_body_in_a_rewritten_function_keeps_navigation() {
+    let fixture = ProjectFixture::build(&attribute_fixture_spec(
+        r#"
+macro_rules! observe {
+    attr() (fn $name:ident() -> u16 $body:block) => {
+        fn $name() -> Option<u16> {
+            Some((|| $body)())
+        }
+    };
+    attr(helper) (fn $name:ident() -> u16 $body:block) => {
+        fn $name() -> Option<u16> {
+            Some(evaluate!($body))
+        }
+    };
+}
+"#,
+        r#"
+macro_rules! pass { ($value:expr) => { $value }; }
+macro_rules! pass_pat { ($pat:pat) => { $pat }; }
+macro_rules! pass_type { ($ty:ty) => { $ty }; }
+macro_rules! evaluate { ($body:block) => { (|| $body)() }; }
+
+struct $payload_decl$Payload;
+impl Payload {
+    fn $method_decl$measure(self) -> u16 { 3 }
+}
+
+#[provider::observe]
+fn run() -> u16 {
+    let $binding$value = Payload.$method$measure();
+    let pass_pat!($pattern_binding$other): pass_type!($type_use$Payload) = Payload;
+    pass!($statement_use$value);
+    let _ = $pattern_use$other;
+    $direct_use$value + pass!($nested_use$value)
+}
+
+#[provider::observe(helper)]
+fn run_with_helper() -> u16 {
+    let $helper_binding$forwarded = 5u16;
+    $helper_use$forwarded
+}
+
+fn call() {
+    let _ = $rewritten$run();
+}
+"#,
+    ));
+
+    fixture.project().inspect(|snapshot| {
+        let editor = EditorQueries {
+            fixture: &fixture,
+            snapshot,
+        };
+        editor.check_hover_signatures(&[
+            ("rewritten", "fn run() -> Option<u16>"),
+            ("method", "fn measure(self) -> u16"),
+        ]);
+        for (marker, declaration, name) in [
+            ("direct_use", "binding", "value"),
+            ("nested_use", "binding", "value"),
+            ("statement_use", "binding", "value"),
+            ("type_use", "payload_decl", "Payload"),
+            ("pattern_use", "pattern_binding", "other"),
+            ("helper_use", "helper_binding", "forwarded"),
+        ] {
+            let (context, offset) = editor.position(declaration);
+            let targets = editor.definitions_at(marker);
+            let [target] = targets.as_slice() else {
+                panic!("expected one definition at {marker}: {targets:?}");
+            };
+            assert_eq!(target.name, name, "{marker}");
+            assert_eq!(target.file_id, context.file, "{marker}");
+            assert_eq!(target.span.unwrap().start, offset, "{marker}");
+        }
+
+        let (context, declaration) = editor.position("method_decl");
+        let (_, call) = editor.position("method");
+        let references = snapshot
+            .analysis()
+            .references(
+                context.crate_ref,
+                context.file,
+                declaration,
+                ReferenceQuery::find_references(&[context.crate_ref], false),
+            )
+            .unwrap();
+        assert!(
+            references
+                .iter()
+                .any(|reference| reference.file_id == context.file && reference.span.start == call),
+            "the reference search from the method declaration finds the copied call"
+        );
+    });
+}
+
+#[test]
 fn copied_field_tokens_resolve_to_generated_signatures() {
     let fixture = ProjectFixture::build(&attribute_fixture_spec(
         r#"

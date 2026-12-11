@@ -80,6 +80,13 @@ impl<'a> BodyView<'a> {
         self.sources.source(self.body.source())
     }
 
+    /// The written range where point queries can find occurrences from this body.
+    pub fn source_bounds(self) -> Span {
+        self.sources
+            .macro_input_span
+            .unwrap_or_else(|| self.source().span)
+    }
+
     pub fn source_items(self) -> &'a BodySourceItems {
         self.body.source_items()
     }

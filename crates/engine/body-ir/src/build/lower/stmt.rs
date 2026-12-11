@@ -279,7 +279,7 @@ impl BodyLowering<'_> {
 
         // The scope guard covers lowering of the generated statements too, so recursive
         // statement macros consume the same depth budget as expression macros.
-        let call_source = self.source(expr.syntax());
+        let call_source = self.fragment_source(expr.syntax());
         let Some(_expansion_scope) = self.macro_expansion.expansion_scope() else {
             return false;
         };

@@ -174,11 +174,11 @@ impl<'db> BodyReader<'db> {
         Ok(owners.into_iter())
     }
 
-    pub fn generated_body_invocation(
+    pub fn generated_body_input_span(
         &self,
         owner: &BodyOwnerData,
     ) -> Result<Option<Span>, ReadError> {
-        ItemSourceView::generated_body_invocation(self.db, owner).map_err(ReadError::Query)
+        ItemSourceView::generated_body_input_span(self.db, owner).map_err(ReadError::Query)
     }
 
     pub fn bodies(

@@ -7,7 +7,9 @@ use std::{collections::HashSet, sync::Arc};
 
 use rg_arena::Arena;
 use rg_ir_model::{CrateRef, FileId, PackageSlot, SourceId, Span};
-use rg_item_tree::{DeclarationSourceStore, ItemNode, ItemTreeId, ItemTreeRef};
+use rg_item_tree::{
+    DeclarationSourceStore, ItemNode, ItemTreeId, ItemTreeRef, file_declaration_sources,
+};
 use rg_source::QueryContext;
 use rg_std::{MemorySize, Shrink};
 use rg_tt::Span as TtSpan;
@@ -87,6 +89,7 @@ impl GeneratedItemStore {
     pub fn publish_sources(self, db: &QueryContext<'_>) -> ajika::Result<GeneratedSourceStore> {
         let mut sources = Vec::with_capacity(self.sources.len());
         let mut bodies = Vec::new();
+        let mut rewritten_body_inputs = Vec::new();
         let mut expansions = Vec::new();
         for (index, source) in self.sources.into_vec().into_iter().enumerate() {
             if let Some(data) = source.expansion {
@@ -96,6 +99,11 @@ impl GeneratedItemStore {
                 let call_site = data.syntax.call_site;
                 let is_root = data.forwarding.is_none();
                 let expansion_origin = data.syntax.expansion_origin;
+                if !data.syntax.body_items.is_empty()
+                    && let Some(input) = data.macro_input_span
+                {
+                    rewritten_body_inputs.push((id, input));
+                }
                 let output = db.output(("generated expansion", index), Arc::new(data))?;
                 if needs_syntax {
                     bodies.push((id, output.clone()));
@@ -114,6 +122,7 @@ impl GeneratedItemStore {
             sources.push(source.locations);
         }
         bodies.shrink_to_fit();
+        rewritten_body_inputs.shrink_to_fit();
         // Rename can find the invocations covering an edit before opening their expansion tokens.
         let copy_sources = if expansions.is_empty() && self.unverified_calls.is_empty() {
             None
@@ -140,6 +149,7 @@ impl GeneratedItemStore {
             expander_expressions,
             sources,
             bodies,
+            rewritten_body_inputs,
             copy_sources,
         })
     }
@@ -284,6 +294,10 @@ pub struct GeneratedSourceStore {
     #[memsize(skip)]
     #[shrink(skip)]
     bodies: Vec<(GeneratedSourceId, ajika::Output<GeneratedItemExpansion>)>,
+    /// Select rewritten bodies by their input range without opening packed expansion tokens.
+    #[memsize(skip)]
+    #[shrink(skip)]
+    rewritten_body_inputs: Vec<(GeneratedSourceId, TtSpan)>,
     #[memsize(skip)]
     #[shrink(skip)]
     copy_sources: Option<ajika::Output<ItemMacroCopySources>>,
@@ -374,6 +388,27 @@ impl GeneratedSourceStore {
             return Ok(None);
         };
         self.bodies[index].1.value_ref(db).map(Some)
+    }
+
+    pub fn rewritten_body_input_span(
+        &self,
+        db: &QueryContext<'_>,
+        source: GeneratedSourceId,
+        file: FileId,
+    ) -> ajika::Result<Option<Span>> {
+        let Ok(index) = self
+            .rewritten_body_inputs
+            .binary_search_by_key(&source.0, |(id, _)| id.0)
+        else {
+            return Ok(None);
+        };
+        let site = self.rewritten_body_inputs[index].1;
+        let anchor = site.anchor;
+        if anchor.file_id.raw_file_id() != file.as_raw() {
+            return Ok(None);
+        }
+        let inputs = file_declaration_sources(db, PackageSlot(anchor.package as usize), file)?;
+        Ok(inputs.token_span(site))
     }
 
     pub fn body_syntax(

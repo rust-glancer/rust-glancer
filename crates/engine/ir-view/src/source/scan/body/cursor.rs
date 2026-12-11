@@ -70,7 +70,7 @@ impl<'txn, 'db> BodyCursorScanner<'txn, 'db> {
                 .bodies_at(self.crate_ref, self.file_id, self.offset, None)?
         {
             let source = body.source();
-            if source.file_id != self.file_id || !source.span.contains(self.offset) {
+            if source.file_id != self.file_id || !body.source_bounds().contains(self.offset) {
                 continue;
             }
             if source.is_written() {

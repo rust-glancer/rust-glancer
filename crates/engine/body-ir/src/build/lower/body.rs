@@ -128,7 +128,7 @@ impl BodyLowering<'_> {
     ) -> ExprId {
         // Expressions can need a whole written range, for example a copied call whose
         // argument positions are shown in the editor. Name locations still use their own IDs.
-        let source = self.expression_source(syntax);
+        let source = self.fragment_source(syntax);
         let source = self.builder.sources.record(source);
         self.alloc_expr_at(source, scope, kind)
     }
@@ -166,7 +166,8 @@ impl BodyLowering<'_> {
         source_for(self.body_source.file_id, syntax)
     }
 
-    pub(super) fn expression_source(&self, syntax: &SyntaxNode) -> BodySource {
+    /// Map a contiguous written fragment, such as a whole copied `helper!(value)` call.
+    pub(super) fn fragment_source(&self, syntax: &SyntaxNode) -> BodySource {
         if let Some(context) = &self.generated_context
             && let Some(span) = context.fragments.span(syntax)
         {
@@ -308,6 +309,11 @@ impl BodyLowering<'_> {
     }
 
     pub(super) fn set_expansion(&mut self, task: &GeneratedBodyTask) {
+        self.builder.sources.macro_input_span = task
+            .body
+            .expansion
+            .macro_input_span()
+            .filter(|span| *span != task.body.source.span);
         let fragments = CopiedArgumentFragments::new(
             &task.body.expansion,
             &task.body.syntax,
