@@ -2,8 +2,8 @@
 
 use rg_def_map::DefMapSource;
 use rg_ir_model::{
-    AssocItemId, ConstRef, EnumVariantRef, FunctionRef, ItemOwner, ItemStoreRef, Path, PrimitiveTy,
-    ScopeId, TraitApplicability, TypeDefId, identity::DeclarationRef,
+    ConstRef, EnumVariantRef, FunctionRef, ItemOwner, ItemStoreRef, Path, PrimitiveTy, ScopeId,
+    TraitApplicability, TypeDefId, identity::DeclarationRef,
 };
 use rg_item_tree::{GenericArg, TypeRef};
 use rg_semantic_ir::{AssociatedItemFilter, SemanticItemSource};
@@ -537,13 +537,12 @@ where
         let impl_query = self.context.impl_query();
         for receiver in selection.receivers() {
             let receiver_ty = Ty::adt(receiver.receiver_ty().clone());
-            let matches = impl_query.matches_for_receiver_from_impls(
+            let matches = impl_query.trait_selections_for_receiver_from_impls(
                 &receiver_ty,
-                UniqueVec::new(),
-                receiver.impls().clone(),
+                receiver.impls().iter().copied(),
             )?;
             consts.extend(self.trait_associated_const_candidates(
-                matches.traits(),
+                matches.as_slice(),
                 &receiver_ty,
                 name,
                 Some(selection.subst()),
@@ -617,30 +616,22 @@ where
         extra_subst: Option<&Substitution>,
     ) -> Result<Option<BodyAssociatedItemCandidate>, ReadError> {
         let item_query = self.context.item_query();
-        for item in item_query.associated_items(store, AssociatedItemFilter::All)? {
-            let AssocItemId::Const(id) = item else {
-                continue;
-            };
-            let const_ref = ConstRef { store, id: *id };
-            let Some(const_data) = item_query.const_data(const_ref)? else {
-                continue;
-            };
-            if const_data.name == name {
-                return Ok(Some(BodyAssociatedItemCandidate::Const(
-                    const_ref,
-                    self.semantic_const_ty_for_ty(
-                        const_ref,
-                        const_data.owner,
-                        receiver_ty,
-                        impl_subst,
-                        trait_selection,
-                        extra_subst,
-                    )?,
-                )));
-            }
-        }
+        let Some((const_ref, const_data)) = item_query.associated_const_by_name(store, name)?
+        else {
+            return Ok(None);
+        };
 
-        Ok(None)
+        Ok(Some(BodyAssociatedItemCandidate::Const(
+            const_ref,
+            self.semantic_const_ty_for_ty(
+                const_ref,
+                const_data.owner,
+                receiver_ty,
+                impl_subst,
+                trait_selection,
+                extra_subst,
+            )?,
+        )))
     }
 
     /// Project an associated const signature through any canonical receiver shape.

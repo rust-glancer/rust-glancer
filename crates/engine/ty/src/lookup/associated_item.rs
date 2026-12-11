@@ -303,7 +303,7 @@ where
             if self.context.cancellation().is_cancelled() {
                 return Ok(());
             }
-            if !filter.matches(variant.name.as_str()) {
+            if !filter.matches_variant(variant.name.as_str()) {
                 continue;
             }
             Self::push_candidate(
@@ -340,7 +340,9 @@ where
         // Skip Child's member store when its name hints rule it out, but still read its header
         // below to reach Parent. Body-local declarations are not in the crate name index.
         let read_members = match filter {
-            AssociatedItemFilter::Named(_) if trait_ref.origin.as_crate_ref().is_some() => {
+            AssociatedItemFilter::Named(_) | AssociatedItemFilter::ConstNamed(_)
+                if trait_ref.origin.as_crate_ref().is_some() =>
+            {
                 // Load the name index only when a crate trait needs it, then share membership
                 // checks across all roots and supertraits instead of copying the list per trait.
                 let traits = match matching_traits {

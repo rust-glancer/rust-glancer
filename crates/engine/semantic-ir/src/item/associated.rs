@@ -14,13 +14,15 @@ use super::{ConstData, FunctionData, SemanticItemView, TypeAliasData, view::Sema
 pub enum AssociatedItemFilter<'a> {
     All,
     Named(&'a str),
+    ConstNamed(&'a str),
 }
 
 impl AssociatedItemFilter<'_> {
-    pub fn matches(self, name: &str) -> bool {
+    pub fn matches_variant(self, name: &str) -> bool {
         match self {
             Self::All => true,
             Self::Named(expected) => expected == name,
+            Self::ConstNamed(_) => false,
         }
     }
 }
@@ -113,6 +115,18 @@ impl AssociatedItemStore {
 
     pub fn const_data(&self, id: ConstId) -> Option<&ConstData> {
         self.consts.get(id)
+    }
+
+    pub(crate) fn const_item_named(
+        &self,
+        item: AssocItemId,
+        name: &str,
+    ) -> Option<(ConstId, &ConstData)> {
+        let AssocItemId::Const(id) = item else {
+            return None;
+        };
+        let data = self.const_data(id)?;
+        (data.name == name).then_some((id, data))
     }
 
     pub fn item(&self, item: SemanticItemRef) -> Option<SemanticItemView<'_>> {

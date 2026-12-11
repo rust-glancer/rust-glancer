@@ -119,7 +119,7 @@ where
         }
 
         let mut matches =
-            self.inherent_matches_for_receiver_from_impls(receiver_ty, inherent_impls)?;
+            self.inherent_matches_for_receiver_from_impls(receiver_ty, inherent_impls, filter)?;
 
         // Builtin types and trait objects have no `TypeDefRef` index key. Keep this routing rule
         // beside the structural index it selects: being "unkeyed" is a property of the lookup
@@ -144,7 +144,11 @@ where
                 .context
                 .item_lookup()
                 .structural_inherent_impls(filter)?;
-            matches.extend(self.inherent_matches_for_receiver_from_impls(receiver_ty, candidates)?);
+            matches.extend(self.inherent_matches_for_receiver_from_impls(
+                receiver_ty,
+                candidates,
+                filter,
+            )?);
         }
 
         Ok(matches)
@@ -170,7 +174,7 @@ where
     }
 
     /// Select an explicit, already-narrowed impl set, such as a current-body overlay.
-    fn trait_selections_for_receiver_from_impls(
+    pub fn trait_selections_for_receiver_from_impls(
         &self,
         receiver_ty: &Ty,
         trait_impls: impl IntoIterator<Item = TraitImplRef>,
@@ -188,17 +192,20 @@ where
 
     /// Match a caller-selected impl universe while retaining all instantiation evidence.
     ///
-    /// Body lookup uses this for current-body overlays; explicitly qualified trait paths use it
-    /// for the already narrowed impl set. Index routing remains outside this operation, while the
-    /// canonical header match and trait proof remain shared.
+    /// Body lookup uses this for current-body overlays. Index routing remains outside this
+    /// operation, while the canonical header match and trait proof remain shared.
     pub fn matches_for_receiver_from_impls(
         &self,
         receiver_ty: &Ty,
         inherent_impls: UniqueVec<ImplRef>,
         trait_impls: UniqueVec<TraitImplRef>,
+        inherent_filter: AssociatedItemFilter<'_>,
     ) -> Result<ReceiverImplMatches, ReadError> {
-        let mut matches =
-            self.inherent_matches_for_receiver_from_impls(receiver_ty, inherent_impls)?;
+        let mut matches = self.inherent_matches_for_receiver_from_impls(
+            receiver_ty,
+            inherent_impls,
+            inherent_filter,
+        )?;
         matches
             .traits
             .extend(self.trait_selections_for_receiver_from_impls(receiver_ty, trait_impls)?);
@@ -210,12 +217,22 @@ where
         &self,
         receiver_ty: &Ty,
         inherent_impls: impl IntoIterator<Item = ImplRef>,
+        filter: AssociatedItemFilter<'_>,
     ) -> Result<ReceiverImplMatches, ReadError> {
         let item_query = self.context.item_paths().items();
         let mut matches = ReceiverImplMatches::default();
 
         for impl_ref in inherent_impls {
             rg_std::check_cancel!(self.context, "match receiver impls");
+            // Impl candidates can include member macros and body-local impls. Check the expanded
+            // store for the const before proving bounds for a path such as `Matrix::new`.
+            if let AssociatedItemFilter::ConstNamed(name) = filter
+                && item_query
+                    .associated_const_by_name(impl_ref.member_store(), name)?
+                    .is_none()
+            {
+                continue;
+            }
             let Some(impl_data) = item_query.impl_data(impl_ref)? else {
                 continue;
             };

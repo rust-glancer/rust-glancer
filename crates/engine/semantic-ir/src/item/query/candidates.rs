@@ -32,6 +32,8 @@ pub enum LookupQuestion {
     TraitsWithConstName(Name),
     TraitFunctions(TraitDefRef),
     TraitFunctionsByName(TraitDefRef, Name),
+    StructuralImplsWithConstName(Name),
+    InherentImplsWithConstName(TypeDefRef, Name),
 }
 
 impl LookupQuestion {
@@ -40,6 +42,7 @@ impl LookupQuestion {
             Self::InherentFunctions(ty, _)
             | Self::InherentImpls(ty)
             | Self::InherentImplsWithItemName(ty, _)
+            | Self::InherentImplsWithConstName(ty, _)
             | Self::ImplsForType(ty)
             | Self::TraitImplsForType(ty) => {
                 (keys.types.contains(ty), ItemLookupIndex::shard_for(ty))
@@ -54,6 +57,7 @@ impl LookupQuestion {
             ),
             Self::StructuralImplsWithFunctionName(name)
             | Self::StructuralImplsWithItemName(name)
+            | Self::StructuralImplsWithConstName(name)
             | Self::TraitsWithItemName(name)
             | Self::TraitsWithFunctionName(name)
             | Self::TraitsWithConstName(name) => {
@@ -70,7 +74,9 @@ impl LookupQuestion {
         // A missing written name does not rule out a macro-generated member. Include the broad
         // macro-owner shard too, so `methods!()` can supply a name absent from the written index.
         match self {
-            Self::StructuralImplsWithFunctionName(_) | Self::StructuralImplsWithItemName(_)
+            Self::StructuralImplsWithFunctionName(_)
+            | Self::StructuralImplsWithItemName(_)
+            | Self::StructuralImplsWithConstName(_)
                 if keys.structural_macros =>
             {
                 shards.push(0);
@@ -133,32 +139,41 @@ impl LookupQuestion {
                     impls.extend(shard.structural_inherent_impls.iter().copied())
                 }
                 Self::StructuralImplsWithFunctionName(name)
-                | Self::StructuralImplsWithItemName(name) => {
+                | Self::StructuralImplsWithItemName(name)
+                | Self::StructuralImplsWithConstName(name) => {
                     if let Some(owners) = shard.structural_item_owners_by_name.get(name) {
                         if matches!(self, Self::StructuralImplsWithFunctionName(_)) {
                             impls.extend(owners.functions.iter().copied());
+                        } else if matches!(self, Self::StructuralImplsWithConstName(_)) {
+                            impls.extend(owners.consts.iter().copied());
                         } else {
                             impls.extend(owners.all().copied());
                         }
                     }
                     impls.extend(shard.structural_macro_impls.iter().copied());
                 }
-                Self::InherentImplsWithItemName(ty, name) => impls.extend(
-                    shard
+                Self::InherentImplsWithItemName(ty, name)
+                | Self::InherentImplsWithConstName(ty, name) => {
+                    if let Some(owners) = shard
                         .inherent_item_owners_by_type_and_name
                         .get(ty)
                         .and_then(|names| names.get(name))
-                        .into_iter()
-                        .flat_map(|owners| owners.all())
-                        .chain(
-                            shard
-                                .inherent_macro_impls_by_type
-                                .get(ty)
-                                .into_iter()
-                                .flatten(),
-                        )
-                        .copied(),
-                ),
+                    {
+                        if matches!(self, Self::InherentImplsWithConstName(..)) {
+                            impls.extend(owners.consts.iter().copied());
+                        } else {
+                            impls.extend(owners.all().copied());
+                        }
+                    }
+                    impls.extend(
+                        shard
+                            .inherent_macro_impls_by_type
+                            .get(ty)
+                            .into_iter()
+                            .flatten()
+                            .copied(),
+                    );
+                }
                 Self::InherentImpls(ty) => impls.extend(
                     shard
                         .inherent_impls_by_type
@@ -303,8 +318,10 @@ impl LookupQuestion {
             Self::StructuralImpls
             | Self::StructuralImplsWithFunctionName(..)
             | Self::StructuralImplsWithItemName(..)
+            | Self::StructuralImplsWithConstName(..)
             | Self::InherentImpls(..)
             | Self::InherentImplsWithItemName(..)
+            | Self::InherentImplsWithConstName(..)
             | Self::ImplsForType(..)
             | Self::ImplsForTrait(..) => LookupAnswer::Impls(impls),
             Self::TraitImplsForType(..) => LookupAnswer::TraitImpls(Some(trait_impls)),

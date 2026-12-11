@@ -66,7 +66,11 @@ where
             .context
             .traits()
             .refs_for_surface(scope, BodyTraitSurface::AssociatedItems)?;
-        self.matches_for_receiver_with_traits(receiver_ty, trait_refs.iter().copied())
+        self.matches_for_receiver_with_traits(
+            receiver_ty,
+            trait_refs.iter().copied(),
+            AssociatedItemFilter::All,
+        )
     }
 
     /// Match body-local impls and traits declaring one named associated const.
@@ -80,7 +84,11 @@ where
             .context
             .traits()
             .refs_for_surface(scope, BodyTraitSurface::ConstNamed(name))?;
-        self.matches_for_receiver_with_traits(receiver_ty, trait_refs.iter().copied())
+        self.matches_for_receiver_with_traits(
+            receiver_ty,
+            trait_refs.iter().copied(),
+            AssociatedItemFilter::ConstNamed(name),
+        )
     }
 
     /// Match body-local inherent impls first, then impls of caller-selected traits.
@@ -88,6 +96,7 @@ where
         &self,
         receiver_ty: &Ty,
         trait_refs: impl IntoIterator<Item = TraitDefRef>,
+        inherent_filter: AssociatedItemFilter<'_>,
     ) -> Result<BodyReceiverImplMatches, ReadError> {
         // Type-only paths can omit nominal arguments. Complete them before matching so every item
         // adapter sees the same canonical receiver and the same impl substitution.
@@ -119,13 +128,14 @@ where
             &receiver_ty,
             inherent_impls,
             trait_impls,
+            inherent_filter,
         )?;
 
         // Local impls supplement the crate index.
         matches.extend(impl_query.matches_for_receiver_with_traits(
             &receiver_ty,
             trait_refs,
-            AssociatedItemFilter::All,
+            inherent_filter,
         )?);
         Ok(BodyReceiverImplMatches {
             receiver_ty,

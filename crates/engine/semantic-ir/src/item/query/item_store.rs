@@ -61,8 +61,27 @@ where
                     .item(item.semantic_ref(store))
                     .and_then(|item| item.name())
                     .is_some_and(|item_name| item_name == name),
+                AssociatedItemFilter::ConstNamed(name) => {
+                    members.const_item_named(**item, name).is_some()
+                }
             })
         }))
+    }
+
+    /// Find the first constant with this name in the expanded member store.
+    pub fn associated_const_by_name(
+        &self,
+        store: ItemStoreRef,
+        name: &str,
+    ) -> Result<Option<(ConstRef, &'a ConstData)>, ReadError> {
+        let Some(members) = self.source.associated_items(store)? else {
+            return Ok(None);
+        };
+        Ok(members
+            .items()
+            .iter()
+            .find_map(|item| members.const_item_named(*item, name))
+            .map(|(id, data)| (ConstRef { store, id }, data)))
     }
 
     /// Open one trait or impl's member store and return its functions, including any generated
