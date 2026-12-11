@@ -13,7 +13,6 @@ use rg_text::RustEdition;
 use rg_tt::Span as TtSpan;
 
 use super::{
-    attribute_definition,
     calls::{ExpanderCalls, ResolvedCall},
     owner::OwnerSyntax,
     reads::ItemInputSources,
@@ -223,12 +222,9 @@ impl ExpanderEvaluation {
             db,
             cfg,
             |path| {
-                attribute_definition(
-                    &defs,
-                    defs.name_resolver()
-                        .attribute_scope(module, fallback, path)?,
-                    path,
-                )
+                let resolver = defs.name_resolver();
+                let scope = resolver.attribute_scope(module, fallback, path)?;
+                Ok(resolver.attribute_definition(scope, path)?)
             },
             |id, expander, input, site| {
                 runtime.expand_proc_macro(id, expander, input, site, Some(cfg))

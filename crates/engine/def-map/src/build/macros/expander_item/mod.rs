@@ -20,9 +20,9 @@ use rg_source::QueryContext;
 
 pub(crate) use self::evaluation::ExpanderEvaluation;
 use self::{evaluation::Contribution, owner::OwnerSyntax};
-use super::{GeneratedOrigin, ItemOrder, MacroCallOrigin, attribute_definition};
+use super::{GeneratedOrigin, ItemOrder, MacroCallOrigin};
 use crate::{
-    CrateResolutionEnv, ItemSource, ItemSourceKind, MacroDefinitionEnv,
+    CrateResolutionEnv, ItemSource, ItemSourceKind, MacroDefinitionEnv, NameResolver,
     build::{
         MacroSourceFileResolutions, collect::DeclarationCollector, crates::CrateBuilder,
         resolution_env::BuildResolutionEnv, target::TargetCrateSources,
@@ -141,7 +141,9 @@ impl ExpanderItem {
                 {
                     continue;
                 }
-                if let Some(def) = attribute_definition(&env, module, &call.path)? {
+                if let Some(def) =
+                    NameResolver::new(&env).attribute_definition(module, &call.path)?
+                {
                     has_expander |= def
                         .expander_definition(db)?
                         .is_some_and(|m| m.kind == ProcMacroKind::Derive);
@@ -179,7 +181,7 @@ impl ExpanderItem {
             self.kind == ExpanderItemKind::Attribute,
             db,
             cfg,
-            |path| attribute_definition(&env, module, path),
+            |path| Ok(NameResolver::new(&env).attribute_definition(module, path)?),
             |id, expander, input, site| {
                 runtime.expand_proc_macro(id, expander, input, site, Some(cfg))
             },

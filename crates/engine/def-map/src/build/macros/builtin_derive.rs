@@ -18,11 +18,10 @@ use rg_item_tree::{
 use rg_std::UniqueVec;
 use rg_text::Name;
 
-use super::attribute_definition;
 use crate::{
     AssociatedItemInput, AssociatedItemOwner, CrateResolutionEnv, GeneratedLocations, ItemSource,
-    ItemSourceKind, LocalDefKind, LocalImplData, MacroDefinitionEnv, build::crates::CrateBuilder,
-    source::GeneratedSourceData,
+    ItemSourceKind, LocalDefKind, LocalImplData, MacroDefinitionEnv, NameResolver,
+    build::crates::CrateBuilder, source::GeneratedSourceData,
 };
 
 /// One derived impl waiting to be attached to the module that owns its struct or enum.
@@ -137,7 +136,7 @@ impl BuiltinDeriveExpansion {
     where
         E: CrateResolutionEnv + MacroDefinitionEnv,
     {
-        let Some(definition) = attribute_definition(env, module, path)? else {
+        let Some(definition) = NameResolver::new(env).attribute_definition(module, path)? else {
             return Ok(None);
         };
         let Some(BuiltinMacroKind::Derive(kind)) = definition.data.builtin else {

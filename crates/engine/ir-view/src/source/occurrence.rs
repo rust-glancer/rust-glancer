@@ -13,15 +13,15 @@ use rg_body_ir::ExprKind;
 use rg_def_map::{ExpanderRead, MacroCopyRef, SourceOccurrenceLocation};
 use rg_ir_model::{
     BodyBindingRef, BodyKey, CrateRef, FieldKey, FileId, GenericDefRef, ModuleRef, Path,
-    SourceLocationKind, Span,
+    SourceLocation, SourceLocationKind, Span,
     identity::{DeclarationRef, ExprRef, FunctionBodyRef, LexicalScopeRef},
 };
 use rg_item_tree::TypeRef;
 use rg_semantic_ir::{SourceSelection, TypePathContext};
 
 use super::scan::{
-    BindingSurface, BodyCursorScanner, BodySourceCandidate, BodySourceScanner,
-    DefinitionSourceCandidate, DefinitionSourceScanner, RecordFieldKeySurface,
+    AttributeSourceScanner, BindingSurface, BodyCursorScanner, BodySourceCandidate,
+    BodySourceScanner, DefinitionSourceCandidate, DefinitionSourceScanner, RecordFieldKeySurface,
     SignatureSourceCandidate, SignatureSourceScanner, ValueReferenceSource, ValueReferenceSurface,
 };
 use crate::{
@@ -419,6 +419,21 @@ impl<'a, 'db> SourceOccurrenceView<'a, 'db> {
         offset: u32,
     ) -> anyhow::Result<Vec<IndexedSourceOccurrence>> {
         let mut occurrences = Vec::new();
+        if let Some((declaration, span)) =
+            AttributeSourceScanner::new(self.db, crate_ref, file_id, offset).scan()?
+        {
+            // Hover and go-to-definition use the resolved macro declaration. The name is
+            // structural here because this scan only sees the cursor and rename needs every use.
+            occurrences.push(IndexedSourceOccurrence::structural(
+                IndexedSourceFact::Declaration(declaration),
+                crate_ref,
+                file_id,
+                SourceOccurrenceLocation {
+                    location: SourceLocation::direct(span),
+                    copy: None,
+                },
+            ));
+        }
         for candidate in BodyCursorScanner::new(self.db, crate_ref, file_id, offset).scan()? {
             if let Some(occurrence) = self
                 .body_occurrence(crate_ref, candidate, Some(file_id))

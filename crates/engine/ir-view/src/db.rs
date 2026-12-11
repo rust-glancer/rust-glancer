@@ -62,6 +62,32 @@ impl<'db> IndexedViewDb<'db> {
             .map(|location| location.span)
     }
 
+    /// Read the full range of the item, including its attributes. A function stores its location
+    /// with its signature, while items like structs and impls keep theirs in DefMap. Either
+    /// location needs the declaration's source table to recover the byte range.
+    pub(crate) fn item_span(
+        &self,
+        item: SemanticItemView<'_>,
+        definitions: DefMapView<'_>,
+    ) -> Result<Option<Span>, ReadError> {
+        let location = if let Some(location) = item.location() {
+            Some(location)
+        } else if let Some(local) = item.local_def() {
+            definitions
+                .local_def(local.local_def)?
+                .map(|data| data.location)
+        } else if let Some(local) = item.local_impl() {
+            definitions
+                .local_impl(local.local_impl)?
+                .map(|data| data.location)
+        } else {
+            None
+        };
+        location
+            .map(|location| self.source_span(item.item().origin(), item.source(), location))
+            .transpose()
+    }
+
     pub fn new(
         queries: &'db QueryContext<'db>,
         def_map: DefinitionReader<'db>,

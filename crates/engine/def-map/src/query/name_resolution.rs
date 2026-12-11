@@ -15,10 +15,10 @@ use rg_source::ReadError;
 use rg_std::UniqueVec;
 use rg_text::Name;
 
-use super::resolution_env::{CrateResolutionEnv, NameResolutionEnv};
+use super::resolution_env::{CrateResolutionEnv, MacroDefinitionEnv, NameResolutionEnv};
 use crate::{
-    ImportData, LocalDefKind, ModuleOrigin, NameBinding, NameBindingProvenance, NameBindingsView,
-    Namespace, NamespaceSet, PerNs, Visibility,
+    ImportData, LocalDefKind, MacroDefinitionView, ModuleOrigin, NameBinding,
+    NameBindingProvenance, NameBindingsView, Namespace, NamespaceSet, PerNs, Visibility,
 };
 
 /// Macro candidates kept in the buckets required by Rust lookup precedence.
@@ -466,7 +466,7 @@ impl<E: NameResolutionEnv + ?Sized> NameResolver<'_, E> {
     }
 }
 
-impl<E: CrateResolutionEnv + ?Sized> NameResolver<'_, E> {
+impl<'env, E: CrateResolutionEnv + ?Sized> NameResolver<'env, E> {
     /// Visit visible selected bindings without copying them into construction storage.
     pub(crate) fn visit_visible_bindings(
         &self,
@@ -523,17 +523,29 @@ impl<E: CrateResolutionEnv + ?Sized> NameResolver<'_, E> {
         Ok(fallback)
     }
 
-    /// Attributes and derives use the macro namespace without textual bang-macro scoping.
-    pub fn attribute_binding(
+    /// Resolve an attribute or derive to its macro declaration. Both the editor and expansion
+    /// use this lookup, which can find declarations even without registry rules.
+    ///
+    /// For `#[trace]`, check the module scope and then the standard prelude. A qualified name
+    /// such as `#[macros::trace]` follows the path to its module. These lookups are independent
+    /// of the source-order rules for `trace!()`.
+    pub fn attribute_definition(
         &self,
         module: ModuleRef,
         path: &Path,
-    ) -> Result<Option<NameBinding>, ReadError> {
-        if let Some(name) = path.relative_single_name() {
+    ) -> Result<Option<MacroDefinitionView<'env>>, ReadError>
+    where
+        E: MacroDefinitionEnv,
+    {
+        let binding = if let Some(name) = path.relative_single_name() {
             let bindings = self.visible_unqualified_macro_bindings(module, [module], name)?;
-            Ok(bindings.module_scope.or(bindings.standard_prelude))
+            bindings.module_scope.or(bindings.standard_prelude)
         } else {
-            self.macro_binding(module, path)
+            self.macro_binding(module, path)?
+        };
+        match binding {
+            Some(binding) => self.env.macro_definition_view(binding.def),
+            None => Ok(None),
         }
     }
 

@@ -20,10 +20,9 @@ use rg_workspace::{CrateConfig, PackageInput};
 use super::{AssociatedItemInput, AssociatedItemSource, ExpandedAssociatedItems};
 use crate::{
     CrateResolutionEnv, ExpanderInputNote, GeneratedItemStore, GeneratedSourceStore,
-    GeneratedSourceStoreId, ItemSource, ItemSourceKind, MacroDefinitionEnv,
+    GeneratedSourceStoreId, ItemSource, ItemSourceKind, MacroDefinitionEnv, NameResolver,
     build::macros::{
         ExpanderEvaluation, ItemOrder, MAX_MACRO_EXPANSION_DEPTH, MacroScopeData, OwnerSyntax,
-        attribute_definition,
         cfg_select::SelectedCfgArm,
         generated_tree::GeneratedSourceLowering,
         resolve::{ItemMacroCallee, ItemMacroResolver},
@@ -282,7 +281,7 @@ impl<E: CrateResolutionEnv + MacroDefinitionEnv> MemberExpansionBuilder<'_, '_, 
             true,
             self.db,
             self.cfg,
-            |path| attribute_definition(self.env, module, path),
+            |path| Ok(NameResolver::new(self.env).attribute_definition(module, path)?),
             |id, expander, input, site| {
                 runtime.expand_proc_macro(id, expander, input, site, Some(self.cfg))
             },
