@@ -1,6 +1,7 @@
 //! Turning the result of a function-like expander into syntax that body lowering
-//! can analyze. The generated Rust occupies the call's position. An `expr(...)`
-//! or `ty(...)` read is analyzed alongside it using the caller's locals and imports.
+//! can analyze. It parses a Rust template in the call's position and parses
+//! `opaque(Row)` as the type `Row`. An `expr(...)` or `ty(...)` read is analyzed
+//! alongside the result using the caller's locals and imports.
 
 use std::mem;
 
@@ -20,14 +21,13 @@ use rg_tt::{
 
 use crate::{
     ExpanderInput, ExpanderInputRead, ExpanderInputReadKind, ExpanderNote, ExpanderOutput,
-    ProcExpander,
+    ExpanderResult, ProcExpander,
 };
 
-/// For a call such as `query!("...", user.id)`, a rule can identify `user.id` as
-/// a Rust expression while leaving the query's result type unknown. Body lowering
-/// gets the captured expression in `reads` and any generated Rust in `output`.
+/// For a call such as `query!("...", user.id)`, body lowering can use the result
+/// type from `output` and still give `user.id` navigation through `reads`.
 pub struct ExpanderBodySyntax {
-    pub output: Option<ExpansionSyntax>,
+    pub output: ExpanderResult<ExpansionSyntax>,
     pub reads: Vec<ExpansionSyntax>,
     pub notes: Vec<ExpanderNote>,
 }
@@ -49,11 +49,7 @@ impl ExpanderBodySyntax {
             })
             .collect::<Option<Vec<_>>>()?;
         let notes = mem::take(&mut expanded.notes);
-        let output = if expanded.output.is_some() {
-            Some(expanded.syntax(position)?)
-        } else {
-            None
-        };
+        let output = expanded.output.parse(position)?;
         Some(Self {
             output,
             reads,
@@ -102,7 +98,7 @@ impl ExpanderBodySyntax {
             }
         }
         Ok((!reads.is_empty()).then_some(ExpanderBodySyntax {
-            output: None,
+            output: ExpanderResult::Unknown,
             notes: Vec::new(),
             reads,
         }))

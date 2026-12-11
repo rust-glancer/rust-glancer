@@ -18,7 +18,7 @@ use rg_macro_runtime::{
     CfgSelect, ExpansionOrigin, ExpansionParseKind, ExpansionSyntax, MacroExpansionRuntime,
     expander_limits,
 };
-use rg_proc_macro_expander::ExpanderDefinition;
+use rg_proc_macro_expander::{ExpanderDefinition, ExpanderResult};
 use rg_source::QueryContext;
 use rg_syntax::{AstNode, Parse, SyntaxNode, ast};
 use rg_text::Name;
@@ -31,7 +31,7 @@ pub use crate::body_macros::{
     expanded::{
         BodyMacroExpansionOutcome, BodyMacroExprExpansion, BodyMacroExprExpansionOutcome,
         BodyMacroInputSources, BodyMacroPatExpansionOutcome, BodyMacroStmtExpansionOutcome,
-        BodyMacroTypeExpansionOutcome, ExpandedBodyMacro,
+        BodyMacroSyntaxExpansion, BodyMacroTypeExpansionOutcome, ExpandedBodyMacro,
     },
     fragments::CopiedArgumentFragments,
 };
@@ -188,12 +188,12 @@ impl<'db, 'txn> BodyMacroExpander<'db, 'txn> {
         ) else {
             return Ok(Some(BodyMacroExpansionOutcome::new(definition, None)));
         };
-        Ok(Some(BodyMacroExpansionOutcome {
-            definition,
-            expansion: expanded.expansion.map(BodyMacroExprExpansion::Expanded),
-            notes: expanded.notes,
-            reads: expanded.reads,
-        }))
+        Ok(Some(expanded.map_expansion(|expansion| {
+            Some(match expansion {
+                BodyMacroSyntaxExpansion::Rust(syntax) => BodyMacroExprExpansion::Expanded(syntax),
+                BodyMacroSyntaxExpansion::Opaque(ty) => BodyMacroExprExpansion::Opaque(ty),
+            })
+        })))
     }
 
     /// Expands one statement-position macro call to generated statement-list syntax.
@@ -223,7 +223,9 @@ impl<'db, 'txn> BodyMacroExpander<'db, 'txn> {
         site: BodyMacroCallSite<'_>,
         call: &ast::MacroCall,
     ) -> anyhow::Result<Option<BodyMacroPatExpansionOutcome>> {
-        self.expand_call_syntax_as(&site, call, ExpansionParseKind::Pattern)
+        Ok(self
+            .expand_call_syntax_as(&site, call, ExpansionParseKind::Pattern)?
+            .map(|outcome| outcome.map_expansion(BodyMacroSyntaxExpansion::into_rust)))
     }
 
     /// Expands one type-position macro call to generated type syntax.
@@ -237,7 +239,9 @@ impl<'db, 'txn> BodyMacroExpander<'db, 'txn> {
         site: BodyMacroCallSite<'_>,
         call: &ast::MacroCall,
     ) -> anyhow::Result<Option<BodyMacroTypeExpansionOutcome>> {
-        self.expand_call_syntax_as(&site, call, ExpansionParseKind::Type)
+        Ok(self
+            .expand_call_syntax_as(&site, call, ExpansionParseKind::Type)?
+            .map(|outcome| outcome.map_expansion(BodyMacroSyntaxExpansion::into_rust)))
     }
 
     /// Statements, patterns and types all consume generated syntax in their own position.
@@ -246,7 +250,7 @@ impl<'db, 'txn> BodyMacroExpander<'db, 'txn> {
         site: &BodyMacroCallSite<'_>,
         call: &ast::MacroCall,
         parse_kind: ExpansionParseKind,
-    ) -> anyhow::Result<Option<BodyMacroExpansionOutcome<ExpandedBodyMacro<N>>>> {
+    ) -> anyhow::Result<Option<BodyMacroExpansionOutcome<BodyMacroSyntaxExpansion<N>>>> {
         let query = DefMapQuery::new(self.def_maps);
         let Some(resolved) = self.resolve_body_macro_call(&query, site, call)? else {
             return Ok(None);
@@ -269,7 +273,7 @@ impl<'db, 'txn> BodyMacroExpander<'db, 'txn> {
         site: &BodyMacroCallSite<'_>,
         call: &ast::MacroCall,
         parse_kind: ExpansionParseKind,
-    ) -> Option<BodyMacroExpansionOutcome<ExpandedBodyMacro<N>>> {
+    ) -> Option<BodyMacroExpansionOutcome<BodyMacroSyntaxExpansion<N>>> {
         let invocation = || resolved.invocation(site, call);
         let syntax = match &resolved.callee {
             BodyMacroCallee::ProcExpander(definition, expander) => {
@@ -297,7 +301,9 @@ impl<'db, 'txn> BodyMacroExpander<'db, 'txn> {
         };
         Some(BodyMacroExpansionOutcome::new(
             resolved.definition(),
-            syntax.cast_root_or_child::<N>(),
+            syntax
+                .cast_root_or_child::<N>()
+                .map(BodyMacroSyntaxExpansion::Rust),
         ))
     }
 
@@ -360,8 +366,9 @@ impl<'db, 'txn> BodyMacroExpander<'db, 'txn> {
         ))
     }
 
-    /// Keep typed reads and generated syntax separate until body lowering can put
-    /// both in the caller's lexical scope. Only the generated syntax determines the result.
+    /// Keep the result and the input reads separate until body lowering can put both
+    /// in the caller's scope. For `opaque(Row)` with `expr(user.id)`, the result
+    /// carries the type `Row` and the read gives `user.id` its own expression to analyze.
     fn expand_proc_macro_body<N: AstNode>(
         &mut self,
         invocation: &BodyMacroInvocation,
@@ -369,7 +376,7 @@ impl<'db, 'txn> BodyMacroExpander<'db, 'txn> {
         resolved: MacroDefinitionView<'_>,
         definition: &Arc<ExpanderDefinition>,
         position: ExpansionParseKind,
-    ) -> Option<BodyMacroExpansionOutcome<ExpandedBodyMacro<N>>> {
+    ) -> Option<BodyMacroExpansionOutcome<BodyMacroSyntaxExpansion<N>>> {
         let expander = self.runtime.expander(resolved.def_ref, definition)?;
         let syntax = expander
             .body_syntax(
@@ -389,10 +396,15 @@ impl<'db, 'txn> BodyMacroExpander<'db, 'txn> {
         };
         Some(BodyMacroExpansionOutcome {
             definition: resolved.def_ref,
-            expansion: syntax
-                .output
-                .map(mapped)
-                .and_then(|output| output.cast_root_or_child::<N>()),
+            expansion: match syntax.output {
+                ExpanderResult::Rust(output) => mapped(output)
+                    .cast_root_or_child::<N>()
+                    .map(BodyMacroSyntaxExpansion::Rust),
+                ExpanderResult::Opaque(ty) => mapped(ty)
+                    .cast_root_or_child::<ast::Type>()
+                    .map(BodyMacroSyntaxExpansion::Opaque),
+                ExpanderResult::Unknown => None,
+            },
             notes: syntax
                 .notes
                 .into_iter()

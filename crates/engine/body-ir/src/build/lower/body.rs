@@ -406,6 +406,21 @@ impl BodyLowering<'_> {
         self.builder.macros.reads.push(expr);
     }
 
+    /// Lower just the type of the value. Keep the expansion's source map active so
+    /// a copied type in `make_row!(crate::Row)` can still navigate to `Row`.
+    pub(super) fn lower_opaque_macro_result(
+        &mut self,
+        source: BodySource,
+        ty: ExpandedBodyMacro<ast::Type>,
+        scope: ScopeId,
+    ) -> ExprId {
+        let ty = self.with_expanded_macro(source, ty, |this, syntax| {
+            this.lower_type_ref(syntax, scope)
+        });
+        let source = self.builder.sources.record(source);
+        self.alloc_expr_at(source, scope, ExprKind::Opaque { ty })
+    }
+
     /// Record the source-side results of expansion before lowering any generated Rust.
     pub(super) fn record_macro_outcome<T>(
         &mut self,
@@ -448,6 +463,9 @@ impl BodyLowering<'_> {
             .ok()
             .flatten()?;
         match self.record_macro_outcome(call_source, call, origin, scope, outcome)? {
+            BodyMacroExprExpansion::Opaque(ty) => {
+                Some(self.lower_opaque_macro_result(call_source, ty, scope))
+            }
             BodyMacroExprExpansion::Expanded(expanded) => {
                 // The macro call remains the fallback range for generated syntax. Leaf syntax that
                 // the expansion span map can trace back to invocation input gets a narrower source

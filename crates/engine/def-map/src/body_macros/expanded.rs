@@ -381,6 +381,8 @@ impl BodyMacroInputMap {
 pub enum BodyMacroExprExpansion {
     /// Generated Rust syntax to lower in place of the call.
     Expanded(ExpandedBodyMacro<ast::Expr>),
+    /// A proc-macro rule supplies a result type and no Rust value.
+    Opaque(ExpandedBodyMacro<ast::Type>),
     /// Compiler-provided expression macro that has no declarative transcriber to execute.
     Builtin {
         kind: BuiltinMacroExprKind,
@@ -391,6 +393,22 @@ pub enum BodyMacroExprExpansion {
         /// and can have a plain message.
         format_template: Option<ast::Expr>,
     },
+}
+
+/// The Rust syntax to lower at the call. A call such as `make_row!();` can supply a
+/// list of Rust statements or one opaque value whose type still needs to be lowered.
+pub enum BodyMacroSyntaxExpansion<T> {
+    Rust(ExpandedBodyMacro<T>),
+    Opaque(ExpandedBodyMacro<ast::Type>),
+}
+
+impl<T> BodyMacroSyntaxExpansion<T> {
+    pub(super) fn into_rust(self) -> Option<ExpandedBodyMacro<T>> {
+        match self {
+            Self::Rust(syntax) => Some(syntax),
+            Self::Opaque(_) => None,
+        }
+    }
 }
 
 impl BodyMacroExprExpansion {
@@ -448,6 +466,18 @@ impl<T> BodyMacroExpansionOutcome<T> {
             notes: Vec::new(),
         }
     }
+
+    pub(super) fn map_expansion<U>(
+        self,
+        map: impl FnOnce(T) -> Option<U>,
+    ) -> BodyMacroExpansionOutcome<U> {
+        BodyMacroExpansionOutcome {
+            definition: self.definition,
+            expansion: self.expansion.and_then(map),
+            reads: self.reads,
+            notes: self.notes,
+        }
+    }
 }
 
 /// Expression-position macro lookup outcome.
@@ -458,10 +488,9 @@ pub type BodyMacroExprExpansionOutcome = BodyMacroExpansionOutcome<BodyMacroExpr
 
 /// Statement-position macro lookup outcome.
 ///
-/// The expansion is generated `MacroStmts` syntax when the selected macro can be parsed as a body
-/// statement list.
+/// The expansion is either generated statements or an opaque expression used as a statement.
 pub type BodyMacroStmtExpansionOutcome =
-    BodyMacroExpansionOutcome<ExpandedBodyMacro<ast::MacroStmts>>;
+    BodyMacroExpansionOutcome<BodyMacroSyntaxExpansion<ast::MacroStmts>>;
 
 /// Pattern-position macro lookup outcome.
 ///

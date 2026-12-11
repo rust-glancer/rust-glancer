@@ -9,7 +9,7 @@
 
 use rg_def_map::{
     BodyMacroCallOrigin, BodyMacroCallSite, BodyMacroExpander, BodyMacroExprExpansion,
-    ExpandedBodyMacro,
+    BodyMacroSyntaxExpansion, ExpandedBodyMacro,
 };
 use rg_ir_model::{BodySource, CrateRef, FileId, Span};
 use rg_parse::enclosing_inline_module_path;
@@ -142,7 +142,14 @@ impl FormatStringScan<'_, '_> {
             for read in outcome.reads {
                 self.collect_expanded_format_strings(&site, read)?;
             }
-            return self.collect_expanded_format_strings(&site, expanded);
+            return match expanded {
+                BodyMacroSyntaxExpansion::Rust(syntax) => {
+                    self.collect_expanded_format_strings(&site, syntax)
+                }
+                BodyMacroSyntaxExpansion::Opaque(ty) => {
+                    self.collect_expanded_format_strings(&site, ty)
+                }
+            };
         }
         let Some(outcome) = self.expander.expand_expr_call(site.clone(), call)? else {
             return Ok(());
@@ -156,6 +163,9 @@ impl FormatStringScan<'_, '_> {
         match expansion {
             BodyMacroExprExpansion::Expanded(expanded) => {
                 self.collect_expanded_format_strings(&site, expanded)?;
+            }
+            BodyMacroExprExpansion::Opaque(ty) => {
+                self.collect_expanded_format_strings(&site, ty)?;
             }
             BodyMacroExprExpansion::Builtin {
                 arguments: Some(arguments),

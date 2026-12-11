@@ -863,7 +863,7 @@ impl CrateBodyIrSnapshot<'_> {
                     self.render_expr(body, *child, depth + 2, dump);
                 }
             }
-            ExprKind::Path { .. } | ExprKind::Literal { .. } => {}
+            ExprKind::Path { .. } | ExprKind::Literal { .. } | ExprKind::Opaque { .. } => {}
             ExprKind::Continue { .. } | ExprKind::Underscore => {}
         }
     }
@@ -904,6 +904,7 @@ impl CrateBodyIrSnapshot<'_> {
                     .unwrap_or_else(|| "<missing>".to_string());
                 format!("cast as {ty}")
             }
+            ExprKind::Opaque { ty } => format!("opaque {ty}"),
             ExprKind::Unary { op, .. } => {
                 let op = op
                     .as_ref()

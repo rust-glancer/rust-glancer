@@ -15,7 +15,10 @@ use rg_tt::{
 
 use crate::{
     ExpanderBodySyntax, ExpanderDefinition, ExpanderInputRead, ExpanderNote,
-    descriptions::DescriptionNames, language::Arm, reads::ParsedReads, tokens,
+    descriptions::DescriptionNames,
+    language::{Arm, ArmOutputKind},
+    reads::ParsedReads,
+    tokens,
 };
 
 /// The tokens available to a rule at one call. A function-like macro gets the
@@ -64,13 +67,11 @@ impl<'a> ExpanderInput<'a> {
     }
 }
 
-/// What a matched rule tells the editor about this invocation. Generated Rust goes
-/// in `output`. Reads identify input the editor can analyze, and notes attach help
-/// to individual tokens in the call.
+/// What a matched rule tells the editor about this invocation. The result, the
+/// input to analyze, and help attached to individual tokens are separate. A rule
+/// can attach a note to a SQL string when it only supplies a return type.
 pub struct ExpanderOutput {
-    /// A known expansion may be empty, as when a derive contributes no items.
-    /// A function-like rule that returns `unknown` leaves this as `None`.
-    pub output: Option<TopSubtree>,
+    pub output: ExpanderResult<TopSubtree>,
     pub reads: Vec<ExpanderInputRead>,
     pub notes: Vec<ExpanderNote>,
     /// An attribute arm that returns its captured item unchanged can leave the original
@@ -78,13 +79,53 @@ pub struct ExpanderOutput {
     pub forwards_owner: bool,
 }
 
+/// What the rule supplies in place of the macro call.
+pub enum ExpanderResult<T> {
+    /// Generated Rust, which can be empty when a derive contributes no items.
+    Rust(T),
+    /// The type tokens from `opaque(Type)`. In `opaque(Vec<$ty>)`, the captured
+    /// type tokens keep their source positions for navigation in the caller.
+    Opaque(T),
+    /// A matched rule that only describes reads or notes.
+    Unknown,
+}
+
+impl ExpanderResult<TopSubtree> {
+    pub(crate) fn parse(
+        self,
+        position: ExpansionParseKind,
+    ) -> Option<ExpanderResult<ExpansionSyntax>> {
+        let parse = |tokens, kind| {
+            let syntax = ExpansionOrigin::ProcExpander.parse(tokens, kind)?;
+            syntax.parse.parse_errors().is_empty().then_some(syntax)
+        };
+        match self {
+            Self::Rust(tokens) => parse(tokens, position).map(ExpanderResult::Rust),
+            Self::Opaque(tokens) => {
+                // A call to a rule with `opaque(Row)` produces a value with type `Row`.
+                // The value can also be used as a statement, as in `make_row!();`.
+                if !matches!(
+                    position,
+                    ExpansionParseKind::Expr | ExpansionParseKind::Statements
+                ) {
+                    return None;
+                }
+                parse(tokens, ExpansionParseKind::Type).map(ExpanderResult::Opaque)
+            }
+            Self::Unknown => Some(ExpanderResult::Unknown),
+        }
+    }
+}
+
 impl ExpanderOutput {
     /// Parse the generated Rust in the position of the call, for example as items
     /// or an expression. The whole output must parse. Generated items must also
     /// be self-contained, so an out-of-line module such as `mod child;` is rejected.
     pub fn syntax(self, kind: ExpansionParseKind) -> Option<ExpansionSyntax> {
-        let syntax = ExpansionOrigin::ProcExpander.parse(self.output?, kind)?;
-        syntax.parse.parse_errors().is_empty().then_some(syntax)
+        match self.output.parse(kind)? {
+            ExpanderResult::Rust(syntax) => Some(syntax),
+            ExpanderResult::Opaque(_) | ExpanderResult::Unknown => None,
+        }
     }
 }
 
@@ -132,7 +173,7 @@ impl ProcExpander {
             let (output, read_tokens, forwards_owner) = match arm {
                 Arm::Rust {
                     rule,
-                    unknown,
+                    output_kind,
                     forwards_owner,
                 } => {
                     let Some(expanded) = rule.expand(&tokens, site)? else {
@@ -141,17 +182,28 @@ impl ProcExpander {
                     let mut parts = expanded.iter();
                     let output = tokens::take_group(&mut parts)?;
                     let reads = tokens::take_group(&mut parts)?;
-                    ((!unknown).then_some(output), reads, *forwards_owner)
+                    let output = match output_kind {
+                        ArmOutputKind::Rust => ExpanderResult::Rust(output),
+                        ArmOutputKind::Opaque => ExpanderResult::Opaque(output),
+                        ArmOutputKind::Unknown => ExpanderResult::Unknown,
+                    };
+                    (output, reads, *forwards_owner)
                 }
                 Arm::Structured(arm) => {
                     let Some((output, reads)) = arm.expand(&input, site, cfg)? else {
                         continue;
                     };
-                    (Some(output), reads, arm.forwards_owner)
+                    (ExpanderResult::Rust(output), reads, arm.forwards_owner)
                 }
             };
+            let output_within_limits = match &output {
+                ExpanderResult::Rust(tokens) | ExpanderResult::Opaque(tokens) => {
+                    within_limits(tokens)
+                }
+                ExpanderResult::Unknown => true,
+            };
             anyhow::ensure!(
-                output.as_ref().is_none_or(within_limits) && within_limits(&read_tokens),
+                output_within_limits && within_limits(&read_tokens),
                 "expander output too large"
             );
             let ParsedReads { roles, notes } =

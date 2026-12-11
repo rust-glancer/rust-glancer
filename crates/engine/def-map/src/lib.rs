@@ -23,7 +23,8 @@ pub use self::{
         BodyMacroCallOrigin, BodyMacroCallSite, BodyMacroExpander, BodyMacroExpansionOutcome,
         BodyMacroExpansionScope, BodyMacroExpansionState, BodyMacroExprExpansion,
         BodyMacroExprExpansionOutcome, BodyMacroPatExpansionOutcome, BodyMacroStmtExpansionOutcome,
-        BodyMacroTypeExpansionOutcome, CopiedArgumentFragments, ExpandedBodyMacro,
+        BodyMacroSyntaxExpansion, BodyMacroTypeExpansionOutcome, CopiedArgumentFragments,
+        ExpandedBodyMacro,
     },
     build::{
         AssociatedItemInput, AssociatedItemOwner, CrateBuildOutput, CrateDependencies,

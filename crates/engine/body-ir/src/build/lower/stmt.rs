@@ -1,5 +1,6 @@
 //! Lowering for function parameters, blocks, statements, and body-local items.
 
+use rg_def_map::BodyMacroSyntaxExpansion;
 use rg_ir_model::{ExprId, Mutability, ScopeId, StmtId};
 use rg_item_tree::{ItemLowering, ItemNode, LoweredItem, SelfParamKind};
 use rg_syntax::{
@@ -303,26 +304,29 @@ impl BodyLowering<'_> {
         else {
             return true;
         };
-
-        // The invocation remains the fallback range for generated statements. Individual argument
-        // tokens keep their precise source locations while these statements are lowered.
-        self.with_expanded_macro(call_source, expanded, |this, expanded| {
-            for generated in expanded.statements() {
-                this.lower_statement(generated, scope, statements);
+        let tail = match expanded {
+            BodyMacroSyntaxExpansion::Rust(expanded) => {
+                // Keep copied argument locations while lowering statements and the optional tail.
+                self.with_expanded_macro(call_source, expanded, |this, expanded| {
+                    for generated in expanded.statements() {
+                        this.lower_statement(generated, scope, statements);
+                    }
+                    expanded.expr().map(|expr| this.lower_expr(expr, scope))
+                })
             }
-
-            // `MacroStmts` may contain a final expression after generated statements.
-            // Preserve the invocation's semicolon shape when turning that expression back into
-            // a statement.
-            if let Some(tail_expr) = expanded.expr() {
-                let expr = this.lower_expr(tail_expr, scope);
-                statements.push(this.alloc_expr_statement(
-                    call_source,
-                    Some(expr),
-                    statement.semicolon_token().is_some(),
-                ));
+            BodyMacroSyntaxExpansion::Opaque(ty) => {
+                Some(self.lower_opaque_macro_result(call_source, ty, scope))
             }
-        });
+        };
+
+        // A generated tail and a single opaque value both use the written call's semicolon.
+        if let Some(expr) = tail {
+            statements.push(self.alloc_expr_statement(
+                call_source,
+                Some(expr),
+                statement.semicolon_token().is_some(),
+            ));
+        }
 
         true
     }

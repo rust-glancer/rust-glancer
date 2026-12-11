@@ -483,7 +483,7 @@ where
                         self.emit_type_ref(context, ret_ty);
                     }
                 }
-                ExprKind::Cast { ty: Some(ty), .. } => {
+                ExprKind::Cast { ty: Some(ty), .. } | ExprKind::Opaque { ty } => {
                     let context = TypeRefContext::new(
                         expr.scope,
                         expr.visible_bindings,

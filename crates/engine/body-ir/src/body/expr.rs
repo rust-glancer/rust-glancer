@@ -367,6 +367,8 @@ pub enum ExprKind {
     Become { value: Option<ExprId> },
     /// Expression syntax that Body IR does not model directly.
     Unknown { children: Vec<ExprId> },
+    /// A proc-macro expander describes the type of a value without providing its implementation.
+    Opaque { ty: TypeRef },
 }
 
 /// Transparent or nearly-transparent expression wrapper understood by cheap type normalization.

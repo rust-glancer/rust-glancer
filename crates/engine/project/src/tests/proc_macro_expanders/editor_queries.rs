@@ -3,7 +3,7 @@ use rg_source::CapturedSource;
 use rg_std::CancellationToken;
 use test_fixture::testonly::MarkedText;
 
-use super::attribute_fixture_spec;
+use super::{attribute_fixture_spec, function_fixture_spec};
 use crate::{FileContext, ProjectSnapshot, testonly::ProjectFixture};
 
 /// Exercise expander support through the same Project queries the editor uses.
@@ -105,6 +105,65 @@ fn resolved_expanders_contribute_declarations_and_consumed_references() {
         assert!(
             completion.items.iter().any(|item| item.label == "getter"),
             "complete the receiver inside the bind expression: {completion:?}"
+        );
+    });
+}
+
+#[test]
+fn opaque_expander_results_supply_types_and_keep_input_reads() {
+    let fixture = ProjectFixture::build(&function_fixture_spec(
+        r#"
+macro_rules! observe {
+    (read $value:ident) => opaque(Payload)
+        reads { expr($value); note($value, option); };
+    (type $ty:ty) => opaque($ty);
+    (infer) => opaque(_);
+    (stop) => opaque(!);
+    (rust) => { opaque() };
+}
+"#,
+        r#"
+use provider::observe;
+
+struct Payload;
+fn opaque() -> bool { true }
+
+fn example() {
+    let input = 42u16;
+    let $known$known = observe!(read $read$input);
+    let $copied$copied = observe!(type crate::$type_input$Payload);
+    let $inferred$inferred = observe!(infer);
+    let _: u16 = inferred;
+    let $unconstrained$unconstrained = observe!(infer);
+    let $stopped$stopped = { observe!(stop); 42u16 };
+    let $ordinary$ordinary = observe!(rust);
+}
+"#,
+    ));
+
+    fixture.project().inspect(|snapshot| {
+        let editor = EditorQueries {
+            fixture: &fixture,
+            snapshot,
+        };
+        editor.check_hover_signatures(&[
+            ("known", "let known: Payload"),
+            ("copied", "let copied: Payload"),
+            ("inferred", "let inferred: u16"),
+            ("unconstrained", "let unconstrained: _"),
+            ("stopped", "let stopped: !"),
+            ("ordinary", "let ordinary: bool"),
+        ]);
+        editor.check_definitions(&[("read", Some("input")), ("type_input", Some("Payload"))]);
+        let hover = editor.hover_at("read").expect("the input has a hover");
+        assert!(
+            hover.blocks.iter().any(|block| {
+                block
+                    .docs
+                    .as_deref()
+                    .is_some_and(|docs| docs.contains("First description."))
+            }),
+            "{hover:?}"
         );
     });
 }

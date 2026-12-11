@@ -155,6 +155,16 @@ fn invalid_rule_headers_are_rejected() {
             "macro_rules! example { attr() ($item:item) => unknown; }",
             "expected an output template",
         ),
+        (
+            ProcMacroKind::Attribute,
+            "macro_rules! example { attr() ($item:item) => opaque(u16); }",
+            "expected an output template",
+        ),
+        (
+            ProcMacroKind::FunctionLike,
+            "macro_rules! example { () => opaque(); }",
+            "opaque output needs a type",
+        ),
     ] {
         let error = ExpanderFixture::compile(kind, rule, &[]).unwrap_err();
         assert!(error.to_string().contains(diagnostic), "{rule}: {error:#}");

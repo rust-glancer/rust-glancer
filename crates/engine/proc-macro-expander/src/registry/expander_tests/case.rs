@@ -10,7 +10,7 @@ use toml_edit::{Item, Table};
 
 use super::input::TestInput;
 use crate::{
-    ExpanderDefinition, ExpanderInput, ProcExpander,
+    ExpanderDefinition, ExpanderInput, ExpanderResult, ProcExpander,
     registry::{ProcMacroPackage, bundle::CheckedBundle, requirements::PackageSource},
 };
 
@@ -163,7 +163,10 @@ impl TestCase<'_> {
             anyhow::ensure!(result.forwards_owner, "expected the original declaration");
         }
         if self.table.get("unknown").and_then(Item::as_bool) == Some(true) {
-            anyhow::ensure!(result.output.is_none(), "expected an unknown result");
+            anyhow::ensure!(
+                matches!(result.output, ExpanderResult::Unknown),
+                "expected an unknown result"
+            );
         } else {
             let kind = match self
                 .table

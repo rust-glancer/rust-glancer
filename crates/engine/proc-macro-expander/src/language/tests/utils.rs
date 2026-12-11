@@ -8,7 +8,8 @@ use rg_text::RustEdition;
 use rg_tt::{Edition, Span, TopSubtree, span::ExpanderInputSource, syntax_bridge, tt::TokenTree};
 
 use crate::{
-    ExpanderDefinition, ExpanderInput, ExpanderOutput, ProcExpander, descriptions::DescriptionNames,
+    ExpanderDefinition, ExpanderInput, ExpanderOutput, ExpanderResult, ProcExpander,
+    descriptions::DescriptionNames,
 };
 
 const ARGUMENTS: u32 = 1;
@@ -104,9 +105,10 @@ impl ExpanderFixture {
     /// Positions distinguish repeated spellings in the invocation.
     fn render(&self, result: &ExpanderOutput) -> String {
         let mut rendered = match &result.output {
-            None => "unknown output\n".into(),
-            Some(tokens) if tokens.iter().is_empty() => "empty output\n".into(),
-            Some(tokens) => format!("output: {tokens}\n"),
+            ExpanderResult::Unknown => "unknown output\n".into(),
+            ExpanderResult::Opaque(ty) => format!("opaque output: {ty}\n"),
+            ExpanderResult::Rust(tokens) if tokens.iter().is_empty() => "empty output\n".into(),
+            ExpanderResult::Rust(tokens) => format!("output: {tokens}\n"),
         };
         if result.forwards_owner {
             rendered.push_str("keeps written item\n");

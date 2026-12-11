@@ -18,10 +18,10 @@ use syn::{
     parse::{ParseStream, Parser as _},
 };
 
-use self::parse::{ArmOutput, ParsedArm, SingleCapture};
+use self::parse::{ParsedArm, SingleCapture};
 pub(crate) use self::parse::{group, word};
 use crate::{
-    ExpanderDefinition,
+    ExpanderDefinition, ExpanderResult,
     structured::{OwnerShape, StructuredArm},
     tokens,
 };
@@ -30,6 +30,13 @@ mod parse;
 #[cfg(test)]
 mod tests;
 
+#[derive(Debug)]
+pub(crate) enum ArmOutputKind {
+    Rust,
+    Unknown,
+    Opaque,
+}
+
 /// One alternative in the rule file. Ordinary patterns such as `$item:item`
 /// go through the Rust macro matcher. A named shape such as `$s:named_struct`
 /// gives a structured template access to the item's fields and attributes.
@@ -37,7 +44,7 @@ mod tests;
 pub(crate) enum Arm {
     Rust {
         rule: ExpanderRule,
-        unknown: bool,
+        output_kind: ArmOutputKind,
         forwards_owner: bool,
     },
     Structured(StructuredArm),
@@ -103,10 +110,10 @@ impl Arm {
             reads,
         } = arm;
         anyhow::ensure!(style == kind, "arm kind differs from manifest");
-        let unknown = matches!(output, ArmOutput::Unknown);
-        let output = match output {
-            ArmOutput::Template(tokens) => tokens,
-            ArmOutput::Unknown => TokenStream::new(),
+        let (output_kind, output) = match output {
+            ExpanderResult::Rust(tokens) => (ArmOutputKind::Rust, tokens),
+            ExpanderResult::Opaque(ty) => (ArmOutputKind::Opaque, ty),
+            ExpanderResult::Unknown => (ArmOutputKind::Unknown, TokenStream::new()),
         };
         let capture = syn::parse2::<SingleCapture>(pattern.clone()).ok();
 
@@ -149,7 +156,7 @@ impl Arm {
         let rule = ExpanderRule::compile(&matcher, &template)?;
         Ok(Self::Rust {
             rule,
-            unknown,
+            output_kind,
             forwards_owner,
         })
     }

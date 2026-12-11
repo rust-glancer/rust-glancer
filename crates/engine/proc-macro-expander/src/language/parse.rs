@@ -11,23 +11,21 @@ use syn::{
     token::{Brace, Paren},
 };
 
+use crate::ExpanderResult;
+
 mod kw {
     syn::custom_keyword!(attr);
     syn::custom_keyword!(derive);
     syn::custom_keyword!(reads);
     syn::custom_keyword!(unknown);
-}
-
-pub(super) enum ArmOutput {
-    Template(TokenStream),
-    Unknown,
+    syn::custom_keyword!(opaque);
 }
 
 pub(super) struct ParsedArm {
     pub(super) style: ProcMacroKind,
     pub(super) arguments: Option<TokenStream>,
     pub(super) pattern: TokenStream,
-    pub(super) output: ArmOutput,
+    pub(super) output: ExpanderResult<TokenStream>,
     pub(super) reads: TokenStream,
 }
 
@@ -60,10 +58,17 @@ impl Parse for ParsedArm {
 
         input.parse::<Token![=>]>()?;
         let output = if input.peek(Brace) {
-            ArmOutput::Template(group(input, Delimiter::Brace)?)
+            ExpanderResult::Rust(group(input, Delimiter::Brace)?)
         } else if style == ProcMacroKind::FunctionLike && input.peek(kw::unknown) {
             input.parse::<kw::unknown>()?;
-            ArmOutput::Unknown
+            ExpanderResult::Unknown
+        } else if style == ProcMacroKind::FunctionLike && input.peek(kw::opaque) {
+            input.parse::<kw::opaque>()?;
+            let ty = group(input, Delimiter::Parenthesis)?;
+            if ty.is_empty() {
+                return Err(input.error("opaque output needs a type"));
+            }
+            ExpanderResult::Opaque(ty)
         } else {
             return Err(input.error("expected an output template"));
         };

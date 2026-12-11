@@ -1,6 +1,6 @@
 //! Rust Glancer uses expander rules to understand procedural macro calls without
-//! running the macros. A rule can describe the Rust that a call generates, the
-//! input it uses, or both.
+//! running the macros. A rule can describe the Rust a call generates, the type it
+//! produces, or the input it uses.
 //!
 //! A proc-macro crate can export several macros. A `.rge` file describes one of
 //! them, such as the `instrument` attribute. During workspace loading,
@@ -18,6 +18,22 @@
 //!
 //! The output `$f` keeps the function as written. The `reads` clause tells the
 //! editor that `request` inside the attribute names a parameter of that function.
+//!
+//! A function-like rule can tell the editor the result type even when the actual
+//! code depends on input the editor cannot interpret. For example, a SQL rule can
+//! give the call a type and attach help to the query string.
+//!
+//! ```text
+//! macro_rules! raw_sql {
+//!     (Sqlite, $sql:literal) => opaque(::sea_orm::Statement)
+//!         reads { note($sql, raw_sql); };
+//! }
+//! ```
+//!
+//! Even an unannotated `let statement = raw_sql!(...);` then gets the type
+//! `Statement`. With `opaque(_)`, the surrounding Rust supplies the type through
+//! inference. The keyword belongs to the rule result. A template such as
+//! `{ opaque() }` emits an ordinary Rust function call.
 
 use std::sync::Arc;
 
@@ -30,7 +46,7 @@ use self::descriptions::DescriptionNames;
 pub use self::{
     body::ExpanderBodySyntax,
     descriptions::{ExpanderDescriptionId, ExpanderDocumentation},
-    expander::{ExpanderInput, ExpanderOutput, ProcExpander},
+    expander::{ExpanderInput, ExpanderOutput, ExpanderResult, ProcExpander},
     reads::{ExpanderInputRead, ExpanderInputReadKind, ExpanderNote},
 };
 

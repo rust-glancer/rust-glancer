@@ -763,6 +763,14 @@ where
                         .context("infer unmodeled expression child")?;
                 }
             }
+            ExprKind::Opaque { ref ty } => {
+                let ty = self
+                    .context
+                    .live()
+                    .type_ref(data.scope, ty, self.inference.table())
+                    .context("resolve opaque macro result type")?;
+                self.inference.set_expr_ty(expr, ty);
+            }
             ExprKind::Path { ref path } => {
                 let path_result = self
                     .context
