@@ -4,14 +4,14 @@
 //! here adds its token trees or proc-macro implementation and `$crate` origin. The view
 //! combines those records for both construction-time item expansion and frozen body expansion.
 
-use std::sync::Arc;
+use std::{path::Path, sync::Arc};
 
 use rg_builtin_proc_macros::BuiltinProcMacro;
 use rg_ir_model::{CrateRef, LocalDefId, LocalDefRef, ProcMacroKind};
 use rg_item_tree::{BuiltinMacroKind, Documentation, MacroDefinitionItem};
 use rg_macro_runtime::DeclarativeMacroDefinition;
 use rg_proc_macro_expander::{ExpanderDefinition, ExpanderDescriptionId};
-use rg_source::QueryContext;
+use rg_source::{QueryContext, SourceInput};
 use rg_std::{MemorySize, Shrink};
 use rg_text::Name;
 use rg_tt::TopSubtree;
@@ -240,6 +240,21 @@ impl<'a> MacroDefinitionView<'a> {
             return Ok(None);
         };
         input.builtin(db)
+    }
+
+    /// Read a built-in's input through the current query, including absent paths.
+    /// A later saved input can supply a file that was missing during expansion.
+    pub(crate) fn read_builtin_file(
+        db: &QueryContext<'_>,
+        path: &Path,
+    ) -> anyhow::Result<Option<Arc<str>>> {
+        let Some(file) = SourceInput::file_at(db, path)? else {
+            return Ok(None);
+        };
+        if !SourceInput::is_readable(db, file)? {
+            return Ok(None);
+        }
+        Ok(Some(SourceInput::entry(db, file)?.text()?))
     }
 
     fn expander_definition_input(self) -> Option<ExpanderDefinitionInput> {

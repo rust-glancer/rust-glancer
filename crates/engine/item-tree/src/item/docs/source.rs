@@ -169,7 +169,9 @@ impl DocumentationSource {
         let ast::Meta::KeyValueMeta(meta) = attr.meta()? else {
             return None;
         };
-        if meta.path()?.syntax().text() != "doc" {
+        // The token-tree parser can insert a space after the name inside the path node.
+        let segment = meta.path()?.as_single_segment()?;
+        if segment.coloncolon_token().is_some() || segment.name_ref()?.text() != "doc" {
             return None;
         }
         let ast::Expr::Literal(literal) = meta.expr()? else {

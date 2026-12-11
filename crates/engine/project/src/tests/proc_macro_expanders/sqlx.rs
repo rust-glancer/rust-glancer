@@ -1,10 +1,9 @@
 use std::fs;
 
-use cargo_metadata::Source;
 use rg_ir_model::{PrimitiveTy, SignedIntTy};
-use rg_workspace::{SysrootSources, WorkspaceLoweringConfig, WorkspaceMetadata};
 use test_fixture::fixture_crate_with_markers;
 
+use super::utils::project_with_bundled_expander;
 use crate::{Project, SavedFileChange};
 
 #[test]
@@ -18,7 +17,7 @@ version = "0.1.0"
 edition = "2024"
 [dependencies]
 sqlx = { path = "sqlx" }
-sqlx-macros = { path = "sqlx-macros" }
+sqlx-macros = { path = "sqlx-macros", features = ["macros"] }
 
 //- /src/lib.rs
 pub fn field() {
@@ -33,6 +32,8 @@ version = "0.8.6"
 edition = "2024"
 [lib]
 proc-macro = true
+[features]
+macros = []
 
 //- /sqlx-macros/src/lib.rs
 extern crate proc_macro;
@@ -64,22 +65,7 @@ impl<O> Map<O> {
 "#,
     );
     let fixture = fixture.with_fake_sysroot();
-    let mut metadata = fixture.metadata();
-    // Select the bundled rule for the fixture's stand-in for the crates.io export.
-    metadata
-        .packages
-        .iter_mut()
-        .find(|package| package.name.as_str() == "sqlx-macros")
-        .expect("fixture includes sqlx-macros")
-        .source = Some(Source {
-        repr: "registry+https://github.com/rust-lang/crates.io-index".into(),
-    });
-    let sysroot = SysrootSources::from_library_root(fixture.path("sysroot/library"))
-        .expect("fixture has a sysroot");
-    let workspace = WorkspaceMetadata::for_tests(metadata, WorkspaceLoweringConfig::default())
-        .expect("fixture metadata lowers")
-        .with_sysroot_sources(Some(sysroot));
-    let mut project = Project::builder(workspace).build().expect("project builds");
+    let mut project = project_with_bundled_expander(&fixture, "sqlx-macros");
 
     let position = markers.position("column");
     let field_type = |project: &Project| {

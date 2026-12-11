@@ -9,4 +9,5 @@
 pub use self::builtin::BuiltinProcMacro;
 
 mod builtin;
+mod pest;
 mod sqlx;

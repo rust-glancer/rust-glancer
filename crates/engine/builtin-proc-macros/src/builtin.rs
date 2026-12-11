@@ -5,17 +5,19 @@ use std::{
 
 use cargo_metadata::semver::{Version, VersionReq};
 use rg_ir_model::ProcMacroKind;
-use rg_macro_expand::{ExpansionParseKind, ExpansionSyntax};
+use rg_macro_expand::{ExpansionParseKind, ExpansionSyntax, expander_limits::within_limits};
 use rg_std::MemorySize;
-use rg_tt::{Span, TopSubtree};
+use rg_syntax::SyntaxNode;
+use rg_tt::{Span, TokenOrigins, TopSubtree, syntax_bridge::syntax_range_to_token_tree};
 use wincode::{SchemaRead, SchemaWrite};
 
-use super::sqlx;
+use super::{pest, sqlx};
 
 /// A built-in that can supplement a selected bundled rule.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, MemorySize, SchemaRead, SchemaWrite)]
 pub enum BuiltinProcMacro {
     SqlxQuery,
+    PestParser,
 }
 
 /// Identifies the export whose calling convention and result the built-in models.
@@ -36,7 +38,7 @@ impl BuiltinExport {
     }
 }
 
-static EXPORTS: &[&BuiltinExport] = &[&sqlx::QUERY_EXPORT];
+static EXPORTS: &[&BuiltinExport] = &[&sqlx::QUERY_EXPORT, &pest::PARSER_EXPORT];
 
 impl BuiltinProcMacro {
     /// Look up the implementation for an eligible export from a crates.io package.
@@ -55,7 +57,7 @@ impl BuiltinProcMacro {
     /// Supply generated Rust using the given project file reader.
     /// An unsupported invocation or missing project data can return `Ok(None)`.
     /// The caller keeps the rule's reads and hover notes in either case.
-    pub fn expand(
+    pub fn expand_body(
         self,
         args: &TopSubtree,
         site: Span,
@@ -68,6 +70,29 @@ impl BuiltinProcMacro {
             Self::SqlxQuery => {
                 sqlx::expand(args, site, position, package_root, workspace_root, read)
             }
+            Self::PestParser => Ok(None),
         }
     }
+
+    /// Supply declarations for a derive, keeping the registry rule's editor input notes.
+    pub fn expand_derive(
+        self,
+        owner: &TopSubtree,
+        site: Span,
+        package_root: &Path,
+        read: impl FnMut(&Path) -> anyhow::Result<Option<Arc<str>>>,
+    ) -> anyhow::Result<Option<TopSubtree>> {
+        match self {
+            Self::PestParser => pest::expand(owner, site, package_root, read),
+            Self::SqlxQuery => Ok(None),
+        }
+    }
+}
+
+/// Mark output made from project data so the editor can use the macro site as a fallback.
+/// These tokens have no matching positions within the derive or function-like call.
+pub(crate) fn generated_tokens(syntax: &SyntaxNode, mut site: Span) -> Option<TopSubtree> {
+    site.origins = TokenOrigins::synthetic(site.origins.first());
+    let tokens = syntax_range_to_token_tree(syntax, syntax.text_range(), site, |_| site)?;
+    within_limits(&tokens).then_some(tokens)
 }

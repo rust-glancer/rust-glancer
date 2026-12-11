@@ -9,7 +9,9 @@ use crate::{
 };
 
 mod editor_queries;
+mod pest;
 mod sqlx;
+mod utils;
 
 fn attribute_fixture_spec(rule: &str, source: &str) -> String {
     expander_fixture_spec(

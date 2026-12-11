@@ -30,7 +30,8 @@ macro_rules! expand_query { ($($input:tt)*) => opaque(u8); }
     );
     let bundled = fixture.load([]);
     let sqlx = |registry: &ProcExpanderRegistry, version: &str| {
-        select(registry, "sqlx-macros", version, "crates-io").expect("select SQLx rules")
+        select(registry, "sqlx-macros", version, "crates-io", &["macros"])
+            .expect("select SQLx rules")
     };
     for (version, expected) in [
         ("0.8.6", Some(BuiltinProcMacro::SqlxQuery)),
@@ -96,7 +97,13 @@ fn select_provider(
     fixture: &RegistryFixture,
     disable: impl IntoIterator<Item = DisabledExpander>,
 ) -> anyhow::Result<Vec<SelectedExpander>> {
-    select(&fixture.load(disable), "provider", "2.1.0", "crates-io")
+    select(
+        &fixture.load(disable),
+        "provider",
+        "2.1.0",
+        "crates-io",
+        &[],
+    )
 }
 
 #[test]
@@ -111,7 +118,7 @@ fn bundles_apply_to_the_defining_package_version_and_source() {
         ("7.1.0-beta.1", "crates-io", &[]),
         ("7.0.0", "registry+https://private.example", &[]),
     ] {
-        let selection = select(&registry, "provider", version, source).unwrap();
+        let selection = select(&registry, "provider", version, source, &[]).unwrap();
         assert_eq!(
             export_names(&selection),
             expected,
@@ -218,7 +225,7 @@ derive_more-impl = ["ctor"]
             },
         )
         .unwrap();
-        select(&registry, "derive_more-impl", "2.2.0", "crates-io").unwrap()
+        select(&registry, "derive_more-impl", "2.2.0", "crates-io", &[]).unwrap()
     };
     let shipped = selected(&[]);
     assert!(export_names(&shipped).contains(&"Constructor"));

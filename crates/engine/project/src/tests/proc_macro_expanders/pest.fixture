@@ -1,0 +1,61 @@
+//- /Cargo.toml
+[workspace]
+members = ["app"]
+resolver = "3"
+
+//- /app/Cargo.toml
+[package]
+name = "app"
+version = "0.1.0"
+edition = "2024"
+[dependencies]
+pest = { path = "../pest" }
+grammar_derive = { package = "pest_derive", path = "../pest-derive" }
+
+//- /app/src/lib.rs
+mod inline {
+    #[derive(grammar_derive::Parser)]
+    #[cfg_attr(all(), grammar_inline = "/// Inline entry point.\nentry_inline = { ANY }")]
+    pub struct Inline;
+
+    fn first() {
+        let _ = Rule::entry_$inline$;
+        let _ = Rule::entry_$inline_doc$inline;
+    }
+}
+
+mod file {
+    #[derive(grammar_derive::Parser)]
+    #[grammar = "parser.pest"]
+    pub struct FromFile;
+
+    fn first() {
+        let _ = Rule::entry_$file$;
+    }
+}
+
+//- /pest/Cargo.toml
+[package]
+name = "pest"
+version = "2.9.5"
+edition = "2024"
+
+//- /pest/src/lib.rs
+pub trait Parser<R> {
+    fn parse<'i>(rule: R, input: &'i str) -> Result<iterators::Pairs<'i, R>, error::Error<R>>;
+}
+pub mod iterators { pub struct Pairs<'i, R>(&'i str, R); }
+pub mod error { pub struct Error<R>(R); }
+
+//- /pest-derive/Cargo.toml
+[package]
+name = "pest_derive"
+version = "2.9.5"
+edition = "2024"
+[lib]
+proc-macro = true
+
+//- /pest-derive/src/lib.rs
+extern crate proc_macro;
+#[proc_macro_derive(Parser, attributes(grammar, grammar_inline))]
+pub fn parser(_: proc_macro::TokenStream) -> proc_macro::TokenStream { loop {} }

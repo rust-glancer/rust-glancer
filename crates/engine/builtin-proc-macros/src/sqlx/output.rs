@@ -1,35 +1,27 @@
 use std::{collections::HashSet, fmt::Write as _};
 
 use quote::ToTokens as _;
-use rg_macro_expand::{
-    ExpansionOrigin, ExpansionParseKind, ExpansionSyntax, expander_limits::within_limits,
-};
+use rg_macro_expand::{ExpansionOrigin, ExpansionParseKind, ExpansionSyntax};
 use rg_syntax::{AstNode as _, Edition, ast};
-use rg_tt::{Span, TokenOrigins, syntax_bridge::syntax_range_to_token_tree};
+use rg_tt::Span;
 
 use super::{
     column::ColumnAlias,
     input::QueryResult,
     metadata::{Database, OfflineDescription},
 };
+use crate::builtin::generated_tokens;
 
 impl OfflineDescription {
     pub(super) fn expand(
         &self,
         result: QueryResult,
-        mut site: Span,
+        site: Span,
         position: ExpansionParseKind,
     ) -> Option<ExpansionSyntax> {
         let generated = self.generate(result)?;
         let expression = ast::Expr::parse(&generated, Edition::CURRENT).ok().ok()?;
-        // The bundled rule supplies source locations for the arguments and named row type.
-        // The wrapper and inferred fields have no matching text inside the written call.
-        site.origins = TokenOrigins::synthetic(site.origins.first());
-        let node = expression.syntax();
-        let tokens = syntax_range_to_token_tree(node, node.text_range(), site, |_| site)?;
-        if !within_limits(&tokens) {
-            return None;
-        }
+        let tokens = generated_tokens(expression.syntax(), site)?;
         let expansion = ExpansionOrigin::ProcExpander.parse(tokens, position)?;
         expansion
             .parse

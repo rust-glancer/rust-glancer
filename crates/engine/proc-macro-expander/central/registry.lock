@@ -1,4 +1,4 @@
 # Source: https://github.com/rust-glancer/proc-macro-registry
-# registry.rgpack is based on this revision with the SQLx scalar matcher fix applied.
-revision = "4bb0dcccc98e6e8e6d1313b2ab0f83ae3e637b8d"
-sha256 = "25908f49bd28a390e869139bb1ae4257e2b5138d3f13c061416d7380306e47aa"
+# This snapshot includes the SQLx scalar matcher fix on top of the recorded revision.
+revision = "e3712b2655ae63f406bbeda5280eb31b0244eece"
+sha256 = "0648be84346914701db64ed0ff25d420c752f76cbc1b2fa9a4ee81c15a4c2a3b"

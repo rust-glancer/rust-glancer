@@ -112,13 +112,18 @@ pub(super) fn select(
     name: &str,
     version: &str,
     source: &str,
+    features: &[&str],
 ) -> anyhow::Result<Vec<SelectedExpander>> {
+    let mut cfg = CfgOptions::current_host();
+    for feature in features {
+        cfg.insert_key_value("feature", *feature);
+    }
     registry.select(ProcMacroPackage {
         name,
         version: &Version::parse(version).expect("fixture uses a Cargo version"),
         source: Some(source),
         manifest: Path::new(""),
-        cfg: &CfgOptions::current_host(),
+        cfg: &cfg,
     })
 }
 

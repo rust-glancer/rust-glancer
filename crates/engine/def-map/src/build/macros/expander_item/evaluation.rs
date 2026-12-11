@@ -6,7 +6,7 @@ use anyhow::Result;
 use rg_cfg_eval::CfgEvaluator;
 use rg_ir_model::{BodySource, CrateRef, LocalDefRef, ModuleRef, Path, ProcMacroKind};
 use rg_macro_runtime::{ExpansionParseKind, ExpansionSyntax, MacroExpansionRuntime};
-use rg_proc_macro_expander::{ExpanderDefinition, ExpanderInput, ExpanderOutput};
+use rg_proc_macro_expander::{ExpanderDefinition, ExpanderInput, ExpanderOutput, ExpanderResult};
 use rg_source::QueryContext;
 use rg_syntax::{AstNode as _, ast};
 use rg_text::RustEdition;
@@ -121,11 +121,16 @@ impl ExpanderEvaluation {
         {
             for call in derives {
                 let input = ExpanderInput::Derive(&owner_tokens);
-                if let Some(expansion) =
+                let Some(mut expansion) =
                     expand(call.definition.def_ref, &call.rule, input, call.site)
-                {
-                    result.accept(owner, expansion, &call, module, db)?;
+                else {
+                    continue;
+                };
+                // Keep the bundle's input help when a built-in supplies the Rust.
+                if let Some(output) = call.expand_builtin_derive(db, module, &owner_tokens)? {
+                    expansion.output = ExpanderResult::Rust(output);
                 }
+                result.accept(owner, expansion, &call, module, db)?;
             }
         }
         Ok(result)

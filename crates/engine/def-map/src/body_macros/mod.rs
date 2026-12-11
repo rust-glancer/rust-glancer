@@ -21,7 +21,7 @@ use rg_macro_runtime::{
     expander_limits,
 };
 use rg_proc_macro_expander::{ExpanderDefinition, ExpanderResult};
-use rg_source::{QueryContext, SourceInput};
+use rg_source::QueryContext;
 use rg_syntax::{AstNode, Parse, SyntaxNode, ast};
 use rg_text::Name;
 use rg_workspace::{PackageInput, WorkspaceInput};
@@ -480,23 +480,13 @@ impl<'db, 'txn> BodyMacroExpander<'db, 'txn> {
         else {
             return Ok(None);
         };
-        builtin.expand(
+        builtin.expand_body(
             invocation.args(),
             invocation.call_site(),
             position,
             &PathBuf::from(package),
             &PathBuf::from(workspace),
-            |path| {
-                // Track missing files too. A later input view may include a
-                // cache file that was missing when this body was analyzed.
-                if let Some(file) = SourceInput::file_at(self.db, path)?
-                    && SourceInput::is_readable(self.db, file)?
-                {
-                    Ok(Some(SourceInput::entry(self.db, file)?.text()?))
-                } else {
-                    Ok(None)
-                }
-            },
+            |path| MacroDefinitionView::read_builtin_file(self.db, path),
         )
     }
 

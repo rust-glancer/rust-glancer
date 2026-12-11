@@ -12,6 +12,7 @@ description = "Built-in procedural macro expansion for Rust Glancer."
 anyhow.workspace = true
 cargo_metadata.workspace = true
 hex.workspace = true
+pest_meta = { workspace = true, features = ["grammar-extras"] }
 proc-macro2.workspace = true
 quote.workspace = true
 rg_ir_model.workspace = true

@@ -99,6 +99,7 @@ mimalloc = { version = "=0.1.52", default-features = false }
 miniz_oxide = "0.8.9"
 notify-debouncer-full = "0.7.0"
 parser = { package = "rg_parser", path = "crates/vendor/parser" }
+pest_meta = "2.9.0"
 prettyplease = "0.2.37"
 proc-macro2 = "1.0.106"
 pulldown-cmark = { version = "0.13.6", default-features = false }

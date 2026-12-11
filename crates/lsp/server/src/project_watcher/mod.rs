@@ -749,6 +749,26 @@ mod tests {
         );
     }
 
+    #[test]
+    fn watcher_forwards_removal_of_a_pest_grammar() {
+        let fixture = fixture_crate(
+            r#"
+            //- /src/parser.pest
+            word = { ANY }
+            "#,
+        );
+        let root = NormalizedPathBuf::from_absolute(fixture.path("")).unwrap();
+        let grammar = root.as_path().join("src/parser.pest");
+        let mut snapshot = ProjectPathSnapshot::scan(&root);
+
+        std::fs::remove_file(&grammar).unwrap();
+        let result =
+            WorkspaceWatcher::project_result(&root, Ok(vec![changed_event(grammar.clone())]))
+                .expect("grammar removal is a project change");
+        let paths = WorkspaceWatcher::changed_paths_for_results(&mut snapshot, &root, vec![result]);
+        assert_eq!(paths, [NormalizedPathBuf::from_absolute(grammar).unwrap()]);
+    }
+
     #[tokio::test]
     async fn settled_results_merge_ready_watcher_backlog() {
         let fixture = fixture_crate(
