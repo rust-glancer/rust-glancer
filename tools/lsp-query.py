@@ -78,6 +78,7 @@ def usage() -> str:
 Usage:
   just agent-debug lsp-query --file <path> hover --marker <text> [--delta <n>] [--label <name>]
   just agent-debug lsp-query --file <path> hover --line <1-based> --col <1-based> [--label <name>]
+  just agent-debug lsp-query --file <path> definition --marker <text> [--delta <n>] [--label <name>]
   just agent-debug lsp-query --file <path> completion --marker <text> [--delta <n>] [--label <name>]
   just agent-debug lsp-query --file <path> completion --line <1-based> --col <1-based> [--label <name>]
   just agent-debug lsp-query --file <path> code-action --marker <text> [--delta <n>] [--label <name>]
@@ -94,6 +95,7 @@ Query file shape:
     "readinessBarrier": "ready",
     "queries": [
       {"kind": "hover", "label": "local", "marker": "let value", "delta": 5},
+      {"kind": "definition", "label": "type", "marker": "Value::new"},
       {"kind": "completion", "label": "member", "marker": "value.", "delta": 6,
        "context": {"triggerKind": 2, "triggerCharacter": "."}},
       {"kind": "code-action", "label": "fix", "marker": "MissingType",
@@ -351,16 +353,16 @@ def query_range(query: Dict[str, Any], text: str) -> Dict[str, Dict[str, int]]:
 
 def single_query_from_options(options: Options) -> Dict[str, Any]:
     if not options.command:
-        fail("missing query command; expected hover, completion, code-action, inlay, or semantic-tokens")
+        fail("missing query command; expected hover, definition, completion, code-action, inlay, or semantic-tokens")
     kind = "inlay" if options.command == "inlay-hints" else options.command
-    if kind not in {"hover", "completion", "code-action", "inlay", "semantic-tokens"}:
+    if kind not in {"hover", "definition", "completion", "code-action", "inlay", "semantic-tokens"}:
         fail("unsupported query command: {}".format(options.command))
 
     query: Dict[str, Any] = {
         "kind": kind,
         "label": options.label if options.label is not None else kind,
     }
-    if kind in {"hover", "completion", "code-action"}:
+    if kind in {"hover", "definition", "completion", "code-action"}:
         if options.marker is not None:
             query.update(
                 {"marker": options.marker, "delta": options.delta, "occurrence": options.occurrence}
@@ -446,6 +448,7 @@ def normalize_plan(plan_value: Any, root: Path, options: Options) -> Dict[str, A
             query["kind"] = "code-action"
         if query.get("kind") not in {
             "hover",
+            "definition",
             "completion",
             "code-action",
             "inlay",
@@ -1083,28 +1086,35 @@ async def run(argv: Sequence[str]) -> None:
                     "truncated": len(symbols) > MAX_SYMBOLS,
                     "raw": symbols,
                 })
-            elif query["kind"] == "hover":
+            elif query["kind"] in {"hover", "definition"}:
+                kind = query["kind"]
                 position = query_position(query, plan["text"])
                 request_started = time.perf_counter_ns()
                 response = await client.request(
-                    "textDocument/hover", {"textDocument": {"uri": uri}, "position": position}
+                    "textDocument/" + kind, {"textDocument": {"uri": uri}, "position": position}
                 )
                 elapsed_ms = (time.perf_counter_ns() - request_started) / 1_000_000
-                results.append(
-                    {
-                        "kind": "hover",
-                        "label": query.get("label")
-                        if query.get("label") is not None
-                        else "hover",
-                        "position": {
-                            "line": position["line"] + 1,
-                            "col": position["character"] + 1,
-                        },
-                        "elapsedMs": round(elapsed_ms, 3),
-                        "text": hover_text(response.get("result")),
-                        "raw": response.get("result"),
-                    }
-                )
+                raw = response.get("result")
+                result = {
+                    "kind": kind,
+                    "label": kind if query.get("label") is None else query["label"],
+                    "position": {
+                        "line": position["line"] + 1,
+                        "col": position["character"] + 1,
+                    },
+                    "elapsedMs": round(elapsed_ms, 3),
+                    "raw": raw,
+                }
+                if kind == "hover":
+                    result["text"] = hover_text(raw)
+                else:
+                    locations = [raw] if isinstance(raw, dict) else raw or []
+                    result["locations"] = [
+                        {"uri": location["targetUri"], "range": location["targetSelectionRange"]}
+                        if "targetUri" in location else location
+                        for location in locations
+                    ]
+                results.append(result)
             elif query["kind"] == "completion":
                 position = query_position(query, plan["text"])
                 params = {"textDocument": {"uri": uri}, "position": position}
@@ -1246,6 +1256,7 @@ async def run(argv: Sequence[str]) -> None:
     output = {
         "file": os.path.relpath(str(file_path), str(root)),
         "binary": os.path.relpath(str(binary), str(TOOL_ROOT)),
+        "serverLog": str(client.server_log_file) if client.server_log_file else None,
         "barriers": {
             "readiness": plan["readinessBarrier"],
             "elapsedMs": round(readiness_ms, 3) if readiness_ms is not None else None,
@@ -1268,16 +1279,24 @@ async def run(argv: Sequence[str]) -> None:
                 print("  {}".format(symbol["name"]))
             if result["truncated"]:
                 print("  <truncated>")
-        elif result["kind"] == "hover":
+        elif result["kind"] in {"hover", "definition"}:
             print(
-                "\nhover{} @ {}:{} ({:.3f} ms)".format(
+                "\n{}{} @ {}:{} ({:.3f} ms)".format(
+                    result["kind"],
                     label,
                     result["position"]["line"],
                     result["position"]["col"],
                     result["elapsedMs"],
                 )
             )
-            print(result.get("text") or "<no hover>")
+            if result["kind"] == "hover":
+                print(result.get("text") or "<no hover>")
+            elif not result["locations"]:
+                print("<no definition>")
+            else:
+                for location in result["locations"]:
+                    start = location["range"]["start"]
+                    print("  {}:{}:{}".format(location["uri"], start["line"] + 1, start["character"] + 1))
         elif result["kind"] == "completion":
             print(
                 "\ncompletion{} @ {}:{} ({:.3f} ms, {} items)".format(

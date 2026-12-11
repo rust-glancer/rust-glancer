@@ -146,11 +146,16 @@ impl ProcExpanderRegistry {
                 rules.insert(key, (expander, files, dir));
             }
         }
-        selected.extend(
-            rules
-                .into_iter()
-                .map(|(key, (expander, _, _))| (key, expander)),
-        );
+        for (key, (expander, files, dir)) in rules {
+            tracing::debug!(
+                package = package.name,
+                version = %package.version,
+                export = %key.1,
+                bundle = %files.bundle_path(dir),
+                "selected proc macro expander"
+            );
+            selected.insert(key, expander);
+        }
         Ok(())
     }
 }
