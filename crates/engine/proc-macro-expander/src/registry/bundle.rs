@@ -26,10 +26,11 @@ pub(super) struct CheckedBundle {
 
 impl CheckedBundle {
     pub(super) fn load(files: &Files, dir: &str, package: &str) -> Result<Self> {
+        let bundle = files.open_bundle(dir)?;
         let BundleManifestHeader {
             document,
             package: applies,
-        } = BundleManifestHeader::open(files, dir)?;
+        } = BundleManifestHeader::open(&bundle)?;
         anyhow::ensure!(applies.name == package, "wrong indexed package in {dir}");
         let mut manifest = BundleManifest::parse(&document, applies)?;
         manifest.check_language()?;
@@ -39,7 +40,7 @@ impl CheckedBundle {
         let mut rules = Vec::new();
         for entry in mem::take(&mut manifest.macros) {
             if !contents.contains_key(&entry.rule_path) {
-                let text = entry.read_rule(files, dir)?;
+                let text = entry.read_rule(&bundle)?;
                 bytes += text.len();
                 anyhow::ensure!(bytes <= 4 * 1024 * 1024, "bundle is too large");
                 contents.insert(entry.rule_path.clone(), text);

@@ -1,5 +1,5 @@
-//! Fields read from `bundle.toml`. Selection uses the package requirements before
-//! opening rule files. Packing saves the original manifest alongside the rules.
+//! Fields read from `bundle.toml`. Selection checks package requirements before
+//! reading the export metadata. Packing saves the original manifest alongside the rules.
 
 use std::{collections::BTreeSet, path::Path, sync::Arc};
 
@@ -11,7 +11,7 @@ use rg_text::{Name, RustEdition};
 use toml_edit::{ArrayOfTables, Document, Item, TableLike};
 
 use super::{
-    files::Files,
+    files::BundleFiles,
     requirements::{PackageSource, ProcMacroPackage, Requirements},
 };
 use crate::{ExpanderDefinition, ExpanderDocumentation, descriptions::DescriptionNames};
@@ -51,15 +51,15 @@ impl BundlePackage {
     }
 }
 
-/// Read the package requirements before opening any rule files.
+/// The parsed TOML and the package requirements used to decide whether to read the exports.
 pub(super) struct BundleManifestHeader {
     pub(super) document: Document<String>,
     pub(super) package: BundlePackage,
 }
 
 impl BundleManifestHeader {
-    pub(super) fn open(files: &Files, prefix: &str) -> Result<Self> {
-        let document = Document::parse(files.get(prefix, "bundle.toml", MAX_BYTES)?)
+    pub(super) fn open(files: &BundleFiles<'_>) -> Result<Self> {
+        let document = Document::parse(files.get("bundle.toml", MAX_BYTES)?)
             .context("parse bundle manifest")?;
         let package = BundlePackage::parse(&document)?;
         Ok(Self { document, package })
@@ -75,12 +75,12 @@ pub(super) struct MacroEntry {
 }
 
 impl MacroEntry {
-    pub(super) fn read_rule(&self, files: &Files, dir: &str) -> Result<String> {
+    pub(super) fn read_rule(&self, files: &BundleFiles<'_>) -> Result<String> {
         anyhow::ensure!(
             self.rule_path.ends_with(".rge"),
             "rule file needs the .rge extension"
         );
-        files.get(dir, &self.rule_path, MAX_BYTES)
+        files.get(&self.rule_path, MAX_BYTES)
     }
 }
 
@@ -122,7 +122,8 @@ impl BundleManifest {
         Ok(macros)
     }
 
-    /// Read export metadata. Rule files are opened only after matching and disables.
+    /// Read the export metadata. Selection looks up rule text for exports that match
+    /// the package and are enabled.
     pub(super) fn parse(document: &Document<String>, package: BundlePackage) -> Result<Self> {
         let table = document.as_table();
         check_keys(

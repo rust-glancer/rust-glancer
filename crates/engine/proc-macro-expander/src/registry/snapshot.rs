@@ -30,7 +30,7 @@ pub(super) struct Snapshot {
 
 impl Snapshot {
     pub(super) fn open(name: &str, files: Files) -> Result<Self> {
-        let index_text = files.get("", "index.toml", MAX_INDEX_BYTES)?;
+        let index_text = files.read_index(MAX_INDEX_BYTES)?;
         let doc = Document::parse(index_text.as_str())?;
         let table = doc.as_table();
         check_keys(table, &["format", "packages"])?;

@@ -11,6 +11,7 @@ description = "Declarative proc-macro expanders for Rust Glancer."
 anyhow.workspace = true
 cargo_metadata.workspace = true
 hex.workspace = true
+miniz_oxide = { workspace = true, features = ["std"] }
 proc-macro2.workspace = true
 rg_arena.workspace = true
 rg_cfg_eval.workspace = true
@@ -32,6 +33,7 @@ wincode.workspace = true
 
 [build-dependencies]
 hex.workspace = true
+miniz_oxide.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 toml_edit = { workspace = true, features = ["parse"] }

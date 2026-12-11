@@ -16,6 +16,7 @@ pub use self::{
 };
 
 mod bundle;
+mod embedded;
 mod expander_tests;
 mod files;
 mod manifest;

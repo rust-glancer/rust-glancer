@@ -101,7 +101,10 @@ impl ProcExpanderRegistry {
         let mut rules: BTreeMap<_, (_, &Files, &str)> = BTreeMap::new();
         for (files, dir) in bundles {
             let bundle_path = || files.bundle_path(dir);
-            let header = BundleManifestHeader::open(files, dir)
+            let bundle = files
+                .open_bundle(dir)
+                .with_context(|| format!("open bundle {}", bundle_path()))?;
+            let header = BundleManifestHeader::open(&bundle)
                 .with_context(|| format!("read bundle {}", bundle_path()))?;
             if !header.package.matches(&self.workspace, &package) {
                 continue;
@@ -130,7 +133,7 @@ impl ProcExpanderRegistry {
                 }
                 let text = manifest
                     .check_language()
-                    .and_then(|()| entry.read_rule(files, dir))
+                    .and_then(|()| entry.read_rule(&bundle))
                     .with_context(|| {
                         format!(
                             "read expander {}::{} in {}",

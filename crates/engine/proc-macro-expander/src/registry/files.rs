@@ -1,6 +1,7 @@
 //! File access for registry indexes, bundle manifests and expander rules.
 
 use std::{
+    borrow::Cow,
     collections::BTreeMap,
     fs,
     io::Write as _,
@@ -12,16 +13,26 @@ use rg_std::io::read_to_string_limited;
 use sha2::{Digest as _, Sha256};
 use tempfile::NamedTempFile;
 
-pub(super) const MAX_ARCHIVE_BYTES: usize = 128 * 1024 * 1024;
-const CENTRAL: &[(&str, &str)] = include!(concat!(env!("OUT_DIR"), "/registry.rs"));
+use super::embedded::{self, EmbeddedBundle};
 
-/// Where a registry or bundle gets its files. The bundled registry is a table in
-/// the binary. A local registry can be a directory or a packed copy of the same
-/// files. The index and manifests use the same relative paths in all three forms.
+pub(super) const MAX_ARCHIVE_BYTES: usize = 128 * 1024 * 1024;
+
+/// Where a registry gets its files. Embedded bundles are compressed individually.
+/// Local registries use directories or a packed copy of the same files.
 pub(super) enum Files {
     Embedded,
     Directory(PathBuf),
     Archive(BTreeMap<String, String>),
+}
+
+/// An opened bundle owns its decoded files or refers to their original source.
+/// Use the same bundle for the manifest and its rules so reads share one decode.
+pub(super) enum BundleFiles<'a> {
+    Directory(PathBuf),
+    Entries {
+        files: Cow<'a, BTreeMap<String, String>>,
+        prefix: &'a str,
+    },
 }
 
 impl Files {
@@ -39,6 +50,41 @@ impl Files {
         anyhow::ensure!(path.is_file(), "expected a regular registry snapshot");
         let archive = Self::read(fs::File::open(path)?, MAX_ARCHIVE_BYTES)?;
         Ok(Self::Archive(serde_json::from_str(&archive)?))
+    }
+
+    pub(super) fn read_index(&self, limit: usize) -> Result<String> {
+        if matches!(self, Self::Embedded) {
+            anyhow::ensure!(embedded::INDEX.len() <= limit, "registry file is too large");
+            return Ok(embedded::INDEX.to_owned());
+        }
+        self.open_bundle("")?.get("index.toml", limit)
+    }
+
+    /// An empty path opens an external registry's root or a standalone bundle.
+    pub(super) fn open_bundle<'a>(&'a self, directory: &'a str) -> Result<BundleFiles<'a>> {
+        Self::check_relative_path(directory)?;
+        match self {
+            Self::Embedded => Ok(BundleFiles::Entries {
+                files: Cow::Owned(EmbeddedBundle::open(directory)?),
+                prefix: "",
+            }),
+            Self::Archive(files) => Ok(BundleFiles::Entries {
+                files: Cow::Borrowed(files),
+                prefix: directory,
+            }),
+            Self::Directory(root) => {
+                // Follow symlinks within the registry. A bundle may only read the
+                // files under its resolved directory, which must stay in the root.
+                let root = root
+                    .canonicalize()
+                    .with_context(|| format!("open registry directory {}", root.display()))?;
+                let owner = root.join(directory).canonicalize().with_context(|| {
+                    format!("open bundle directory {}", root.join(directory).display())
+                })?;
+                anyhow::ensure!(owner.starts_with(&root), "bundle escapes its registry");
+                Ok(BundleFiles::Directory(owner))
+            }
+        }
     }
 
     pub(super) fn write_archive(
@@ -62,7 +108,7 @@ impl Files {
         Ok(hex::encode(Sha256::digest(&data)))
     }
 
-    pub(super) fn read(file: fs::File, limit: usize) -> Result<String> {
+    fn read(file: fs::File, limit: usize) -> Result<String> {
         anyhow::ensure!(
             file.metadata()?.is_file(),
             "expected a regular registry file"
@@ -70,57 +116,43 @@ impl Files {
         Ok(read_to_string_limited(file, limit as u64)?)
     }
 
-    /// Read a file relative to its bundle. An empty bundle path starts at the root,
-    /// as when opening `index.toml`. Directory lookups also check where symlinks lead.
-    pub(super) fn get(&self, bundle: &str, name: &str, limit: usize) -> Result<String> {
-        for path in [bundle, name] {
-            anyhow::ensure!(
-                Path::new(path)
-                    .components()
-                    .all(|c| matches!(c, Component::Normal(_)))
-                    && !path.contains('\\'),
-                "invalid registry path {path}"
-            );
-        }
+    fn check_relative_path(path: &str) -> Result<()> {
+        anyhow::ensure!(
+            Path::new(path)
+                .components()
+                .all(|c| matches!(c, Component::Normal(_)))
+                && !path.contains('\\'),
+            "invalid registry path {path}"
+        );
+        Ok(())
+    }
+}
+
+impl BundleFiles<'_> {
+    pub(super) fn get(&self, name: &str, limit: usize) -> Result<String> {
+        Files::check_relative_path(name)?;
         anyhow::ensure!(!name.is_empty(), "empty registry filename");
-        let relative = if bundle.is_empty() {
-            name.to_owned()
-        } else {
-            format!("{bundle}/{name}")
-        };
         match self {
-            Self::Embedded => CENTRAL
-                .binary_search_by_key(&relative.as_str(), |(k, _)| *k)
-                .ok()
-                .map(|i| CENTRAL[i].1.to_owned())
-                .with_context(|| format!("missing embedded file {relative}")),
-            Self::Archive(files) => {
+            Self::Entries { files, prefix } => {
+                let relative = if prefix.is_empty() {
+                    Cow::Borrowed(name)
+                } else {
+                    Cow::Owned(format!("{prefix}/{name}"))
+                };
                 let value = files
-                    .get(&relative)
-                    .with_context(|| format!("missing snapshot file {relative}"))?;
+                    .get(relative.as_ref())
+                    .with_context(|| format!("missing registry file {relative}"))?;
                 anyhow::ensure!(value.len() <= limit, "registry file is too large");
                 Ok(value.clone())
             }
-            Self::Directory(directory) => {
-                // The workspace chooses the registry root. Follow symlinks before checking
-                // the two boundaries so an indexed bundle stays under that root and each
-                // rule stays inside the bundle that named it.
-                let root = directory
-                    .canonicalize()
-                    .with_context(|| format!("open registry directory {}", directory.display()))?;
-                let owner = root.join(bundle).canonicalize().with_context(|| {
-                    format!("open bundle directory {}", root.join(bundle).display())
-                })?;
+            Self::Directory(owner) => {
                 let path = owner
                     .join(name)
                     .canonicalize()
                     .with_context(|| format!("open {}", owner.join(name).display()))?;
-                anyhow::ensure!(
-                    owner.starts_with(&root) && path.starts_with(&owner),
-                    "registry file escapes its bundle"
-                );
+                anyhow::ensure!(path.starts_with(owner), "registry file escapes its bundle");
                 anyhow::ensure!(path.is_file(), "expected a regular registry file");
-                Self::read(fs::File::open(&path)?, limit)
+                Files::read(fs::File::open(&path)?, limit)
                     .with_context(|| format!("read {}", path.display()))
             }
         }

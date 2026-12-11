@@ -79,6 +79,32 @@ fn workspace_rules_win_and_disables_apply_to_all_sources() {
     assert_eq!(export_names(&disabled), ["Sibling"]);
 }
 
+#[cfg(unix)]
+#[test]
+fn directory_registry_keeps_bundle_and_rule_reads_within_their_owners() {
+    use std::os::unix::fs::symlink;
+
+    let fixture = layered_registry();
+    let bundle = fixture.path("central/two");
+    let rule = bundle.join("rules.rge");
+    let outside_rule = fixture.path("central/sibling.rge");
+
+    // The rule stays in the registry, but leaves its bundle.
+    fs::rename(&rule, &outside_rule).unwrap();
+    symlink(&outside_rule, &rule).unwrap();
+    let error = select_provider(&fixture, []).unwrap_err();
+    assert!(format!("{error:#}").contains("registry file escapes its bundle"));
+
+    // Put the rule back, then move the entire bundle outside the registry.
+    fs::remove_file(&rule).unwrap();
+    fs::rename(&outside_rule, &rule).unwrap();
+    let outside_bundle = fixture.path("outside-bundle");
+    fs::rename(&bundle, &outside_bundle).unwrap();
+    symlink(&outside_bundle, &bundle).unwrap();
+    let error = select_provider(&fixture, []).unwrap_err();
+    assert!(format!("{error:#}").contains("bundle escapes its registry"));
+}
+
 #[test]
 fn raw_export_spellings_share_selection_and_configuration() {
     let fixture = workspace_bundle("r#Primary");

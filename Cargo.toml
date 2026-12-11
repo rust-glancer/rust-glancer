@@ -95,6 +95,7 @@ itertools = "0.14.0"
 libmimalloc-sys = { version = "=0.1.49", default-features = false }
 memchr = "2.8.0"
 mimalloc = { version = "=0.1.52", default-features = false }
+miniz_oxide = "0.8.9"
 notify-debouncer-full = "0.7.0"
 parser = { package = "rg_parser", path = "crates/vendor/parser" }
 prettyplease = "0.2.37"

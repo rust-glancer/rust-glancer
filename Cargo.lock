@@ -2201,6 +2201,7 @@ dependencies = [
  "cargo_metadata",
  "expect-test",
  "hex",
+ "miniz_oxide",
  "proc-macro2",
  "quote",
  "rg_arena",
