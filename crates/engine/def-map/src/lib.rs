@@ -65,6 +65,7 @@ pub use self::{
 mod binding;
 mod body_macros;
 mod build;
+mod expander;
 mod import;
 mod item_scope;
 mod local;

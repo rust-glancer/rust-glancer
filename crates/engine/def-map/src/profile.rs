@@ -160,6 +160,29 @@ declare_metrics! {
             counter GENERATED_ITEMS_SEEN = "generated.items_seen";
         }
 
+        // Count evaluations, including retries after imports change. Each call
+        // has one rule outcome. A built-in or a later rejection is a separate
+        // event, since both can happen after the rule did its job.
+        scope "def_map.expanders" {
+            counter EXPANDER_NO_MATCH = "no_match";
+            counter EXPANDER_EXPANDED = "expanded";
+            counter EXPANDER_FORWARDED = "forwarded";
+            counter EXPANDER_OPAQUE = "opaque";
+            counter EXPANDER_UNKNOWN = "unknown";
+            counter EXPANDER_COMPILE_FAILED = "compile_failed";
+            counter EXPANDER_EVALUATION_FAILED = "evaluation_failed";
+            counter EXPANDER_INVALID_OUTPUT = "invalid_output";
+            counter EXPANDER_LIMIT_REACHED = "limit_reached";
+
+            counter EXPANDER_REJECTED_MEMBER = "rejected.member";
+            counter EXPANDER_REJECTED_BODY = "rejected.body";
+            counter EXPANDER_REJECTED_LIMIT = "rejected.limit";
+
+            counter EXPANDER_BUILTIN_EXPANDED = "builtin.expanded";
+            counter EXPANDER_BUILTIN_UNSUPPORTED = "builtin.unsupported";
+            counter EXPANDER_BUILTIN_MISSING = "builtin.missing_input";
+        }
+
         scope "def_map.macros.by_name" {
             /// Macro definition compilation failures grouped by macro name.
             keyed_counter FAILED_COMPILE_BY_NAME = "failures.compile" [report super::BY_COUNT, title "Macro compilation failures"];

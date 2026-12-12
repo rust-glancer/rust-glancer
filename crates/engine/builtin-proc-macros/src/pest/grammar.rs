@@ -6,15 +6,17 @@ use pest_meta::{
 };
 use syn::{Attribute, Expr, ExprLit, Lit, Meta};
 
-pub(super) struct Grammar {
-    pub(super) docs: String,
-    pub(super) rules: Vec<GrammarRule>,
-    pub(super) uses_eoi: bool,
-}
+use crate::BuiltinError;
 
 pub(super) struct GrammarRule {
     pub(super) name: String,
     pub(super) docs: String,
+}
+
+pub(super) struct Grammar {
+    pub(super) docs: String,
+    pub(super) rules: Vec<GrammarRule>,
+    pub(super) uses_eoi: bool,
 }
 
 impl Grammar {
@@ -24,7 +26,7 @@ impl Grammar {
         attrs: &[Attribute],
         package_root: &Path,
         mut read: impl FnMut(&Path) -> anyhow::Result<Option<Arc<str>>>,
-    ) -> anyhow::Result<Option<Self>> {
+    ) -> Result<Self, BuiltinError> {
         let mut text = None;
         for attr in attrs {
             let from_file = attr.path().is_ident("grammar");
@@ -32,32 +34,33 @@ impl Grammar {
                 continue;
             }
             let Meta::NameValue(meta) = &attr.meta else {
-                return Ok(None);
+                return Err(BuiltinError::Unsupported);
             };
             let Expr::Lit(ExprLit {
                 lit: Lit::Str(value),
                 ..
             }) = &meta.value
             else {
-                return Ok(None);
+                return Err(BuiltinError::Unsupported);
             };
             let value = value.value();
             let text = text.get_or_insert_with(String::new);
             if from_file {
                 let path = Path::new(&value);
-                let mut source = read(&package_root.join(path))?;
+                let mut source = read(&package_root.join(path)).map_err(BuiltinError::Read)?;
                 if source.is_none() && path.is_relative() {
-                    source = read(&package_root.join("src").join(path))?;
+                    source =
+                        read(&package_root.join("src").join(path)).map_err(BuiltinError::Read)?;
                 }
-                let Some(source) = source else {
-                    return Ok(None);
-                };
+                let source = source.ok_or(BuiltinError::MissingInput)?;
                 text.push_str(&source);
             } else {
                 text.push_str(&value);
             }
         }
-        Ok(text.as_deref().and_then(Self::parse))
+        text.as_deref()
+            .and_then(Self::parse)
+            .ok_or(BuiltinError::Unsupported)
     }
 
     /// Parse the grammar and validate its rule names and references. The parse tree contains

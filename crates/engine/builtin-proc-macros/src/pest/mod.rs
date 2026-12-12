@@ -12,11 +12,12 @@ use std::{
 
 use cargo_metadata::semver::VersionReq;
 use rg_ir_model::ProcMacroKind;
+use rg_macro_expand::ExpansionSyntax;
 use rg_tt::{Span, TopSubtree};
 use syn::DeriveInput;
 
 use self::grammar::Grammar;
-use crate::builtin::{BuiltinExport, BuiltinProcMacro};
+use crate::builtin::{BuiltinError, BuiltinExport, BuiltinProcMacro};
 
 pub(crate) static PARSER_EXPORT: BuiltinExport = BuiltinExport {
     package: "pest_derive",
@@ -33,12 +34,10 @@ pub(super) fn expand(
     site: Span,
     package_root: &Path,
     read: impl FnMut(&Path) -> anyhow::Result<Option<Arc<str>>>,
-) -> anyhow::Result<Option<TopSubtree>> {
+) -> Result<ExpansionSyntax, BuiltinError> {
     let Ok(input) = syn::parse_str::<DeriveInput>(&owner.view().token_trees().to_string()) else {
-        return Ok(None);
+        return Err(BuiltinError::Unsupported);
     };
-    let Some(grammar) = Grammar::load(&input.attrs, package_root, read)? else {
-        return Ok(None);
-    };
-    Ok(grammar.expand(&input, site))
+    let grammar = Grammar::load(&input.attrs, package_root, read)?;
+    grammar.expand(&input, site)
 }

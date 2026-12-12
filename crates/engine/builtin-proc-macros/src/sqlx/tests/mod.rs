@@ -8,6 +8,7 @@ use rg_tt::{
 use serde_json::{Value, json};
 
 use super::expand;
+use crate::BuiltinError;
 
 const DESCRIPTION: &str = include_str!("sqlite-query.json");
 const QUERY: &str = "SELECT id, name FROM account WHERE id = ?";
@@ -52,7 +53,7 @@ fn invocation(arguments: &str) -> (TopSubtree, Span) {
 fn query_output(
     arguments: &str,
     read: impl FnMut(&Path) -> anyhow::Result<Option<Arc<str>>>,
-) -> Option<ExpansionSyntax> {
+) -> Result<ExpansionSyntax, BuiltinError> {
     let (tokens, site) = invocation(arguments);
     expand(
         &tokens,
@@ -62,7 +63,6 @@ fn query_output(
         Path::new("/workspace"),
         read,
     )
-    .expect("fixture file lookups return normally")
 }
 
 #[test]
@@ -194,8 +194,11 @@ fn postgres_and_mysql_columns_use_their_own_type_mappings() {
 #[test]
 fn unknown_or_unsupported_descriptions_leave_the_rule_in_charge() {
     let arguments = format!("source = {QUERY:?}");
+    assert!(matches!(
+        query_output(&arguments, |_| Ok(None)),
+        Err(BuiltinError::MissingInput)
+    ));
     for (data, message) in [
-        (None, "missing description"),
         (Some("malformed".to_owned()), "invalid JSON"),
         (
             Some(DESCRIPTION.replace("SQLite", "OtherDb")),
@@ -215,10 +218,16 @@ fn unknown_or_unsupported_descriptions_leave_the_rule_in_charge() {
         ),
     ] {
         assert!(
-            query_output(&arguments, |_| Ok(data.as_deref().map(Arc::from))).is_none(),
+            matches!(
+                query_output(&arguments, |_| Ok(data.as_deref().map(Arc::from))),
+                Err(BuiltinError::Unsupported)
+            ),
             "{message}"
         );
     }
     let unchecked = format!("{arguments}, checked = false");
-    assert!(query_output(&unchecked, |_| panic!("unchecked call read metadata")).is_none());
+    assert!(matches!(
+        query_output(&unchecked, |_| panic!("unchecked call read metadata")),
+        Err(BuiltinError::Unsupported)
+    ));
 }

@@ -6,7 +6,7 @@ use std::{cell::Cell, rc::Rc};
 
 use anyhow::{Context as _, Result};
 use rg_cfg_eval::{CfgEvaluator, CfgExpr};
-use rg_macro_expand::expander_limits::MAX_TOKENS;
+use rg_macro_expand::expander_limits::{ExpansionLimit, MAX_TOKENS};
 use rg_syntax::{
     AstNode as _, SyntaxNode, TextRange,
     ast::{self, HasGenericParams as _, HasName as _},
@@ -55,7 +55,7 @@ impl<'a> Document<'a> {
             self.remaining
                 .get()
                 .checked_sub(count)
-                .context("expander work limit exceeded")?,
+                .ok_or(ExpansionLimit::Work)?,
         );
         Ok(())
     }

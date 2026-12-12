@@ -13,7 +13,6 @@ use rg_macro_runtime::{
     ExpansionParseKind, ExpansionSyntax, MacroCompileRecord, MacroExpandRecord,
     MacroExpansionRequest, MacroExpansionRuntime, PendingMacroExpansion, PreparedMacroExpansion,
 };
-use rg_proc_macro_expander::ExpanderInput;
 use rg_source::QueryContext;
 
 use super::{
@@ -29,6 +28,7 @@ use crate::{
         MacroSourceFileResolution, MacroSourceFileResolutions, collect::DeclarationCollector,
         crates::CrateBuilder,
     },
+    expander::ExpanderCall,
     profile::metric,
 };
 
@@ -422,28 +422,19 @@ impl MacroExpansionAttempt {
             )),
             ItemMacroCallee::CfgSelect => Ok(Self::cfg_select(call_id, call, state, path_text)),
             ItemMacroCallee::ProcExpander(rule) => {
-                let expanded = runtime.expand_proc_macro(
+                let (syntax, inputs) = ItemMacroInputs::from_bang(
+                    ExpanderCall::items(&rule, call.call_site),
+                    runtime.expander(definition.def_ref, &rule),
+                    args,
+                    state.cfg_evaluator(),
+                    ModuleRef::krate(state.crate_ref, call.module),
+                    call.forwarding.as_ref(),
                     definition.def_ref,
-                    &rule,
-                    ExpanderInput::Function(args),
-                    call.call_site,
-                    Some(state.cfg_evaluator()),
                 );
-                let (syntax, inputs) = expanded
-                    .map(|result| {
-                        ItemMacroInputs::from_bang(
-                            result,
-                            ModuleRef::krate(state.crate_ref, call.module),
-                            call.call_site,
-                            call.forwarding.as_ref(),
-                            definition.def_ref,
-                        )
-                    })
-                    .unwrap_or_default();
                 let mut attempt = Self::new(
                     call_id,
                     call,
-                    Some(path_text.to_owned()),
+                    Some(rule.export.to_string()),
                     syntax.map_or(
                         MacroExpansionAttemptOutcome::Complete,
                         MacroExpansionAttemptOutcome::Generated,
@@ -546,7 +537,12 @@ impl MacroExpansionAttemptRecord {
                 metric::MACRO_CALLS_SKIPPED_BY_LIMIT.inc();
                 return;
             }
-            Self::Expander => return,
+            // Rule attempts (including misses and successful reads-only
+            // matches) have their own counters across all call positions.
+            Self::Expander => {
+                metric::MACRO_CALLS_RESOLVED.inc();
+                return;
+            }
             Self::Skipped => {
                 metric::MACRO_CALLS_SKIPPED.inc();
                 return;

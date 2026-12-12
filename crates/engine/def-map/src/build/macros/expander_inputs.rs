@@ -1,20 +1,24 @@
 //! Interpret reads in an item or member list. Name lookup happens later in the
 //! caller's module. Keep each written token even if the template omits it.
 
+use std::sync::Arc;
+
+use rg_cfg_eval::CfgEvaluator;
 use rg_ir_model::{FileId, LocalDefRef, ModuleRef, Path, Span};
 use rg_macro_runtime::{ExpansionParseKind, ExpansionSyntax};
 use rg_proc_macro_expander::{
-    ExpanderInputRead, ExpanderInputReadKind, ExpanderNote, ExpanderOutput, ExpanderResult,
+    ExpanderInput, ExpanderInputRead, ExpanderInputReadKind, ExpanderNote, ProcExpander,
 };
 use rg_syntax::{AstNode as _, SourceFile, SyntaxNode, TextRange, ast};
 use rg_text::Name;
 use rg_tt::{
-    Span as TtSpan,
+    Span as TtSpan, TopSubtree,
     tt::{Leaf, LitKind},
 };
 
 use crate::{
     ExpanderInputNote, ExpanderRead, ExpanderReadTarget,
+    expander::ExpanderCall,
     macro_copies::{ForwardedMacroInputs, expansion_argument_origin},
     source::expander_read::{ExpanderInputSources, ExpanderOrigin},
 };
@@ -30,13 +34,19 @@ impl ItemMacroInputs {
     /// For a bang call, generated declarations and uses of the arguments are independent.
     /// Even `observe!(Row)` with an `unknown` result can have a `ty(Row)` read.
     pub(super) fn from_bang(
-        expansion: ExpanderOutput,
+        call: ExpanderCall<'_>,
+        compiled: Option<Arc<ProcExpander>>,
+        args: &TopSubtree,
+        cfg: CfgEvaluator<'_>,
         module: ModuleRef,
-        site: TtSpan,
         forwarding: Option<&ForwardedMacroInputs>,
         definition: LocalDefRef,
     ) -> (Option<ExpansionSyntax>, Self) {
-        let expansion = expansion.parse(ExpansionParseKind::Items);
+        let Some(expansion) = call.expand_items(compiled, ExpanderInput::Function(args), cfg)
+        else {
+            return (None, Self::default());
+        };
+        let site = call.site;
         let resolver = InputReadResolver {
             module,
             file: FileId::from_raw(site.anchor.file_id.raw_file_id()),
@@ -48,11 +58,7 @@ impl ItemMacroInputs {
         for role in expansion.reads {
             resolver.record_read(role, &mut inputs);
         }
-        let syntax = match expansion.output {
-            Some(ExpanderResult::Rust(syntax)) => Some(syntax),
-            Some(ExpanderResult::Unknown | ExpanderResult::Opaque(_)) | None => None,
-        };
-        (syntax, inputs)
+        (expansion.output, inputs)
     }
 
     pub(super) fn record_into(self, store: &mut ExpanderInputSources) {

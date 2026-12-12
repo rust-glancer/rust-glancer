@@ -1,19 +1,19 @@
 use std::{path::Path, sync::Arc};
 
 use quote::{ToTokens as _, quote};
-use rg_macro_expand::{ExpansionParseKind, ExpansionSyntax};
 use rg_syntax::{AstNode as _, Edition, SourceFile};
 use rg_tt::{span::ExpanderInputSource, syntax_bridge::syntax_range_to_token_tree};
 use syn::{Item, ext::IdentExt as _};
 
 use super::expand;
+use crate::BuiltinError;
 
 const PACKAGE: &str = "/workspace/member";
 
 fn parser_output(
     declaration: &str,
     read: impl FnMut(&Path) -> anyhow::Result<Option<Arc<str>>>,
-) -> Option<syn::File> {
+) -> Result<syn::File, BuiltinError> {
     let file = SourceFile::parse(declaration, Edition::CURRENT)
         .ok()
         .unwrap();
@@ -23,10 +23,8 @@ fn parser_output(
     let input =
         syntax_range_to_token_tree(node, node.text_range(), site, |range| source.span(range))
             .expect("the parser declaration can be captured");
-    let output = expand(&input, site, Path::new(PACKAGE), read).unwrap()?;
-    let (syntax, _) = ExpansionSyntax::parse_token_tree(&output, ExpansionParseKind::Items);
-    assert!(syntax.parse_errors().is_empty());
-    Some(syn::parse_str(&syntax.syntax_node().text().to_string()).unwrap())
+    let output = expand(&input, site, Path::new(PACKAGE), read)?;
+    Ok(syn::parse_str(&output.parse.syntax_node().text().to_string()).unwrap())
 }
 
 #[test]
@@ -117,6 +115,9 @@ fn invalid_grammars_leave_the_registry_rule_in_charge() {
     ] {
         let source = format!("#[grammar_inline = {grammar:?}] struct Words;");
         let output = parser_output(&source, |_| panic!("inline grammar should not read files"));
-        assert!(output.is_none(), "{grammar}");
+        assert!(
+            matches!(output, Err(BuiltinError::Unsupported)),
+            "{grammar}"
+        );
     }
 }

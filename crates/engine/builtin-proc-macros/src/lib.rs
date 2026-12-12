@@ -6,7 +6,7 @@
 //! calling package and reads files through its input view. The built-in turns
 //! the macro arguments and project data into Rust syntax for analysis.
 
-pub use self::builtin::BuiltinProcMacro;
+pub use self::builtin::{BuiltinError, BuiltinProcMacro};
 
 mod builtin;
 mod pest;

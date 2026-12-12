@@ -7,7 +7,7 @@ use anyhow::Result;
 use rg_cfg_eval::CfgEvaluator;
 use rg_macro_expand::{
     ExpansionOrigin, ExpansionParseKind, ExpansionSyntax,
-    expander_limits::{MAX_DEPTH, within_limits},
+    expander_limits::{ExpansionLimit, MAX_DEPTH, within_limits},
 };
 use rg_tt::{
     Span, TokenOrigins, TopSubtree,
@@ -18,14 +18,14 @@ use rg_tt::{
 };
 
 use crate::{
-    ExpanderInput, ExpanderInputRead, ExpanderInputReadKind, ExpanderNote, ExpanderOutput,
-    ExpanderResult, ProcExpander,
+    ExpanderFailure, ExpanderInput, ExpanderInputRead, ExpanderInputReadKind, ExpanderNote,
+    ExpanderOutput, ExpanderResult, ProcExpander,
 };
 
 /// For a call such as `query!("...", user.id)`, body lowering can use the result
 /// type from `output` and still give `user.id` navigation through `reads`.
 pub struct ExpanderBodySyntax {
-    pub output: ExpanderResult<ExpansionSyntax>,
+    pub output: Result<ExpanderResult<ExpansionSyntax>, ExpanderFailure>,
     pub reads: Vec<ExpansionSyntax>,
     pub notes: Vec<ExpanderNote>,
 }
@@ -35,24 +35,31 @@ impl ExpanderBodySyntax {
         expanded: ExpanderOutput,
         site: Span,
         position: ExpansionParseKind,
-    ) -> Option<Self> {
+    ) -> Self {
         let expanded = expanded.parse(position);
-        let output = expanded.output?;
-        let reads = expanded
+        let mut output = expanded.output;
+        let mut reads = Vec::new();
+        // A bad result must not hide a valid read. For example, the editor
+        // can still resolve an argument of a call used in the wrong position.
+        for tokens in expanded
             .reads
             .into_iter()
             .filter_map(|role| Self::read_tokens(role, site))
-            .map(|tokens| {
-                let syntax =
-                    ExpansionOrigin::ProcExpander.parse(tokens, ExpansionParseKind::Expr)?;
-                syntax.parse.parse_errors().is_empty().then_some(syntax)
-            })
-            .collect::<Option<Vec<_>>>()?;
-        Some(Self {
+        {
+            if let Some(syntax) =
+                ExpansionOrigin::ProcExpander.parse(tokens, ExpansionParseKind::Expr)
+                && syntax.parse.parse_errors().is_empty()
+            {
+                reads.push(syntax);
+            } else if output.is_ok() {
+                output = Err(ExpanderFailure::Reads);
+            }
+        }
+        Self {
             output,
             reads,
             notes: expanded.notes,
-        })
+        }
     }
 
     /// Retry the match with a temporary name after one unfinished dot. If an
@@ -64,20 +71,20 @@ impl ExpanderBodySyntax {
         site: Span,
         cfg: Option<CfgEvaluator<'_>>,
         position: ExpansionParseKind,
-    ) -> Result<Option<Self>> {
+    ) -> Result<Vec<ExpansionSyntax>> {
         if !matches!(
             position,
             ExpansionParseKind::Expr | ExpansionParseKind::Statements
         ) || !within_limits(input)
         {
-            return Ok(None);
+            return Ok(Vec::new());
         }
         let hole = MemberHole::new(site);
         let Some(repaired) = hole.insert(input)? else {
-            return Ok(None);
+            return Ok(Vec::new());
         };
         let Some(expanded) = expander.expand(ExpanderInput::Function(&repaired), site, cfg)? else {
-            return Ok(None);
+            return Ok(Vec::new());
         };
         let mut reads = Vec::new();
         for role in expanded
@@ -95,11 +102,7 @@ impl ExpanderBodySyntax {
                 reads.push(syntax);
             }
         }
-        Ok((!reads.is_empty()).then_some(ExpanderBodySyntax {
-            output: ExpanderResult::Unknown,
-            notes: Vec::new(),
-            reads,
-        }))
+        Ok(reads)
     }
 
     fn read_tokens(role: ExpanderInputRead, site: Span) -> Option<TopSubtree> {
@@ -168,10 +171,7 @@ impl MemberHole {
             count: &mut usize,
             inserting: bool,
         ) -> Result<()> {
-            anyhow::ensure!(
-                depth <= MAX_DEPTH,
-                "member completion input nested too deeply"
-            );
+            anyhow::ensure!(depth <= MAX_DEPTH, ExpansionLimit::Input);
             let mut follows_dot = false;
             while let Some(token) = input.next() {
                 match token {

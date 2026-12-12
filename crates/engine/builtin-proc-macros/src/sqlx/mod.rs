@@ -23,7 +23,7 @@ use rg_macro_expand::{ExpansionParseKind, ExpansionSyntax, expander_limits::with
 use rg_tt::{Span, TopSubtree};
 
 use self::{input::Query, metadata::OfflineDescription};
-use crate::builtin::{BuiltinExport, BuiltinProcMacro};
+use crate::builtin::{BuiltinError, BuiltinExport, BuiltinProcMacro};
 
 pub(crate) static QUERY_EXPORT: BuiltinExport = BuiltinExport {
     package: "sqlx-macros",
@@ -44,23 +44,18 @@ pub(super) fn expand(
     package_root: &Path,
     workspace_root: &Path,
     mut read: impl FnMut(&Path) -> anyhow::Result<Option<Arc<str>>>,
-) -> anyhow::Result<Option<ExpansionSyntax>> {
+) -> Result<ExpansionSyntax, BuiltinError> {
     if !matches!(
         position,
         ExpansionParseKind::Expr | ExpansionParseKind::Statements
-    ) || !within_limits(args)
-    {
-        return Ok(None);
+    ) {
+        return Err(BuiltinError::Unsupported);
     }
-    let Some(query) = Query::parse(args) else {
-        return Ok(None);
-    };
-    let Some(sql) = query.sql(package_root, &mut read)? else {
-        return Ok(None);
-    };
-    let Some(description) = OfflineDescription::load(&sql, package_root, workspace_root, read)?
-    else {
-        return Ok(None);
-    };
-    Ok(description.expand(query.result, site, position))
+    if !within_limits(args) {
+        return Err(BuiltinError::LimitReached);
+    }
+    let query = Query::parse(args).ok_or(BuiltinError::Unsupported)?;
+    let sql = query.sql(package_root, &mut read)?;
+    let description = OfflineDescription::load(&sql, package_root, workspace_root, read)?;
+    description.expand(query.result, site, position)
 }

@@ -89,7 +89,7 @@ macro_rules! example {
         panic!("the matched arm should fail on its unknown note description");
     };
     assert!(
-        error.to_string().contains("unknown description missing"),
+        format!("{error:#}").contains("unknown description missing"),
         "{error:#}"
     );
 }

@@ -46,7 +46,7 @@ use self::descriptions::DescriptionNames;
 pub use self::{
     body::ExpanderBodySyntax,
     descriptions::{ExpanderDescriptionId, ExpanderDocumentation},
-    expander::{ExpanderInput, ExpanderOutput, ExpanderResult, ProcExpander},
+    expander::{ExpanderFailure, ExpanderInput, ExpanderOutput, ExpanderResult, ProcExpander},
     reads::{ExpanderInputRead, ExpanderInputReadKind, ExpanderNote},
 };
 

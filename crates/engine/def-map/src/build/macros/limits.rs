@@ -12,7 +12,7 @@ use super::{
     BangMacroCallState, ItemMacroExpansion, ItemMacroExpansionArena, ItemMacroExpansionId,
     ItemMacroInvocation, MacroCallOrigin,
 };
-use crate::MacroExpansionLimitGroup;
+use crate::{MacroExpansionLimitGroup, profile::metric};
 
 // Recursive generated macro calls can otherwise keep the fixed-point loop alive forever. Keep the
 // cap high enough for real nested expansions while still bounding broken projects.
@@ -74,8 +74,27 @@ impl ExpanderWorkBudget {
         }
         // Keep a failed charge in the total so smaller descendants also stop.
         let spent = self.spent_by_root.entry(call).or_default();
+        let previous = *spent;
         *spent = spent.saturating_add(cost);
-        *spent <= Self::WORK_LIMIT
+        if *spent <= Self::WORK_LIMIT {
+            return true;
+        }
+        metric::EXPANDER_REJECTED_LIMIT.inc();
+        // One large expansion can exhaust the budget for many siblings.
+        // Log the first rejection at the original call.
+        if previous <= Self::WORK_LIMIT {
+            let root = &expansions[call];
+            let site = match &root.invocation {
+                ItemMacroInvocation::Bang(call) => call.site.call_site,
+                ItemMacroInvocation::AttributeOrDerive { site, .. } => *site,
+            };
+            tracing::debug!(
+                root = root.identity(),
+                ?site,
+                "item expansion work limit reached"
+            );
+        }
+        false
     }
 }
 

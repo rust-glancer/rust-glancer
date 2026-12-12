@@ -1,15 +1,20 @@
 use proc_macro2::Ident;
 use quote::quote;
+use rg_macro_expand::{ExpansionParseKind, ExpansionSyntax};
 use rg_syntax::{AstNode as _, Edition, SourceFile};
-use rg_tt::{Span, TopSubtree};
+use rg_tt::Span;
 use syn::DeriveInput;
 
 use super::grammar::Grammar;
-use crate::builtin::generated_tokens;
+use crate::{BuiltinError, builtin::generated_syntax};
 
 impl Grammar {
     /// Emit the enum and trait impl that callers see. The signatures suffice for analysis.
-    pub(super) fn expand(&self, input: &DeriveInput, site: Span) -> Option<TopSubtree> {
+    pub(super) fn expand(
+        &self,
+        input: &DeriveInput,
+        site: Span,
+    ) -> Result<ExpansionSyntax, BuiltinError> {
         let mut variants = Vec::new();
         if self.uses_eoi {
             variants.push(quote!(
@@ -18,7 +23,8 @@ impl Grammar {
             ));
         }
         for rule in &self.rules {
-            let name = syn::parse_str::<Ident>(&format!("r#{}", rule.name)).ok()?;
+            let name = syn::parse_str::<Ident>(&format!("r#{}", rule.name))
+                .map_err(|_| BuiltinError::Unsupported)?;
             let docs = &rule.docs;
             let docs = (!docs.is_empty()).then(|| quote!(#[doc = #docs]));
             variants.push(quote!(#docs #name));
@@ -54,7 +60,7 @@ impl Grammar {
         };
         let syntax = SourceFile::parse(&output.to_string(), Edition::CURRENT)
             .ok()
-            .ok()?;
-        generated_tokens(syntax.syntax(), site)
+            .map_err(|_| BuiltinError::Unsupported)?;
+        generated_syntax(syntax.syntax(), site, ExpansionParseKind::Items)
     }
 }

@@ -1,10 +1,11 @@
 use std::fs;
 
 use expect_test::expect;
+use rg_profile::test_support::ProfileTest;
 
 use super::utils::{HostFixture, HostObservation};
 use crate::{
-    Project, SavedFileChange,
+    Project, SavedFileChange, profile_descriptors,
     testonly::{ProjectFixture, ProjectSourceFixture},
 };
 
@@ -157,6 +158,7 @@ fn attribute_with_invalid_output_keeps_the_written_item() {
 
 #[test]
 fn generated_module_macro_branches_share_the_expander_budget() {
+    let profile = ProfileTest::start(profile_descriptors(), "def_map.expanders");
     // Each branch fits on its own. Two branches from the same attribute exhaust its budget.
     let source = r#"
 macro_rules! empty {
@@ -212,6 +214,9 @@ macro_rules! observe {
             - struct SingleLeaf @ consumer[lib] src/lib.rs
         "#]],
     );
+    profile
+        .finish()
+        .assert_counter_path_satisfies("def_map.expanders.rejected.limit", |count| count > 0);
 }
 
 #[test]

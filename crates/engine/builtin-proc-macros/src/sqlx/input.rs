@@ -11,13 +11,7 @@ use syn::{
     punctuated::Punctuated,
 };
 
-/// The public SQLx macros forward to one export with a source and a result shape.
-/// For example, `query_file_as!(Account, "queries/account.sql", id)` forwards
-/// `record = Account, source_file = "queries/account.sql", args = [id]`.
-pub(super) struct Query {
-    source: QuerySource,
-    pub(super) result: QueryResult,
-}
+use crate::BuiltinError;
 
 pub(super) enum QueryResult {
     Anonymous,
@@ -30,6 +24,14 @@ enum QuerySource {
     File(PathBuf),
 }
 
+/// The public SQLx macros forward to one export with a source and a result shape.
+/// For example, `query_file_as!(Account, "queries/account.sql", id)` forwards
+/// `record = Account, source_file = "queries/account.sql", args = [id]`.
+pub(super) struct Query {
+    source: QuerySource,
+    pub(super) result: QueryResult,
+}
+
 impl Query {
     pub(super) fn parse(input: &TopSubtree) -> Option<Self> {
         syn::parse_str(&input.view().token_trees().to_string()).ok()
@@ -40,10 +42,12 @@ impl Query {
         &self,
         package_root: &Path,
         read: &mut impl FnMut(&Path) -> anyhow::Result<Option<Arc<str>>>,
-    ) -> anyhow::Result<Option<Arc<str>>> {
+    ) -> Result<Arc<str>, BuiltinError> {
         match &self.source {
-            QuerySource::Inline(sql) => Ok(Some(Arc::from(sql.as_str()))),
-            QuerySource::File(path) => read(&package_root.join(path)),
+            QuerySource::Inline(sql) => Ok(Arc::from(sql.as_str())),
+            QuerySource::File(path) => read(&package_root.join(path))
+                .map_err(BuiltinError::Read)?
+                .ok_or(BuiltinError::MissingInput),
         }
     }
 }

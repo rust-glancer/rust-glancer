@@ -4,6 +4,8 @@ use serde::Deserialize;
 use serde_json::Value;
 use sha2::{Digest as _, Sha256};
 
+use crate::BuiltinError;
+
 #[derive(Clone, Copy, Deserialize)]
 pub(super) enum Database {
     #[serde(rename = "SQLite")]
@@ -12,15 +14,6 @@ pub(super) enum Database {
     Postgres,
     #[serde(rename = "MySQL")]
     MySql,
-}
-
-#[derive(Deserialize)]
-pub(super) struct OfflineDescription {
-    #[serde(rename = "db_name")]
-    pub(super) database: Database,
-    query: String,
-    hash: String,
-    pub(super) describe: Columns,
 }
 
 #[derive(Deserialize)]
@@ -39,6 +32,15 @@ pub(super) struct Column {
     pub(super) type_info: Value,
 }
 
+#[derive(Deserialize)]
+pub(super) struct OfflineDescription {
+    #[serde(rename = "db_name")]
+    pub(super) database: Database,
+    query: String,
+    hash: String,
+    pub(super) describe: Columns,
+}
+
 impl OfflineDescription {
     /// Look up the exact SQL text, including whitespace. The calling package
     /// gets first use of its own `.sqlx` directory, with the workspace's cache
@@ -48,22 +50,21 @@ impl OfflineDescription {
         package_root: &Path,
         workspace_root: &Path,
         mut read: impl FnMut(&Path) -> anyhow::Result<Option<Arc<str>>>,
-    ) -> anyhow::Result<Option<Self>> {
+    ) -> Result<Self, BuiltinError> {
         let hash = hex::encode(Sha256::digest(sql));
         let name = format!("query-{hash}.json");
-        let mut contents = read(&package_root.join(".sqlx").join(&name))?;
+        let mut contents =
+            read(&package_root.join(".sqlx").join(&name)).map_err(BuiltinError::Read)?;
         if contents.is_none() && package_root != workspace_root {
-            contents = read(&workspace_root.join(".sqlx").join(name))?;
+            contents =
+                read(&workspace_root.join(".sqlx").join(name)).map_err(BuiltinError::Read)?;
         }
-        let Some(contents) = contents else {
-            return Ok(None);
-        };
-        let Ok(saved) = serde_json::from_str::<Self>(&contents) else {
-            return Ok(None);
-        };
+        let contents = contents.ok_or(BuiltinError::MissingInput)?;
+        let saved =
+            serde_json::from_str::<Self>(&contents).map_err(|_| BuiltinError::Unsupported)?;
         if saved.hash != hash || saved.query != sql {
-            return Ok(None);
+            return Err(BuiltinError::Unsupported);
         }
-        Ok(Some(saved))
+        Ok(saved)
     }
 }

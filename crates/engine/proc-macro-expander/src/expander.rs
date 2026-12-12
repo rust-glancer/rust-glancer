@@ -2,11 +2,12 @@
 
 use std::{borrow::Cow, sync::Arc};
 
-use anyhow::Result;
+use anyhow::{Context as _, Result};
 use rg_cfg_eval::CfgEvaluator;
 use rg_ir_model::ProcMacroKind;
 use rg_macro_expand::{
-    ExpansionOrigin, ExpansionParseKind, ExpansionSyntax, expander_limits::within_limits,
+    ExpansionOrigin, ExpansionParseKind, ExpansionSyntax,
+    expander_limits::{ExpansionLimit, within_limits},
 };
 use rg_tt::{
     Span, TopSubtree,
@@ -51,7 +52,7 @@ impl<'a> ExpanderInput<'a> {
             Self::Attribute { arguments, owner } => {
                 anyhow::ensure!(
                     within_limits(arguments) && within_limits(owner),
-                    "expander input too large"
+                    ExpansionLimit::Input
                 );
                 let mut builder = TopSubtreeBuilder::new(Delimiter::invisible_spanned(site));
                 for part in [arguments, owner] {
@@ -62,8 +63,41 @@ impl<'a> ExpanderInput<'a> {
                 Cow::Owned(builder.build())
             }
         };
-        anyhow::ensure!(within_limits(&tokens), "expander input too large");
+        anyhow::ensure!(within_limits(&tokens), ExpansionLimit::Input);
         Ok(tokens)
+    }
+}
+
+/// Reasons safe to report for an invocation. Parser and matcher errors can
+/// contain text from the caller, so keep their detailed messages in the
+/// registry tools and only expose the category to the editor's logs.
+#[derive(Debug, Clone, Copy, thiserror::Error)]
+pub enum ExpanderFailure {
+    #[error("{0}")]
+    Limit(ExpansionLimit),
+    #[error("could not capture item tokens")]
+    Capture,
+    #[error("rule evaluation failed")]
+    Evaluation,
+    #[error("invalid reads clause")]
+    Reads,
+    #[error("generated Rust failed to parse")]
+    Syntax,
+    #[error("generated Rust contains unsupported items")]
+    Unsupported,
+    #[error("opaque result outside an expression or statement")]
+    OpaquePosition,
+}
+
+impl ExpanderFailure {
+    pub fn evaluation(error: &anyhow::Error) -> Self {
+        if let Some(limit) = error.downcast_ref::<ExpansionLimit>() {
+            Self::Limit(*limit)
+        } else if let Some(reason) = error.downcast_ref::<Self>() {
+            *reason
+        } else {
+            Self::Evaluation
+        }
     }
 }
 
@@ -79,6 +113,19 @@ pub struct ExpanderOutput<T = ExpanderResult<TopSubtree>> {
     pub forwards_owner: bool,
 }
 
+impl<T> ExpanderOutput<T> {
+    /// Only the generated result changes when we parse or check it. Keep
+    /// the input information even when that check fails.
+    pub fn map_output<U>(self, map: impl FnOnce(T) -> U) -> ExpanderOutput<U> {
+        ExpanderOutput {
+            output: map(self.output),
+            reads: self.reads,
+            notes: self.notes,
+            forwards_owner: self.forwards_owner,
+        }
+    }
+}
+
 impl ExpanderOutput {
     /// Only the result depends on the call position. Keep the input reads and notes
     /// even when the template cannot be parsed there. A matched `unknown` arm is
@@ -86,12 +133,18 @@ impl ExpanderOutput {
     pub fn parse(
         self,
         position: ExpansionParseKind,
-    ) -> ExpanderOutput<Option<ExpanderResult<ExpansionSyntax>>> {
+    ) -> ExpanderOutput<Result<ExpanderResult<ExpansionSyntax>, ExpanderFailure>> {
         let parse = |tokens, kind| {
-            let syntax = ExpansionOrigin::ProcExpander.parse(tokens, kind)?;
-            syntax.parse.parse_errors().is_empty().then_some(syntax)
+            // Both the rule and built-in generators bound their output before parsing.
+            let syntax = ExpansionOrigin::ProcExpander
+                .parse(tokens, kind)
+                .ok_or(ExpanderFailure::Unsupported)?;
+            if !syntax.parse.parse_errors().is_empty() {
+                return Err(ExpanderFailure::Syntax);
+            }
+            Ok(syntax)
         };
-        let output = match self.output {
+        self.map_output(|output| match output {
             ExpanderResult::Rust(tokens) => parse(tokens, position).map(ExpanderResult::Rust),
             // A call to a rule with `opaque(Row)` produces a value with type `Row`.
             // The value can also be used as a statement, as in `make_row!();`.
@@ -103,15 +156,9 @@ impl ExpanderOutput {
             {
                 parse(tokens, ExpansionParseKind::Type).map(ExpanderResult::Opaque)
             }
-            ExpanderResult::Opaque(_) => None,
-            ExpanderResult::Unknown => Some(ExpanderResult::Unknown),
-        };
-        ExpanderOutput {
-            output,
-            reads: self.reads,
-            notes: self.notes,
-            forwards_owner: self.forwards_owner,
-        }
+            ExpanderResult::Opaque(_) => Err(ExpanderFailure::OpaquePosition),
+            ExpanderResult::Unknown => Ok(ExpanderResult::Unknown),
+        })
     }
 }
 
@@ -201,10 +248,11 @@ impl ProcExpander {
             };
             anyhow::ensure!(
                 output_within_limits && within_limits(&read_tokens),
-                "expander output too large"
+                ExpansionLimit::Output
             );
             let ParsedReads { roles, notes } =
-                ParsedReads::parse(&read_tokens, &self.description_names)?;
+                ParsedReads::parse(&read_tokens, &self.description_names)
+                    .context(ExpanderFailure::Reads)?;
             return Ok(Some(ExpanderOutput {
                 output,
                 reads: roles,
@@ -225,12 +273,26 @@ impl ProcExpander {
         cfg: Option<CfgEvaluator<'_>>,
         position: ExpansionParseKind,
     ) -> Result<Option<ExpanderBodySyntax>> {
-        if let Some(expanded) = self.expand(ExpanderInput::Function(input), site, cfg)?
-            && let Some(syntax) = ExpanderBodySyntax::from_expansion(expanded, site, position)
-        {
+        let syntax = self
+            .expand(ExpanderInput::Function(input), site, cfg)?
+            .map(|output| ExpanderBodySyntax::from_expansion(output, site, position));
+        if syntax.as_ref().is_some_and(|s| s.output.is_ok()) {
+            return Ok(syntax);
+        }
+        // A repaired match only contributes the expression with the missing
+        // member. Keep the other arguments and the status of the original call.
+        let recovered = ExpanderBodySyntax::recover_member(self, input, site, cfg, position);
+        if let Some(mut syntax) = syntax {
+            if let Ok(reads) = recovered {
+                syntax.reads.extend(reads);
+            }
             return Ok(Some(syntax));
         }
-
-        ExpanderBodySyntax::recover_member(self, input, site, cfg, position)
+        let reads = recovered?;
+        Ok((!reads.is_empty()).then_some(ExpanderBodySyntax {
+            output: Ok(ExpanderResult::Unknown),
+            reads,
+            notes: Vec::new(),
+        }))
     }
 }

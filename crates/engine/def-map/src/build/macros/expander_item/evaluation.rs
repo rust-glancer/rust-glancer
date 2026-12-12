@@ -6,8 +6,8 @@ use anyhow::Result;
 use rg_cfg_eval::CfgEvaluator;
 use rg_ir_model::{BodySource, CrateRef, LocalDefRef, ModuleRef, Path, ProcMacroKind};
 use rg_item_tree::ItemNode;
-use rg_macro_runtime::{ExpansionParseKind, ExpansionSyntax, MacroExpansionRuntime};
-use rg_proc_macro_expander::{ExpanderDefinition, ExpanderInput, ExpanderOutput, ExpanderResult};
+use rg_macro_runtime::{ExpansionSyntax, MacroExpansionRuntime};
+use rg_proc_macro_expander::{ExpanderDefinition, ExpanderInput, ExpanderOutput, ProcExpander};
 use rg_source::QueryContext;
 use rg_syntax::{AstNode as _, ast};
 use rg_text::RustEdition;
@@ -20,7 +20,7 @@ use super::{
 };
 use crate::{
     DefMapQuery, DefMapSource, FunctionAttributeInputs, GeneratedItemStore, ItemSource,
-    MacroDefinitionView,
+    MacroDefinitionView, expander::ExpanderCall,
 };
 
 /// Usable output from one pass. The caller decides whether to apply it or retry name lookup.
@@ -104,12 +104,7 @@ impl ExpanderEvaluation {
         db: &QueryContext<'_>,
         cfg: CfgEvaluator<'_>,
         mut resolve: impl FnMut(&Path) -> Result<Option<MacroDefinitionView<'defs>>>,
-        mut expand: impl FnMut(
-            LocalDefRef,
-            &Arc<ExpanderDefinition>,
-            ExpanderInput<'_>,
-            TtSpan,
-        ) -> Option<ExpanderOutput>,
+        mut compile: impl FnMut(LocalDefRef, &Arc<ExpanderDefinition>) -> Option<Arc<ProcExpander>>,
     ) -> Result<Self> {
         let ExpanderCalls {
             attributes,
@@ -151,8 +146,13 @@ impl ExpanderEvaluation {
             // Given `#[first] #[second] fn f() {}`, the first rule sees `#[second]`.
             // If the item survives, the second rule receives the function with both removed.
             excluded_from_capture.insert(range);
-            let Some(owner_tokens) = owner.capture(cfg, &excluded_from_capture) else {
-                continue;
+            let invocation = ExpanderCall::items(&call.rule, call.site);
+            let owner_tokens = match owner.capture(cfg, &excluded_from_capture) {
+                Ok(tokens) => tokens,
+                Err(reason) => {
+                    invocation.failure(reason);
+                    continue;
+                }
             };
             let Some(arguments) = owner.attribute_arguments(&attribute.meta, call.site) else {
                 continue;
@@ -161,7 +161,8 @@ impl ExpanderEvaluation {
                 arguments: &arguments,
                 owner: &owner_tokens,
             };
-            if let Some(expansion) = expand(call.definition.def_ref, &call.rule, input, call.site) {
+            let compiled = compile(call.definition.def_ref, &call.rule);
+            if let Some(expansion) = invocation.expand_items(compiled, input, cfg) {
                 result.accept(owner, expansion, &call, module);
                 if result.replacement.is_some() {
                     return Ok(result);
@@ -170,19 +171,32 @@ impl ExpanderEvaluation {
         }
 
         // The item survived its attributes. Every derive sees the same remaining item.
-        if !derives.is_empty()
-            && let Some(owner_tokens) = owner.capture(cfg, &excluded_from_capture)
-        {
+        if !derives.is_empty() {
+            let captured = owner.capture(cfg, &excluded_from_capture);
             for call in derives {
-                let input = ExpanderInput::Derive(&owner_tokens);
-                let Some(mut expansion) =
-                    expand(call.definition.def_ref, &call.rule, input, call.site)
-                else {
+                let invocation = ExpanderCall::items(&call.rule, call.site);
+                let owner_tokens = match &captured {
+                    Ok(tokens) => tokens,
+                    Err(reason) => {
+                        invocation.failure(*reason);
+                        continue;
+                    }
+                };
+                let input = ExpanderInput::Derive(owner_tokens);
+                let compiled = compile(call.definition.def_ref, &call.rule);
+                let Some(mut expansion) = invocation.expand_items(compiled, input, cfg) else {
                     continue;
                 };
                 // Keep the bundle's input help when a built-in supplies the Rust.
-                if let Some(output) = call.expand_builtin_derive(db, module, &owner_tokens)? {
-                    expansion.output = ExpanderResult::Rust(output);
+                if let Some(builtin) = call.definition.builtin_proc_macro(db)?
+                    && let Some(output) = invocation.builtin_derive(
+                        db,
+                        builtin,
+                        module.origin.origin_crate(),
+                        owner_tokens,
+                    )?
+                {
+                    expansion.output = Some(output);
                 }
                 result.accept(owner, expansion, &call, module);
             }
@@ -190,24 +204,15 @@ impl ExpanderEvaluation {
         Ok(result)
     }
 
-    /// A forwarding rule keeps the written item and can still supply reads and notes.
-    /// For a rule that generates items, check the output before keeping either the declarations
-    /// or their input locations. For example, `mod child;` needs a file the rule cannot supply.
+    /// Keep the inputs even when the generated declarations could not be used.
     fn accept(
         &mut self,
         owner: &OwnerSyntax,
-        expansion: ExpanderOutput,
+        expansion: ExpanderOutput<Option<ExpansionSyntax>>,
         call: &ResolvedCall<'_>,
         module: ModuleRef,
     ) {
-        let forwards_owner = expansion.forwards_owner;
-        let (notes, roles) = if forwards_owner {
-            (expansion.notes, expansion.reads)
-        } else {
-            let expansion = expansion.parse(ExpansionParseKind::Items);
-            let Some(ExpanderResult::Rust(syntax)) = expansion.output else {
-                return;
-            };
+        if let Some(syntax) = expansion.output {
             let replaces_item = call.rule.kind == ProcMacroKind::Attribute;
             let contribution = Contribution {
                 syntax,
@@ -221,11 +226,15 @@ impl ExpanderEvaluation {
             } else {
                 self.additions.push(contribution);
             }
-            (expansion.notes, expansion.reads)
-        };
-
-        self.inputs
-            .record_expansion(owner, module, call, forwards_owner, notes, roles)
+        }
+        self.inputs.record_expansion(
+            owner,
+            module,
+            call,
+            self.replacement.is_none(),
+            expansion.notes,
+            expansion.reads,
+        );
     }
 
     /// Keep reads and hover notes on their written tokens even if an attribute replaces the item.
@@ -276,9 +285,7 @@ impl ExpanderEvaluation {
                 let scope = resolver.attribute_scope(module, fallback, path)?;
                 Ok(resolver.attribute_definition(scope, path)?)
             },
-            |id, expander, input, site| {
-                runtime.expand_proc_macro(id, expander, input, site, Some(cfg))
-            },
+            |id, rule| runtime.expander(id, rule),
         )?;
         let mut expressions = Vec::new();
         if result.replacement.is_none() {
@@ -296,7 +303,7 @@ impl ExpanderEvaluation {
 
 pub(crate) struct Contribution {
     pub(crate) syntax: ExpansionSyntax,
-    pub(super) name: String,
+    pub(crate) name: String,
     pub(crate) defining_crate: CrateRef,
     pub(crate) site: TtSpan,
     pub(crate) macro_input_span: Option<TtSpan>,

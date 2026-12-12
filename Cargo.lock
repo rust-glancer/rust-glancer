@@ -2238,12 +2238,10 @@ version = "0.0.0"
 dependencies = [
  "anyhow",
  "rayon",
- "rg_cfg_eval",
  "rg_ir_model",
  "rg_macro_expand",
  "rg_proc_macro_expander",
  "rg_tt",
- "tracing",
 ]
 
 [[package]]

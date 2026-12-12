@@ -2,13 +2,12 @@
 
 use std::{
     collections::{BTreeMap, HashSet},
-    path::PathBuf,
     sync::Arc,
 };
 
 use anyhow::Result;
 use rg_cfg_eval::CfgEvaluator;
-use rg_ir_model::{CrateRef, ModuleRef, Path, ProcMacroKind};
+use rg_ir_model::{CrateRef, Path, ProcMacroKind};
 use rg_item_tree::{DeriveMacroCall, ItemLowering};
 use rg_proc_macro_expander::ExpanderDefinition;
 use rg_source::QueryContext;
@@ -16,8 +15,7 @@ use rg_syntax::{
     AstNode as _, TextRange,
     ast::{self, HasAttrs as _},
 };
-use rg_tt::{Span as TtSpan, TopSubtree};
-use rg_workspace::PackageInput;
+use rg_tt::Span as TtSpan;
 
 use super::owner::OwnerSyntax;
 use crate::MacroDefinitionView;
@@ -33,27 +31,6 @@ pub(super) struct ResolvedCall<'defs> {
     pub(super) definition: MacroDefinitionView<'defs>,
     pub(super) rule: Arc<ExpanderDefinition>,
     pub(super) site: TtSpan,
-}
-
-impl ResolvedCall<'_> {
-    /// Read project data in the derive's query so saved input changes refresh its declarations.
-    pub(super) fn expand_builtin_derive(
-        &self,
-        db: &QueryContext<'_>,
-        module: ModuleRef,
-        owner: &TopSubtree,
-    ) -> Result<Option<TopSubtree>> {
-        let Some(builtin) = self.definition.builtin_proc_macro(db)? else {
-            return Ok(None);
-        };
-        let package = PackageInput::at(module.origin.origin_crate().package);
-        let Some(root) = package.root_dir(db)?.into_os_string() else {
-            return Ok(None);
-        };
-        builtin.expand_derive(owner, self.site, &PathBuf::from(root), |path| {
-            MacroDefinitionView::read_builtin_file(db, path)
-        })
-    }
 }
 
 /// The calls to try in order. Derives have already been looked up for their helper names.

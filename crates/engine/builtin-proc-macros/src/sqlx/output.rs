@@ -1,7 +1,7 @@
 use std::{collections::HashSet, fmt::Write as _};
 
 use quote::ToTokens as _;
-use rg_macro_expand::{ExpansionOrigin, ExpansionParseKind, ExpansionSyntax};
+use rg_macro_expand::{ExpansionParseKind, ExpansionSyntax};
 use rg_syntax::{AstNode as _, Edition, ast};
 use rg_tt::Span;
 
@@ -10,7 +10,7 @@ use super::{
     input::QueryResult,
     metadata::{Database, OfflineDescription},
 };
-use crate::builtin::generated_tokens;
+use crate::{BuiltinError, builtin::generated_syntax};
 
 impl OfflineDescription {
     pub(super) fn expand(
@@ -18,16 +18,12 @@ impl OfflineDescription {
         result: QueryResult,
         site: Span,
         position: ExpansionParseKind,
-    ) -> Option<ExpansionSyntax> {
-        let generated = self.generate(result)?;
-        let expression = ast::Expr::parse(&generated, Edition::CURRENT).ok().ok()?;
-        let tokens = generated_tokens(expression.syntax(), site)?;
-        let expansion = ExpansionOrigin::ProcExpander.parse(tokens, position)?;
-        expansion
-            .parse
-            .parse_errors()
-            .is_empty()
-            .then_some(expansion)
+    ) -> Result<ExpansionSyntax, BuiltinError> {
+        let generated = self.generate(result).ok_or(BuiltinError::Unsupported)?;
+        let expression = ast::Expr::parse(&generated, Edition::CURRENT)
+            .ok()
+            .map_err(|_| BuiltinError::Unsupported)?;
+        generated_syntax(expression.syntax(), site, position)
     }
 
     /// Keep SQLx's query wrapper so that `.fetch_one(...).await?` produces the

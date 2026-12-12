@@ -29,7 +29,7 @@ fn expand(template: &str, args: &str) -> Result<ExpanderOutput> {
 fn check_function(template: &str, args: &str, expected: Result<Option<&str>, &str>) {
     let actual = expand(template, args)
         .map(|expansion| {
-            let Some(ExpanderResult::Rust(syntax)) =
+            let Ok(ExpanderResult::Rust(syntax)) =
                 expansion.parse(ExpansionParseKind::Items).output
             else {
                 panic!("the template must produce Rust items");

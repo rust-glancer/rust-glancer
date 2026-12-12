@@ -155,9 +155,7 @@ impl ExpanderItem {
             db,
             cfg,
             |path| Ok(resolver.attribute_definition(module, path)?),
-            |id, expander, input, site| {
-                runtime.expand_proc_macro(id, expander, input, site, Some(cfg))
-            },
+            |id, rule| runtime.expander(id, rule),
         )
     }
 

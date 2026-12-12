@@ -13,8 +13,6 @@ anyhow.workspace = true
 rayon.workspace = true
 rg_ir_model.workspace = true
 rg_proc_macro_expander.workspace = true
-rg_cfg_eval.workspace = true
-tracing.workspace = true
 rg_macro_expand.workspace = true
 rg_tt.workspace = true
 

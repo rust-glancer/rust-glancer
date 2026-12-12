@@ -6,6 +6,7 @@ use rg_ir_model::{BodySource, CrateRef, FileId, SourceId};
 use rg_item_tree::expander_input;
 use rg_macro_runtime::{ExpansionParseKind, ExpansionSyntax, expander_limits};
 use rg_parse::{parse_source_file, syntax_edition};
+use rg_proc_macro_expander::ExpanderFailure;
 use rg_source::QueryContext;
 use rg_syntax::{
     AstNode as _, TextRange,
@@ -234,18 +235,23 @@ impl OwnerSyntax {
         &self,
         cfg: CfgEvaluator<'_>,
         removed: &HashSet<TextRange>,
-    ) -> Option<TopSubtree> {
+    ) -> Result<TopSubtree, ExpanderFailure> {
         let node = self.item.syntax();
         let range = node.text_range();
         if usize::from(range.len()) > expander_limits::MAX_BYTES {
-            return None;
+            return Err(ExpanderFailure::Limit(
+                expander_limits::ExpansionLimit::Input,
+            ));
         }
         let site = self.span(range);
         let mut out = TopSubtreeBuilder::new(Delimiter::invisible_spanned(site));
         // Copy runs of unchanged syntax with their original spans. `start` marks the first
         // byte we still need to copy after removing or rewriting an outer attribute.
         let mut start = range.start();
-        let syntax = |range| syntax_range_to_token_tree(node, range, site, |r| self.span(r));
+        let syntax = |range| {
+            syntax_range_to_token_tree(node, range, site, |r| self.span(r))
+                .ok_or(ExpanderFailure::Capture)
+        };
         for attr in self.item.attrs().filter(|a| a.kind().is_outer()) {
             let Some(meta) = attr.meta() else { continue };
             let conditional = matches!(meta, ast::Meta::CfgAttrMeta(_));
@@ -284,6 +290,6 @@ impl OwnerSyntax {
                 .view()
                 .token_trees(),
         );
-        Some(out.build())
+        Ok(out.build())
     }
 }

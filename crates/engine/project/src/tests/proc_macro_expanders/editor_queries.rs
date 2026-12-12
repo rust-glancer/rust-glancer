@@ -776,6 +776,163 @@ provider::bind!(decl help);
 }
 
 #[test]
+fn member_completion_preserves_the_original_reads_notes_and_failure() {
+    let profile = ProfileTest::start(profile_descriptors(), "def_map.expanders");
+    let fixture = ProjectFixture::build(&function_fixture_spec(
+        r#"macro_rules! observe {
+            ($flag:ident, $ty:ty, $($tail:tt)*) => { fn } reads {
+                note($flag, option);
+                ty($ty);
+                expr($($tail)*);
+            };
+        }"#,
+        r#"
+struct Payload;
+struct User { name: u32 }
+fn f(user: User) {
+    let _ = provider::observe!($flag$flag, $ty$Payload, user.$dot$);
+}
+"#,
+    ));
+    fixture.project().inspect(|snapshot| {
+        let editor = EditorQueries {
+            fixture: &fixture,
+            snapshot,
+        };
+        let (context, offset) = editor.position("dot");
+        let completion = snapshot
+            .analysis()
+            .completions_at(CompletionQuery::new(
+                context.crate_ref,
+                context.file,
+                offset,
+            ))
+            .unwrap();
+        assert!(completion.items.iter().any(|item| item.label == "name"));
+        editor.check_definitions(&[("ty", Some("Payload"))]);
+        let hover = editor.hover_at("flag").expect("option help");
+        assert!(
+            hover
+                .blocks
+                .iter()
+                .any(|block| block.docs.as_deref() == Some("First description."))
+        );
+    });
+    profile
+        .finish()
+        .assert_counter_path("def_map.expanders.invalid_output", 1);
+}
+
+#[test]
+fn rejected_attributes_keep_the_written_function_and_its_scope() {
+    let profile = ProfileTest::start(profile_descriptors(), "def_map.expanders");
+    let source = r#"
+struct Request { id: u32 }
+#[provider::observe($request$request.$id$id)]
+fn handle(request: Request) {}
+#[provider::observe]
+fn large() { /* padding */ }
+fn other() { $call$large(); }
+"#
+    .replace("padding", &" ".repeat(140_000));
+    let fixture = ProjectFixture::build(&attribute_fixture_spec(
+        r#"macro_rules! observe {
+            attr($e:expr) ($f:item) => { fn } reads { expr($e); };
+            attr() ($f:item) => { struct Replacement; };
+        }"#,
+        &source,
+    ));
+    fixture.project().inspect(|snapshot| {
+        let editor = EditorQueries {
+            fixture: &fixture,
+            snapshot,
+        };
+        editor.check_definitions(&[
+            ("call", Some("large")),
+            ("request", Some("request")),
+            ("id", Some("id")),
+        ]);
+    });
+    let profile = profile.finish();
+    profile.assert_counter_path("def_map.expanders.invalid_output", 1);
+    profile.assert_counter_path("def_map.expanders.limit_reached", 1);
+}
+
+#[test]
+fn expander_profile_distinguishes_misses_reads_and_rejected_output() {
+    let rule = r#"
+macro_rules! observe {
+    (read $ty:ty) => unknown reads { ty($ty); };
+    (broken $ty:ty) => { fn } reads { ty($ty); };
+    (bad_note $name:ident) => unknown reads { note($name, missing); };
+    (item) => { struct Extra; };
+    (valid) => { fn available() {} };
+}
+"#;
+    // The same rule runs during module collection, lazy member collection and
+    // body lowering. Its item arm is valid Rust but cannot be used in an impl.
+    let source = r#"
+struct Payload;
+struct Host;
+provider::observe!(miss);
+provider::observe!(bad_note field);
+provider::observe!(read $module$Payload);
+provider::observe!(broken $bad_module$Payload);
+provider::observe!(DEEP);
+provider::observe!(valid);
+impl Host {
+    provider::observe!(miss);
+    provider::observe!(bad_note field);
+    provider::observe!(read $member$Payload);
+    provider::observe!(broken $bad_member$Payload);
+    provider::observe!(DEEP);
+    provider::observe!(item);
+    provider::observe!(valid);
+}
+fn caller() {
+    let _ = provider::observe!(miss);
+    let _ = provider::observe!(bad_note field);
+    let _ = provider::observe!(read $body$Payload);
+    let _ = provider::observe!(broken $bad_body$Payload);
+    let _ = provider::observe!(DEEP);
+    $available$available();
+    Host::$method$available();
+}
+"#
+    .replace("DEEP", &format!("{}0{}", "(".repeat(60), ")".repeat(60)));
+    let profile = ProfileTest::start(profile_descriptors(), "def_map.expanders");
+    let fixture = ProjectFixture::build(&function_fixture_spec(rule, &source));
+    fixture.project().inspect(|snapshot| {
+        let editor = EditorQueries {
+            fixture: &fixture,
+            snapshot,
+        };
+        editor.check_definitions(&[
+            ("available", Some("available")),
+            ("method", Some("available")),
+            ("module", Some("Payload")),
+            ("member", Some("Payload")),
+            ("body", Some("Payload")),
+            ("bad_module", Some("Payload")),
+            ("bad_member", Some("Payload")),
+            ("bad_body", Some("Payload")),
+        ]);
+    });
+    let profile = profile.finish();
+    for name in [
+        "no_match",
+        "unknown",
+        "evaluation_failed",
+        "invalid_output",
+        "limit_reached",
+        "expanded",
+    ] {
+        profile.assert_counter_path(&format!("def_map.expanders.{name}"), 3);
+    }
+    profile.assert_counter_path("def_map.expanders.rejected.member", 1);
+}
+
+#[test]
 fn item_macro_reads_follow_the_written_arguments_in_each_scope() {
     let fixture = ProjectFixture::build(&function_fixture_spec(
         r#"

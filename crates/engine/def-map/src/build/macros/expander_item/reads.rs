@@ -27,7 +27,7 @@ impl AnnotatedItemInputs {
         owner: &OwnerSyntax,
         module: ModuleRef,
         call: &ResolvedCall<'_>,
-        forwards_owner: bool,
+        keeps_owner: bool,
         notes: Vec<ExpanderNote>,
         roles: Vec<ExpanderInputRead>,
     ) {
@@ -38,7 +38,7 @@ impl AnnotatedItemInputs {
             input_token: &|token| owner.input_token(token),
         };
         resolver.record_notes(call.definition.def_ref, notes, &mut self.written);
-        let forwards_function = forwards_owner && matches!(owner.item, ast::Item::Fn(_));
+        let keeps_function = keeps_owner && matches!(owner.item, ast::Item::Fn(_));
         let body_expression = |tokens: TopSubtree| ExpanderBodyExpression {
             tokens: tokens.into(),
             site: call.site,
@@ -52,7 +52,7 @@ impl AnnotatedItemInputs {
                     };
                     // In `skip(request)`, verify that `request` names a written parameter first.
                     // A block-local function's parameters can only be found through its body.
-                    if forwards_function && matches!(module.origin, DefMapRef::Body(_)) {
+                    if keeps_function && matches!(module.origin, DefMapRef::Body(_)) {
                         self.expressions.push(body_expression(role.tokens));
                     } else {
                         self.written.reads.push(resolver.read(
@@ -63,7 +63,7 @@ impl AnnotatedItemInputs {
                         ));
                     }
                 }
-                ExpanderInputReadKind::Expr if forwards_function => {
+                ExpanderInputReadKind::Expr if keeps_function => {
                     self.expressions.push(body_expression(role.tokens))
                 }
                 ExpanderInputReadKind::Expr

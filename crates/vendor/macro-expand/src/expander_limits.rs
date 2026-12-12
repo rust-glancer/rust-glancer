@@ -6,6 +6,27 @@ use rg_tt::{
     tt::{Leaf, LitKind, TokenTree},
 };
 
+/// The evaluator needs to distinguish an exhausted budget from a rule that
+/// didn't match, even after a nested matcher has added context to its error.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExpansionLimit {
+    Input,
+    Output,
+    Work,
+}
+
+impl std::fmt::Display for ExpansionLimit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Input => "expander input too large",
+            Self::Output => "expander output too large",
+            Self::Work => "expander work limit exceeded",
+        })
+    }
+}
+
+impl std::error::Error for ExpansionLimit {}
+
 pub(crate) const MAX_WORK: usize = 65_536;
 pub const MAX_DESCENDANT_CALLS: usize = 256;
 pub const MAX_TOKENS: usize = 16_384;

@@ -16,10 +16,13 @@ use rg_tt::{
     tt::{Delimiter, DelimiterKind, Ident, Leaf, Punct, Spacing, TopSubtree, TopSubtreeBuilder},
 };
 
-use self::mbe::{MacroCallStyle, Rule, expander::expand_expander_rule};
 pub use self::{
     builtins::{CfgSelect, CfgSelectArm},
     origin::ExpansionOrigin,
+};
+use self::{
+    expander_limits::ExpansionLimit,
+    mbe::{ExpandErrorKind, MacroCallStyle, Rule, expander::expand_expander_rule},
 };
 
 mod builtins;
@@ -64,7 +67,7 @@ impl ExpanderRule {
     }
 
     pub fn compile(pattern: &TopSubtree, template: &TopSubtree) -> anyhow::Result<Self> {
-        mbe::DeclarativeMacro::single_rule(pattern, template)
+        self::mbe::DeclarativeMacro::single_rule(pattern, template)
             .map(Self)
             .map_err(|error| anyhow::anyhow!("{error}"))
     }
@@ -72,7 +75,10 @@ impl ExpanderRule {
     pub fn expand(&self, args: &TopSubtree, site: Span) -> anyhow::Result<Option<TopSubtree>> {
         expand_expander_rule(&self.0, args, site)
             .map(|value| value.map(|output| output.tokens))
-            .map_err(|error| anyhow::anyhow!("{error}"))
+            .map_err(|error| match &error.inner.1 {
+                ExpandErrorKind::LimitExceeded => ExpansionLimit::Work.into(),
+                _ => anyhow::anyhow!("{error}"),
+            })
     }
 }
 
@@ -82,19 +88,19 @@ impl ExpanderRule {
 /// compiles token trees using the edition carried by each token.
 #[derive(Debug, Clone)]
 pub struct DeclarativeMacro {
-    inner: mbe::DeclarativeMacro,
+    inner: self::mbe::DeclarativeMacro,
 }
 
 impl DeclarativeMacro {
     /// Compiles a `macro_rules!` definition from a stored token tree.
     pub fn from_macro_rules_tokens(body: &TopSubtree) -> Self {
-        let inner = mbe::DeclarativeMacro::parse_macro_rules(body, SyntaxContext::edition);
+        let inner = self::mbe::DeclarativeMacro::parse_macro_rules(body, SyntaxContext::edition);
         Self { inner }
     }
 
     /// Compiles a `macro` definition from stored token trees.
     pub fn from_macro_def_tokens(args: Option<&TopSubtree>, body: &TopSubtree) -> Self {
-        let inner = mbe::DeclarativeMacro::parse_macro2(args, body, SyntaxContext::edition);
+        let inner = self::mbe::DeclarativeMacro::parse_macro2(args, body, SyntaxContext::edition);
         Self { inner }
     }
 
