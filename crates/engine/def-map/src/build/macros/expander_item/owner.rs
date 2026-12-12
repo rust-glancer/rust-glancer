@@ -9,7 +9,7 @@ use rg_parse::{parse_source_file, syntax_edition};
 use rg_source::QueryContext;
 use rg_syntax::{
     AstNode as _, TextRange,
-    ast::{self, HasAttrs as _},
+    ast::{self, HasAttrs as _, HasName as _},
 };
 use rg_text::RustEdition;
 use rg_tt::{
@@ -159,6 +159,36 @@ impl OwnerSyntax {
             | TokenOwner::Declaration(_) => Some(token),
             _ => None,
         }
+    }
+
+    /// Link `skip(request)` to a written parameter, including a name inside `(request, _)`.
+    /// `skip(self)` can link to the receiver. Only record a destination when exactly one
+    /// written binding matches.
+    pub(super) fn parameter(&self, tokens: &TopSubtree) -> Option<(TtSpan, TtSpan)> {
+        let ast::Item::Fn(function) = &self.item else {
+            return None;
+        };
+        let (Some(params), Ok(name)) = (function.param_list(), tokens.iter().expect_ident()) else {
+            return None;
+        };
+        let span = self.input_token(name.span)?;
+        let bindings = params
+            .params()
+            .filter_map(|param| param.pat())
+            .flat_map(|pat| pat.syntax().descendants())
+            .filter_map(ast::IdentPat::cast)
+            .filter_map(|pat| pat.name())
+            .filter(|binding| binding.text().trim_start_matches("r#") == name.sym.as_str());
+        let receiver = params
+            .self_param()
+            .and_then(|param| param.name())
+            .filter(|_| name.sym.as_str() == "self");
+        let mut candidates = bindings.chain(receiver);
+        let (Some(binding), None) = (candidates.next(), candidates.next()) else {
+            return None;
+        };
+        let declaration = self.span(binding.syntax().text_range());
+        Some((span, self.input_token(declaration)?))
     }
 
     /// A template can add `#[observe]` to an item it generates. Navigation for the new call can

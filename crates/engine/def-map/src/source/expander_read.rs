@@ -15,11 +15,7 @@ use rg_syntax::ast;
 use rg_tt::{Span as TtSpan, TopSubtree};
 use wincode::{SchemaRead, SchemaWrite};
 
-use crate::{
-    ExpandedBodyMacro, MacroDefinitionEnv,
-    body_macros::BodyMacroInputSources,
-    macro_copies::{ForwardedMacroInputs, expansion_argument_origin},
-};
+use crate::{ExpandedBodyMacro, MacroDefinitionEnv, body_macros::BodyMacroInputSources};
 
 #[derive(Debug, Clone, PartialEq, Eq, MemorySize, Shrink, SchemaRead, SchemaWrite)]
 pub struct ExpanderRead<S = Span> {
@@ -127,31 +123,6 @@ impl<S> ExpanderInputNote<S> {
 }
 
 impl ExpanderInputNote<ExpanderOrigin> {
-    /// Restore the original token of a forwarded argument, but leave its file
-    /// position for the snapshot in which the editor asks for the note.
-    pub(crate) fn item_notes(
-        module: ModuleRef,
-        site: TtSpan,
-        forwarding: Option<&ForwardedMacroInputs>,
-        definition: LocalDefRef,
-        notes: Vec<ExpanderNote>,
-    ) -> Vec<Self> {
-        let file = FileId::from_raw(site.anchor.file_id.raw_file_id());
-        notes
-            .into_iter()
-            .filter_map(|note| {
-                let token = expansion_argument_origin(site, note.token, forwarding)?;
-                Some(Self::new(
-                    module,
-                    file,
-                    ExpanderOrigin::Token(token),
-                    definition,
-                    note,
-                ))
-            })
-            .collect()
-    }
-
     pub(crate) fn resolve(
         &self,
         db: &QueryContext<'_>,

@@ -19,17 +19,17 @@ use rg_source::QueryContext;
 use super::{
     BangMacroCallState, ItemMacroExpansionId, ItemMacroInvocation, MacroCallOrigin, MacroCallSite,
     cfg_select::SelectedCfgArm,
+    expander_inputs::ItemMacroInputs,
     generated::{GeneratedOrigin, PendingInclude},
     resolve::{ItemMacroCallee, ItemMacroResolver},
 };
 use crate::{
-    CrateResolutionEnv, ExpanderInputNote, MacroDefinitionEnv, MacroSourceFileRequest,
+    CrateResolutionEnv, MacroDefinitionEnv, MacroSourceFileRequest,
     build::{
         MacroSourceFileResolution, MacroSourceFileResolutions, collect::DeclarationCollector,
         crates::CrateBuilder,
     },
     profile::metric,
-    source::expander_read::ExpanderOrigin,
 };
 
 /// Selects which part of the macro worklist one expansion pass should inspect.
@@ -112,10 +112,9 @@ pub(crate) fn apply_expansion_attempts(
     let mut changed = false;
 
     for attempt in attempts {
-        state
-            .generated_items
-            .expander_inputs
-            .record_notes(attempt.notes);
+        attempt
+            .inputs
+            .record_into(&mut state.generated_items.expander_inputs);
         // Only lookup misses need another attempt. Collection failures finish the call too.
         // A deferred include hands its remaining work to source loading, which completes the
         // pending operation before the next scan without resolving this call again.
@@ -225,7 +224,7 @@ pub(crate) fn apply_expansion_attempts(
 
 /// One inspected macro directive and the work or output still to apply.
 pub(crate) struct MacroExpansionAttempt {
-    notes: Vec<ExpanderInputNote<ExpanderOrigin>>,
+    inputs: ItemMacroInputs,
     call_id: ItemMacroExpansionId,
     macro_name: Option<String>,
     origin: GeneratedOrigin,
@@ -344,7 +343,7 @@ impl MacroExpansionAttempt {
     ) -> Self {
         record.record(macro_name.as_deref().unwrap_or("<unknown>"));
         Self {
-            notes: Vec::new(),
+            inputs: ItemMacroInputs::default(),
             call_id,
             macro_name,
             origin: GeneratedOrigin::for_call(call_id, call, None),
@@ -430,18 +429,17 @@ impl MacroExpansionAttempt {
                     call.call_site,
                     Some(state.cfg_evaluator()),
                 );
-                let (syntax, notes) = if let Some(mut result) = expanded {
-                    let notes = ExpanderInputNote::item_notes(
-                        ModuleRef::krate(state.crate_ref, call.module),
-                        call.call_site,
-                        call.forwarding.as_ref(),
-                        definition.def_ref,
-                        mem::take(&mut result.notes),
-                    );
-                    (result.syntax(ExpansionParseKind::Items), notes)
-                } else {
-                    (None, Vec::new())
-                };
+                let (syntax, inputs) = expanded
+                    .map(|result| {
+                        ItemMacroInputs::from_bang(
+                            result,
+                            ModuleRef::krate(state.crate_ref, call.module),
+                            call.call_site,
+                            call.forwarding.as_ref(),
+                            definition.def_ref,
+                        )
+                    })
+                    .unwrap_or_default();
                 let mut attempt = Self::new(
                     call_id,
                     call,
@@ -452,7 +450,7 @@ impl MacroExpansionAttempt {
                     ),
                     MacroExpansionAttemptRecord::Expander,
                 );
-                attempt.notes = notes;
+                attempt.inputs = inputs;
                 attempt.origin.dollar_crate = Some(definition.data.dollar_crate);
                 Ok(attempt)
             }

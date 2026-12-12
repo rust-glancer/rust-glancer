@@ -16,7 +16,7 @@ use rg_tt::Span as TtSpan;
 use super::{
     calls::{ExpanderCalls, ResolvedCall},
     owner::OwnerSyntax,
-    reads::ItemInputSources,
+    reads::AnnotatedItemInputs,
 };
 use crate::{
     DefMapQuery, DefMapSource, FunctionAttributeInputs, GeneratedItemStore, ItemSource,
@@ -28,7 +28,7 @@ use crate::{
 pub(crate) struct ExpanderEvaluation {
     pub(crate) additions: Vec<Contribution>,
     pub(crate) replacement: Option<Contribution>,
-    inputs: ItemInputSources,
+    inputs: AnnotatedItemInputs,
     rename_protected_span: Option<TtSpan>,
     /// A missing name may resolve on retry. Other macros may still contribute usable output.
     pub(crate) has_unresolved_names: bool,
@@ -201,15 +201,16 @@ impl ExpanderEvaluation {
     fn accept(
         &mut self,
         owner: &OwnerSyntax,
-        mut expansion: ExpanderOutput,
+        expansion: ExpanderOutput,
         call: &ResolvedCall<'_>,
         module: ModuleRef,
     ) {
-        let notes = mem::take(&mut expansion.notes);
-        let roles = mem::take(&mut expansion.reads);
         let forwards_owner = expansion.forwards_owner;
-        if !forwards_owner {
-            let Some(syntax) = expansion.syntax(ExpansionParseKind::Items) else {
+        let (notes, roles) = if forwards_owner {
+            (expansion.notes, expansion.reads)
+        } else {
+            let expansion = expansion.parse(ExpansionParseKind::Items);
+            let Some(ExpanderResult::Rust(syntax)) = expansion.output else {
                 return;
             };
             // A rule can copy a field into a getter while omitting other uses of the field.
@@ -229,7 +230,8 @@ impl ExpanderEvaluation {
             } else {
                 self.additions.push(contribution);
             }
-        }
+            (expansion.notes, expansion.reads)
+        };
 
         self.inputs
             .record_expansion(owner, module, call, forwards_owner, notes, roles)
@@ -256,9 +258,7 @@ impl ExpanderEvaluation {
                 .expander_inputs
                 .record_rename_protection(source.file_id, site);
         }
-        let inputs = &mut store.expander_inputs;
-        inputs.record_reads(self.inputs.reads.drain(..));
-        inputs.record_notes(self.inputs.notes.drain(..));
+        mem::take(&mut self.inputs.written).record_into(&mut store.expander_inputs);
     }
 
     /// Collect editor inputs for a function declared inside another body. Its attribute can
@@ -302,7 +302,7 @@ impl ExpanderEvaluation {
             }
         }
         let mut notes = Vec::new();
-        for note in result.inputs.notes {
+        for note in result.inputs.written.notes {
             notes.extend(note.resolve(db)?);
         }
         Ok(FunctionAttributeInputs { expressions, notes })

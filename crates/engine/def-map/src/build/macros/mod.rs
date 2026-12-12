@@ -47,6 +47,7 @@ mod attempts;
 mod builtin_derive;
 mod cfg_select;
 mod expand;
+mod expander_inputs;
 mod expander_item;
 mod generated;
 mod generated_tree;

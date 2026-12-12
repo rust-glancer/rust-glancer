@@ -1,12 +1,13 @@
 use std::fs;
 
 use rg_analysis::{CompletionQuery, HoverInfo, NavigationTarget, ReferenceQuery};
+use rg_ir_model::Span;
 use rg_profile::test_support::ProfileTest;
 use rg_source::CapturedSource;
 use rg_std::CancellationToken;
-use test_fixture::testonly::MarkedText;
+use test_fixture::{fixture_crate_with_markers, testonly::MarkedText};
 
-use super::{attribute_fixture_spec, function_fixture_spec};
+use super::{attribute_fixture_spec, function_fixture_spec, utils::project_with_bundled_expander};
 use crate::{
     FileContext, ProjectSnapshot, SavedFileChange, profile_descriptors,
     testonly::{ProjectFixture, ProjectSourceFixture},
@@ -783,4 +784,196 @@ provider::bind!(decl help);
         .apply_changes([SavedFileChange::fs_path(&path)])
         .unwrap();
     project.inspect(|snapshot| check(snapshot, &changed, "value: u32"));
+}
+
+#[test]
+fn item_macro_reads_follow_the_written_arguments_in_each_scope() {
+    let fixture = ProjectFixture::build(&function_fixture_spec(
+        r#"
+macro_rules! observe {
+    (make $name:ident, $ty:ty, $value:expr, $flag:ident) => { fn $name() {} }
+        reads { ty($ty); expr($value); note($flag, option); };
+    (only $ty:ty) => unknown reads { ty($ty); };
+    (copy $ty:ty) => { fn copied(_: $ty) {} } reads { ty($ty); };
+    (path $lit:literal) => {} reads { path_in_string($lit, module); };
+    (factory $lit:literal) => unknown reads { path_in_string($lit, value); };
+    (input $expr:expr) => unknown reads { expr($expr); };
+}
+"#,
+        r#"
+struct $decl$Payload { value: usize }
+impl $impl_type$Payload {
+    fn new() -> $return_type$Payload { loop {} }
+}
+const DEFAULT: usize = 1;
+mod codec {}
+struct Host;
+
+macro_rules! pass {
+    ($input:ident) => { provider::observe!(only $input); };
+}
+
+provider::observe!(make build, $module$Payload, $value$DEFAULT, $note$flag);
+provider::observe!(copy $copied$Payload);
+provider::observe!(path "crate::$path$codec");
+provider::observe!(factory "crate::$receiver$Payload::$factory$new");
+provider::observe!(input $record$Payload { value: 1 });
+pass!($forwarded$Payload);
+
+impl Host {
+    provider::observe!(make create, $member$Payload, $member_value$DEFAULT, $member_note$flag);
+    pass!($member_forwarded$Payload);
+}
+
+fn use_it() {
+    $build$build();
+    Host::$create$create();
+    let _ = provider::observe!(only $body$Payload);
+}
+"#,
+    ));
+
+    fixture.project().inspect(|snapshot| {
+        let editor = EditorQueries {
+            fixture: &fixture,
+            snapshot,
+        };
+        editor.check_definitions(&[
+            ("build", Some("build")),
+            ("create", Some("create")),
+            ("value", Some("DEFAULT")),
+            ("member_value", Some("DEFAULT")),
+            ("path", Some("codec")),
+            ("factory", Some("new")),
+        ]);
+        for marker in ["note", "member_note"] {
+            let hover = editor.hover_at(marker).expect("option documentation");
+            assert!(
+                hover
+                    .blocks
+                    .iter()
+                    .any(|block| block.docs.as_deref() == Some("First description.")),
+                "{marker}: {hover:?}"
+            );
+        }
+
+        // A copied type and an explicit read describe the same written occurrence.
+        let uses = [
+            "impl_type",
+            "return_type",
+            "module",
+            "copied",
+            "receiver",
+            "record",
+            "forwarded",
+            "member",
+            "member_forwarded",
+            "body",
+        ];
+        let (context, declaration) = editor.position("decl");
+        let references = snapshot
+            .analysis()
+            .references(
+                context.crate_ref,
+                context.file,
+                declaration,
+                ReferenceQuery::find_references(&[context.crate_ref], false),
+            )
+            .unwrap();
+        let mut actual: Vec<_> = references.iter().map(|r| r.span.start).collect();
+        actual.sort_unstable();
+        let mut expected = uses.map(|marker| editor.position(marker).1);
+        expected.sort_unstable();
+        assert_eq!(actual, expected);
+        for marker in uses {
+            editor.check_definitions(&[(marker, Some("Payload"))]);
+        }
+    });
+}
+
+#[test]
+fn bundled_time_macro_keeps_the_format_reference_when_generating_a_module() {
+    let (fixture, markers) = fixture_crate_with_markers(include_str!("time.fixture"));
+    let fixture = fixture.with_fake_sysroot();
+    let project = project_with_bundled_expander(&fixture, "time-macros");
+    let path = fixture.path("src/lib.rs");
+    let check = |snapshot: ProjectSnapshot<'_>, shift: u32| {
+        let context = snapshot.file_context_for_path(&path).unwrap().unwrap();
+        let analysis = snapshot.analysis();
+        let offset = |marker| markers.position(marker).offset + shift;
+        let definition = |marker| {
+            analysis
+                .goto_definition(context.crate_ref, context.file, offset(marker))
+                .unwrap()
+        };
+        assert_eq!(definition("generated")[0].name, "serialize");
+        let declaration = offset("decl");
+        let read = offset("read");
+        let targets = definition("read");
+        assert_eq!(targets.len(), 1);
+        let format_span = |start| Span {
+            start,
+            end: start + "FORMAT".len() as u32,
+        };
+        assert_eq!(targets[0].file_id, context.file);
+        assert_eq!(targets[0].span, Some(format_span(declaration)));
+        let hover = analysis
+            .hover(context.crate_ref, context.file, read)
+            .unwrap()
+            .unwrap();
+        assert!(
+            hover.blocks.iter().any(|block| block
+                .signature
+                .as_deref()
+                .is_some_and(|s| s.contains("const FORMAT:"))),
+            "{hover:?}"
+        );
+        let references = analysis
+            .references(
+                context.crate_ref,
+                context.file,
+                declaration,
+                ReferenceQuery::find_references(&[context.crate_ref], false),
+            )
+            .unwrap();
+        assert_eq!(references.len(), 1);
+        assert_eq!(references[0].file_id, context.file);
+        assert_eq!(references[0].span, format_span(read));
+
+        // A rename may decline when a macro's use cannot be verified. A successful
+        // rename must update the invocation even though the output omits FORMAT.
+        if let Some(rename) = analysis
+            .rename(
+                context.crate_ref,
+                context.file,
+                declaration,
+                "NEW_FORMAT",
+                ReferenceQuery::find_references(&[context.crate_ref], true),
+            )
+            .unwrap()
+        {
+            let mut edits = rename.edits;
+            edits.sort_by_key(|edit| edit.span.start);
+            assert_eq!(edits.len(), 2);
+            for (edit, start) in edits.iter().zip([declaration, read]) {
+                assert_eq!(edit.file_id, context.file);
+                assert_eq!(edit.span, format_span(start));
+                assert_eq!(edit.old_text, "FORMAT");
+                assert_eq!(edit.new_text, "NEW_FORMAT");
+            }
+        }
+    };
+    project.inspect(|snapshot| check(snapshot, 0));
+    let prefix = "// Move both ends of the reference.\n";
+    let moved = format!("{prefix}{}", fs::read_to_string(&path).unwrap());
+    project
+        .with_editor_snapshot(
+            &[CapturedSource::new(&path, moved).unwrap()],
+            CancellationToken::new(),
+            |snapshot| {
+                check(snapshot, prefix.len() as u32);
+                Ok(())
+            },
+        )
+        .unwrap();
 }

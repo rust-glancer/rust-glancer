@@ -3,8 +3,6 @@
 //! `opaque(Row)` as the type `Row`. An `expr(...)` or `ty(...)` read is analyzed
 //! alongside the result using the caller's locals and imports.
 
-use std::mem;
-
 use anyhow::Result;
 use rg_cfg_eval::CfgEvaluator;
 use rg_macro_expand::{
@@ -34,13 +32,15 @@ pub struct ExpanderBodySyntax {
 
 impl ExpanderBodySyntax {
     pub(crate) fn from_expansion(
-        mut expanded: ExpanderOutput,
+        expanded: ExpanderOutput,
         site: Span,
         position: ExpansionParseKind,
     ) -> Option<Self> {
+        let expanded = expanded.parse(position);
+        let output = expanded.output?;
         let reads = expanded
             .reads
-            .drain(..)
+            .into_iter()
             .filter_map(|role| Self::read_tokens(role, site))
             .map(|tokens| {
                 let syntax =
@@ -48,12 +48,10 @@ impl ExpanderBodySyntax {
                 syntax.parse.parse_errors().is_empty().then_some(syntax)
             })
             .collect::<Option<Vec<_>>>()?;
-        let notes = mem::take(&mut expanded.notes);
-        let output = expanded.output.parse(position)?;
         Some(Self {
             output,
             reads,
-            notes,
+            notes: expanded.notes,
         })
     }
 
@@ -128,7 +126,12 @@ impl ExpanderBodySyntax {
                 tree.close(site);
                 tree.build()
             }
-            _ => return None,
+            // These reads require a declaration or a path inside a literal. Neither
+            // has a body expression to lower.
+            ExpanderInputReadKind::Parameter
+            | ExpanderInputReadKind::ModulePath
+            | ExpanderInputReadKind::TypePath
+            | ExpanderInputReadKind::ValuePath => return None,
         })
     }
 }

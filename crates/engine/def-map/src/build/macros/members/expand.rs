@@ -1,4 +1,4 @@
-use std::{collections::HashSet, mem, rc::Rc};
+use std::{collections::HashSet, rc::Rc};
 
 use rg_cfg_eval::CfgEvaluator;
 use rg_ir_model::{CrateRef, FileId, ModuleRef, Path};
@@ -19,11 +19,12 @@ use rg_workspace::{CrateConfig, PackageInput};
 
 use super::{AssociatedItemInput, AssociatedItemSource, ExpandedAssociatedItems};
 use crate::{
-    CrateResolutionEnv, ExpanderInputNote, GeneratedItemStore, GeneratedSourceStore,
-    GeneratedSourceStoreId, ItemSource, ItemSourceKind, MacroDefinitionEnv, NameResolver,
+    CrateResolutionEnv, GeneratedItemStore, GeneratedSourceStore, GeneratedSourceStoreId,
+    ItemSource, ItemSourceKind, MacroDefinitionEnv, NameResolver,
     build::macros::{
         ExpanderEvaluation, ItemOrder, MAX_MACRO_EXPANSION_DEPTH, MacroScopeData, OwnerSyntax,
         cfg_select::SelectedCfgArm,
+        expander_inputs::ItemMacroInputs,
         generated_tree::GeneratedSourceLowering,
         resolve::{ItemMacroCallee, ItemMacroResolver},
     },
@@ -217,7 +218,12 @@ impl<E: CrateResolutionEnv + MacroDefinitionEnv> MemberExpansionBuilder<'_, '_, 
                     self.items.push((member.source, member.item));
                 }
                 ItemKind::MacroCall(call) => {
-                    let expansion = self.expand_macro(&member, call)?;
+                    // Both the rule's reads and the generated members can refer to arguments
+                    // passed through a parent expansion.
+                    let forwarding = call.input.as_ref().and_then(|input| {
+                        ForwardedMacroInputs::new(member.source, self.krate, &input.forwarded)
+                    });
+                    let expansion = self.expand_macro(&member, call, forwarding.as_ref())?;
                     if matches!(member.source.kind, ItemSourceKind::ItemTree(_))
                         && !matches!(
                             expansion,
@@ -231,7 +237,7 @@ impl<E: CrateResolutionEnv + MacroDefinitionEnv> MemberExpansionBuilder<'_, '_, 
                         self.generated.record_unverified_call(input.call_site);
                     }
                     if let Some(expansion) = expansion {
-                        self.enqueue_expansion(&member, Some(call), expansion)?;
+                        self.enqueue_expansion(&member, forwarding.as_ref(), expansion)?;
                     }
                 }
                 _ => {}
@@ -333,6 +339,7 @@ impl<E: CrateResolutionEnv + MacroDefinitionEnv> MemberExpansionBuilder<'_, '_, 
         &mut self,
         member: &PendingMember,
         call: &'call MacroCallItem,
+        forwarding: Option<&ForwardedMacroInputs>,
     ) -> anyhow::Result<Option<MemberExpansion<'call>>> {
         let Some(input) = &call.input else {
             return Ok(None);
@@ -388,27 +395,24 @@ impl<E: CrateResolutionEnv + MacroDefinitionEnv> MemberExpansionBuilder<'_, '_, 
                 }));
             }
             ItemMacroCallee::ProcExpander(rule) => {
-                let Some(mut expansion) = member_macro_runtime(self.db, self.krate)?
-                    .expand_proc_macro(
-                        definition.def_ref,
-                        &rule,
-                        ExpanderInput::Function(args),
-                        input.call_site,
-                        Some(self.cfg),
-                    )
-                else {
+                let Some(expansion) = member_macro_runtime(self.db, self.krate)?.expand_proc_macro(
+                    definition.def_ref,
+                    &rule,
+                    ExpanderInput::Function(args),
+                    input.call_site,
+                    Some(self.cfg),
+                ) else {
                     return Ok(None);
                 };
-                self.generated
-                    .expander_inputs
-                    .record_notes(ExpanderInputNote::item_notes(
-                        ModuleRef::krate(self.krate, self.input.module),
-                        input.call_site,
-                        None,
-                        definition.def_ref,
-                        mem::take(&mut expansion.notes),
-                    ));
-                expansion.syntax(ExpansionParseKind::Items)
+                let (syntax, inputs) = ItemMacroInputs::from_bang(
+                    expansion,
+                    ModuleRef::krate(self.krate, self.input.module),
+                    input.call_site,
+                    forwarding,
+                    definition.def_ref,
+                );
+                inputs.record_into(&mut self.generated.expander_inputs);
+                syntax
             }
             ItemMacroCallee::Declarative(declarative) => member_macro_runtime(self.db, self.krate)?
                 .expand(MacroExpansionRequest {
@@ -460,7 +464,7 @@ impl<E: CrateResolutionEnv + MacroDefinitionEnv> MemberExpansionBuilder<'_, '_, 
     fn enqueue_expansion(
         &mut self,
         parent: &PendingMember,
-        call: Option<&MacroCallItem>,
+        forwarding: Option<&ForwardedMacroInputs>,
         expansion: MemberExpansion<'_>,
     ) -> anyhow::Result<()> {
         match expansion {
@@ -521,9 +525,6 @@ impl<E: CrateResolutionEnv + MacroDefinitionEnv> MemberExpansionBuilder<'_, '_, 
                 dollar_crate,
             } => {
                 let expansion_origin = syntax.origin;
-                let forwarding = call.and_then(|call| call.input.as_ref()).and_then(|input| {
-                    ForwardedMacroInputs::new(parent.source, self.krate, &input.forwarded)
-                });
                 let data = GeneratedSourceLowering::lower(
                     parent.origin_source,
                     parent.source.file_id,
@@ -531,7 +532,7 @@ impl<E: CrateResolutionEnv + MacroDefinitionEnv> MemberExpansionBuilder<'_, '_, 
                     macro_input_span,
                     dollar_crate,
                     syntax,
-                    forwarding.as_ref(),
+                    forwarding,
                 )?;
                 let source_id = self.generated.alloc_source(data);
                 let data = self

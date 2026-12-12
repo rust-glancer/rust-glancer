@@ -185,8 +185,8 @@ impl TestCase<'_> {
             };
             let checks_opaque = self.table.get("opaque").and_then(Item::as_bool) == Some(true);
             let output = result
-                .output
                 .parse(kind)
+                .output
                 .context("invalid expander output")?;
             let syntax = match (output, checks_opaque) {
                 (ExpanderResult::Rust(syntax), false) | (ExpanderResult::Opaque(syntax), true) => {

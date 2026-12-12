@@ -70,13 +70,49 @@ impl<'a> ExpanderInput<'a> {
 /// What a matched rule tells the editor about this invocation. The result, the
 /// input to analyze, and help attached to individual tokens are separate. A rule
 /// can attach a note to a SQL string when it only supplies a return type.
-pub struct ExpanderOutput {
-    pub output: ExpanderResult<TopSubtree>,
+pub struct ExpanderOutput<T = ExpanderResult<TopSubtree>> {
+    pub output: T,
     pub reads: Vec<ExpanderInputRead>,
     pub notes: Vec<ExpanderNote>,
     /// An attribute arm that returns its captured item unchanged can leave the original
     /// declaration in place. This keeps its parameters and body in their written scopes.
     pub forwards_owner: bool,
+}
+
+impl ExpanderOutput {
+    /// Only the result depends on the call position. Keep the input reads and notes
+    /// even when the template cannot be parsed there. A matched `unknown` arm is
+    /// distinguishable from a malformed template and from an unmatched invocation.
+    pub fn parse(
+        self,
+        position: ExpansionParseKind,
+    ) -> ExpanderOutput<Option<ExpanderResult<ExpansionSyntax>>> {
+        let parse = |tokens, kind| {
+            let syntax = ExpansionOrigin::ProcExpander.parse(tokens, kind)?;
+            syntax.parse.parse_errors().is_empty().then_some(syntax)
+        };
+        let output = match self.output {
+            ExpanderResult::Rust(tokens) => parse(tokens, position).map(ExpanderResult::Rust),
+            // A call to a rule with `opaque(Row)` produces a value with type `Row`.
+            // The value can also be used as a statement, as in `make_row!();`.
+            ExpanderResult::Opaque(tokens)
+                if matches!(
+                    position,
+                    ExpansionParseKind::Expr | ExpansionParseKind::Statements
+                ) =>
+            {
+                parse(tokens, ExpansionParseKind::Type).map(ExpanderResult::Opaque)
+            }
+            ExpanderResult::Opaque(_) => None,
+            ExpanderResult::Unknown => Some(ExpanderResult::Unknown),
+        };
+        ExpanderOutput {
+            output,
+            reads: self.reads,
+            notes: self.notes,
+            forwards_owner: self.forwards_owner,
+        }
+    }
 }
 
 /// What the rule supplies in place of the macro call.
@@ -88,45 +124,6 @@ pub enum ExpanderResult<T> {
     Opaque(T),
     /// A matched rule that only describes reads or notes.
     Unknown,
-}
-
-impl ExpanderResult<TopSubtree> {
-    pub(crate) fn parse(
-        self,
-        position: ExpansionParseKind,
-    ) -> Option<ExpanderResult<ExpansionSyntax>> {
-        let parse = |tokens, kind| {
-            let syntax = ExpansionOrigin::ProcExpander.parse(tokens, kind)?;
-            syntax.parse.parse_errors().is_empty().then_some(syntax)
-        };
-        match self {
-            Self::Rust(tokens) => parse(tokens, position).map(ExpanderResult::Rust),
-            Self::Opaque(tokens) => {
-                // A call to a rule with `opaque(Row)` produces a value with type `Row`.
-                // The value can also be used as a statement, as in `make_row!();`.
-                if !matches!(
-                    position,
-                    ExpansionParseKind::Expr | ExpansionParseKind::Statements
-                ) {
-                    return None;
-                }
-                parse(tokens, ExpansionParseKind::Type).map(ExpanderResult::Opaque)
-            }
-            Self::Unknown => Some(ExpanderResult::Unknown),
-        }
-    }
-}
-
-impl ExpanderOutput {
-    /// Parse the generated Rust in the position of the call, for example as items
-    /// or an expression. The whole output must parse. Generated items must also
-    /// be self-contained, so an out-of-line module such as `mod child;` is rejected.
-    pub fn syntax(self, kind: ExpansionParseKind) -> Option<ExpansionSyntax> {
-        match self.output.parse(kind)? {
-            ExpanderResult::Rust(syntax) => Some(syntax),
-            ExpanderResult::Opaque(_) | ExpanderResult::Unknown => None,
-        }
-    }
 }
 
 /// The compiled expander for one macro export. It keeps the arms in source order

@@ -4,7 +4,7 @@ use rg_macro_expand::ExpansionParseKind;
 use rg_syntax::{AstNode as _, ast, ast::HasName as _};
 
 use super::utils::{ExpanderFixture, Invocation};
-use crate::ExpanderOutput;
+use crate::{ExpanderOutput, ExpanderResult};
 
 const INCOMPLETE: &str = "required option scan is incomplete";
 
@@ -29,9 +29,11 @@ fn expand(template: &str, args: &str) -> Result<ExpanderOutput> {
 fn check_function(template: &str, args: &str, expected: Result<Option<&str>, &str>) {
     let actual = expand(template, args)
         .map(|expansion| {
-            let syntax = expansion
-                .syntax(ExpansionParseKind::Items)
-                .expect("the template must produce Rust items");
+            let Some(ExpanderResult::Rust(syntax)) =
+                expansion.parse(ExpansionParseKind::Items).output
+            else {
+                panic!("the template must produce Rust items");
+            };
             syntax
                 .parse
                 .syntax_node()
