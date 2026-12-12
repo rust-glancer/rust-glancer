@@ -12,8 +12,8 @@
 use std::{mem, sync::Arc};
 
 use anyhow::Result;
-use rg_ir_model::{CrateRef, ModuleId, ModuleRef, ProcMacroKind};
-use rg_item_tree::{ItemKind, ItemNode, ItemTreeRef};
+use rg_ir_model::{CrateRef, ModuleId, ModuleRef};
+use rg_item_tree::{ItemNode, ItemTreeRef};
 use rg_macro_runtime::MacroExpansionRuntime;
 use rg_parse::ModuleFileContext;
 use rg_source::QueryContext;
@@ -58,9 +58,9 @@ impl ExpanderItems {
         if !self.may_have_expanders {
             return None;
         }
-        if item.has_macro_attribute {
+        if !item.macro_attributes.is_empty() {
             Some(ExpanderItemKind::Attribute)
-        } else if item.has_derive_calls() {
+        } else if !item.derive_calls().is_empty() {
             Some(ExpanderItemKind::Derive)
         } else {
             None
@@ -122,38 +122,11 @@ impl ExpanderItem {
         let module = ModuleRef::krate(state.crate_ref, self.module);
         let cfg = state.cfg_evaluator();
 
-        // Derive-only owners are already in scope. Their lowered declaration already lists the
-        // derive paths, so check for an active rule before reopening the item's syntax. Remember
-        // missing names even when no derive can run yet.
-        if self.kind == ExpanderItemKind::Derive {
-            let calls = match &node.kind {
-                ItemKind::Struct(item) => &item.derives.calls,
-                ItemKind::Enum(item) => &item.derives.calls,
-                _ => return Ok(ExpanderEvaluation::default()),
-            };
-            let mut has_expander = false;
-            let mut evaluation = ExpanderEvaluation::default();
-            for call in calls {
-                if call
-                    .predicate
-                    .as_ref()
-                    .is_some_and(|p| !cfg.is_predicate_enabled(p))
-                {
-                    continue;
-                }
-                if let Some(def) =
-                    NameResolver::new(&env).attribute_definition(module, &call.path)?
-                {
-                    has_expander |= def
-                        .expander_definition(db)?
-                        .is_some_and(|m| m.kind == ProcMacroKind::Derive);
-                } else {
-                    evaluation.has_unresolved_names = true;
-                }
-            }
-            if !has_expander {
-                return Ok(evaluation);
-            }
+        let resolver = NameResolver::new(&env);
+        if let Some(evaluation) = ExpanderEvaluation::without_rule(node, db, cfg, |path| {
+            Ok(resolver.attribute_definition(module, path)?)
+        })? {
+            return Ok(evaluation);
         }
 
         let generated = match self.source.kind {
@@ -181,7 +154,7 @@ impl ExpanderItem {
             self.kind == ExpanderItemKind::Attribute,
             db,
             cfg,
-            |path| Ok(NameResolver::new(&env).attribute_definition(module, path)?),
+            |path| Ok(resolver.attribute_definition(module, path)?),
             |id, expander, input, site| {
                 runtime.expand_proc_macro(id, expander, input, site, Some(cfg))
             },

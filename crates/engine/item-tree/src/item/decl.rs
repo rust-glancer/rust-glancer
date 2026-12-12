@@ -323,6 +323,7 @@ pub struct StructItem {
 pub struct UnionItem {
     pub generics: GenericParams,
     pub fields: Vec<FieldItem>,
+    pub derives: DeriveAttrs,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, SchemaRead, SchemaWrite, MemorySize, Shrink)]

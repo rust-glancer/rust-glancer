@@ -19,7 +19,7 @@ use super::{
     AttributeExpression, ExpanderInputNote, ExpanderRead, GeneratedBodySyntax,
     GeneratedItemExpansion, GeneratedItemRef, GeneratedSourceId, GeneratedSourceStoreId,
     ItemMacroCopySource, ItemSource,
-    expander_read::{ExpanderBodyExpression, ExpanderInputSources},
+    expander_read::{ExpanderBodyExpression, ExpanderInputLocations, ExpanderInputSources},
     expansion::SavedItemExpansion,
 };
 
@@ -315,7 +315,10 @@ impl GeneratedSourceStore {
         let Some(output) = &self.expander_inputs else {
             return Ok(false);
         };
-        Ok(output.value_ref(db)?.covers_rename_edit(file, edit))
+        Ok(
+            ExpanderInputLocations::resolve(db, output.clone(), Some(file))?
+                .covers_rename_edit(edit),
+        )
     }
 
     pub fn expander_body_expressions(
@@ -351,7 +354,7 @@ impl GeneratedSourceStore {
         let Some(inputs) = &self.expander_inputs else {
             return Ok(&[]);
         };
-        Ok(inputs.value_ref(db)?.notes_at(file, offset))
+        Ok(ExpanderInputLocations::resolve(db, inputs.clone(), Some(file))?.notes_at(offset))
     }
 
     pub fn expander_reads<'db>(
@@ -362,7 +365,7 @@ impl GeneratedSourceStore {
         let Some(output) = &self.expander_inputs else {
             return Ok(&[]);
         };
-        Ok(output.value_ref(db)?.reads(file))
+        Ok(&ExpanderInputLocations::resolve(db, output.clone(), file)?.reads)
     }
 
     pub fn macro_copy_sources<'db>(

@@ -1,5 +1,5 @@
-use rg_cfg_eval::CfgExpr;
-use rg_ir_model::{FileId, SourceId};
+use rg_cfg_eval::{CfgExpr, CfgPredicate};
+use rg_ir_model::{FileId, Path, SourceId};
 use rg_std::{MemorySize, Shrink};
 use rg_text::Name;
 use wincode::{SchemaRead, SchemaWrite};
@@ -77,6 +77,14 @@ pub struct ItemTreeRef {
     pub item: ItemTreeId,
 }
 
+/// An attribute whose name may resolve to a macro. Its arguments stay in the
+/// source until an active rule actually needs them.
+#[derive(Debug, Clone, PartialEq, Eq, SchemaRead, SchemaWrite, MemorySize, Shrink)]
+pub struct MacroAttribute {
+    pub path: Path,
+    pub predicate: Option<CfgPredicate>,
+}
+
 /// AST-independent item-tree node used by later lowering stages.
 #[derive(Debug, Clone, PartialEq, Eq, SchemaRead, SchemaWrite, MemorySize, Shrink)]
 pub struct ItemNode {
@@ -88,8 +96,7 @@ pub struct ItemNode {
     pub visibility: VisibilityLevel,
     /// Target-dependent cfg gates attached to the item.
     pub cfg: CfgExpr,
-    /// A possibly active attribute needs macro-namespace lookup before publishing this owner.
-    pub has_macro_attribute: bool,
+    pub macro_attributes: Vec<MacroAttribute>,
     /// Recognized compiler identity from a language-item or diagnostic-item attribute.
     pub lang_item: Option<LangItem>,
     /// User-facing documentation lowered from doc comments or `#[doc = "..."]`.
@@ -103,11 +110,12 @@ pub struct ItemNode {
 }
 
 impl ItemNode {
-    pub fn has_derive_calls(&self) -> bool {
+    pub fn derive_calls(&self) -> &[DeriveMacroCall] {
         match &self.kind {
-            ItemKind::Struct(item) => !item.derives.calls.is_empty(),
-            ItemKind::Enum(item) => !item.derives.calls.is_empty(),
-            _ => false,
+            ItemKind::Struct(item) => &item.derives.calls,
+            ItemKind::Enum(item) => &item.derives.calls,
+            ItemKind::Union(item) => &item.derives.calls,
+            _ => &[],
         }
     }
 
@@ -127,7 +135,7 @@ impl ItemNode {
             name_location,
             visibility,
             cfg: CfgExpr::default(),
-            has_macro_attribute: false,
+            macro_attributes: Vec::new(),
             lang_item: None,
             docs,
             user_facing_attrs: UserFacingAttrs::default(),

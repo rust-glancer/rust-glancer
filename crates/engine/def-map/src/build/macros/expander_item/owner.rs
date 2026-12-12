@@ -2,10 +2,10 @@ use std::collections::HashSet;
 
 use anyhow::Result;
 use rg_cfg_eval::CfgEvaluator;
-use rg_ir_model::{BodySource, CrateRef, FileId, PackageSlot, SourceId, Span};
-use rg_item_tree::file_declaration_sources;
+use rg_ir_model::{BodySource, CrateRef, FileId, SourceId};
+use rg_item_tree::expander_input;
 use rg_macro_runtime::{ExpansionParseKind, ExpansionSyntax, expander_limits};
-use rg_parse::{source_syntax, syntax_edition};
+use rg_parse::{parse_source_file, syntax_edition};
 use rg_source::QueryContext;
 use rg_syntax::{
     AstNode as _, TextRange,
@@ -23,8 +23,8 @@ use rg_tt::{
 
 use crate::{ItemSource, ItemSourceKind, source::GeneratedItemExpansion};
 
-/// How a range from the item's syntax becomes an input span. Written ranges are already
-/// in the file. Generated ranges need the span map from the expansion that produced the item.
+/// A written item has its own input coordinates. Generated ranges need the span
+/// map from the expansion that produced the item.
 enum OwnerOrigin {
     Written(ExpanderInputSource),
     Generated {
@@ -52,7 +52,7 @@ impl OwnerSyntax {
         Self {
             item: ast::Item::Fn(function),
             file: source.file_id,
-            origin: OwnerOrigin::Written(ExpanderInputSource::new(
+            origin: OwnerOrigin::Written(ExpanderInputSource::local_function(
                 krate.package.0 as u32,
                 source.file_id.as_raw(),
                 source.span.start,
@@ -61,9 +61,8 @@ impl OwnerSyntax {
         }
     }
 
-    /// Reopen the item that needs expansion. A written item's range comes from the current
-    /// query's source table. A generated item's range comes from the saved expansion, which
-    /// we reparse with its token origins intact.
+    /// Parse just the written item so its offsets start at zero. A generated
+    /// item instead belongs to a saved expansion with its own token origins.
     pub(crate) fn open(
         source: ItemSource,
         location: SourceId,
@@ -75,18 +74,18 @@ impl OwnerSyntax {
         let file = source.file_id;
         let (root, range, origin) = match source.kind {
             ItemSourceKind::ItemTree(_) => {
-                let positions = file_declaration_sources(db, krate.package, file)?;
-                let Some(range) = positions.get(location).copied() else {
+                let Some(text) = expander_input(db, krate.package, file, location)? else {
                     return Ok(None);
                 };
-                let parse = source_syntax(db, file, edition)?;
+                let root = parse_source_file(text, edition).syntax_node();
                 let factory = ExpanderInputSource::new(
                     krate.package.0 as u32,
                     file.as_raw(),
                     location.owner,
                     syntax_edition(edition),
                 );
-                (parse.syntax_node(), range, OwnerOrigin::Written(factory))
+                let range = root.text_range();
+                (root, range, OwnerOrigin::Written(factory))
             }
             ItemSourceKind::Generated(item) => {
                 let Some(expansion) = generated else {
@@ -110,7 +109,7 @@ impl OwnerSyntax {
                     .unwrap_or(spans);
                 (
                     parse.syntax_node(),
-                    *range,
+                    TextRange::new(range.start.into(), range.end.into()),
                     OwnerOrigin::Generated {
                         spans,
                         fallback: expansion.syntax.call_site,
@@ -120,7 +119,6 @@ impl OwnerSyntax {
             }
             _ => return Ok(None),
         };
-        let range = TextRange::new(range.start.into(), range.end.into());
         if !root.text_range().contains_range(range) {
             return Ok(None);
         }
@@ -149,26 +147,18 @@ impl OwnerSyntax {
         }
     }
 
-    /// Find the byte range of a real input token in the owner's file. Expander input spans
-    /// carry the byte range directly. A span that names a declaration occurrence needs a
-    /// lookup in the file's source table.
-    pub(super) fn physical_token(
-        &self,
-        token: TtSpan,
-        db: &QueryContext<'_>,
-    ) -> Result<Option<Span>> {
+    /// Keep the origin until the editor asks for its location in a particular snapshot.
+    pub(super) fn input_token(&self, token: TtSpan) -> Option<TtSpan> {
         let file = FileId::from_raw(token.anchor.file_id.raw_file_id());
         if file != self.file || token.origins.last().is_none() {
-            return Ok(None);
+            return None;
         }
-        Ok(match token.anchor.owner {
-            TokenOwner::ExpanderInput(_) => token.expander_input_range().map(Span::from_text_range),
-            TokenOwner::Declaration(_) => {
-                file_declaration_sources(db, PackageSlot(token.anchor.package as usize), file)?
-                    .token_span(token)
-            }
+        match token.anchor.owner {
+            TokenOwner::ExpanderInput(_)
+            | TokenOwner::LocalExpanderInput(_)
+            | TokenOwner::Declaration(_) => Some(token),
             _ => None,
-        })
+        }
     }
 
     /// A template can add `#[observe]` to an item it generates. Navigation for the new call can

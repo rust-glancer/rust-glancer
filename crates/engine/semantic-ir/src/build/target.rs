@@ -266,7 +266,7 @@ impl TargetItemData {
             let mut may_include = false;
             for (_, item) in input.declarations(db, items.crate_ref())? {
                 has_lang_items |= item.lang_item.is_some();
-                hints.has_macros |= expanders_in_scope && item.has_macro_attribute;
+                hints.has_macros |= expanders_in_scope && !item.macro_attributes.is_empty();
                 match &item.kind {
                     ItemKind::Function(_) => hints.functions.extend(item.name.clone()),
                     ItemKind::Const(_) => hints.consts.extend(item.name.clone()),

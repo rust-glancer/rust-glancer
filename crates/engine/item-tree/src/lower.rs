@@ -168,6 +168,8 @@ impl FileLowering<'_> {
         }
         .lower(&item, children, &mut recorder)
         .expect("file lowering retains every item kind");
+        // Expander tokens use the first occurrence as their base.
+        debug_assert_eq!(node.location.local, 0);
         builder.sources.finish_owner(recorder);
         let id = builder.items.alloc(node);
 

@@ -204,7 +204,8 @@ impl GeneratedSourceLowering<'_> {
             forwarded.dedup_by_key(|(token, _)| *token);
             input.forwarded = forwarded;
         }
-        let expander_candidate = node.has_macro_attribute || node.has_derive_calls();
+        let expander_candidate =
+            !node.macro_attributes.is_empty() || !node.derive_calls().is_empty();
         let id = self.items.alloc(node);
         if expander_candidate {
             self.expander_items

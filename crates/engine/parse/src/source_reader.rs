@@ -36,8 +36,7 @@ impl<'db> SourceReader<'db> {
     }
 
     pub fn text_for_span(&self, file: FileId, span: Span) -> ajika::Result<Option<String>> {
-        Ok(self
-            .text(file)?
+        Ok(source_text_for_spans(self.db, file)?
             .get(span.start as usize..span.end as usize)
             .map(str::to_owned))
     }
@@ -57,6 +56,13 @@ impl<'db> SourceReader<'db> {
     pub fn line_index(&self, file: FileId) -> ajika::Result<&'db LineIndex> {
         LineIndex::for_file(self.db, file)
     }
+}
+
+// Reading an evicted file also verifies its hash. Share those bytes for all spans in one
+// operation, for example when opening several annotated methods from the same impl.
+#[ajika::query(transient, returns(ref))]
+fn source_text_for_spans(db: &QueryContext<'_>, file: FileId) -> ajika::Result<Arc<str>> {
+    SourceReader::new(db).text(file)
 }
 
 // Keep decoded paths in the operation so navigation can borrow them without retaining a file

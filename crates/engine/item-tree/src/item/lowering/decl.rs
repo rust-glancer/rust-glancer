@@ -220,7 +220,12 @@ impl FromAst for StructItem {
 
     fn from_ast(item: &Self::AstNode, (dollar_crate, source): Self::Context<'_>) -> Self {
         Self {
-            derives: DeriveAttrs::from_struct(item, dollar_crate, source),
+            derives: DeriveAttrs::from_struct_or_union(
+                item,
+                item.field_list(),
+                dollar_crate,
+                source,
+            ),
             generics: GenericParams::from_ast(item, source),
             fields: FieldList::from_ast(&item.field_list(), source),
         }
@@ -229,10 +234,17 @@ impl FromAst for StructItem {
 
 impl FromAst for UnionItem {
     type AstNode = ast::Union;
-    type Context<'a> = &'a mut dyn RecordSource;
+    type Context<'a> = (Option<CrateRef>, &'a mut dyn RecordSource);
 
-    fn from_ast(item: &Self::AstNode, source: Self::Context<'_>) -> Self {
+    fn from_ast(item: &Self::AstNode, (dollar_crate, source): Self::Context<'_>) -> Self {
         Self {
+            derives: DeriveAttrs::from_struct_or_union(
+                item,
+                item.record_field_list()
+                    .map(ast::FieldList::RecordFieldList),
+                dollar_crate,
+                source,
+            ),
             generics: GenericParams::from_ast(item, source),
             fields: item
                 .record_field_list()

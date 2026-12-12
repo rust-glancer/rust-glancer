@@ -1,20 +1,22 @@
 //! Shared syntax lowering for file, generated, and body-local declarations.
 
-use rg_ir_model::{CrateRef, FileId};
+use rg_cfg_eval::{UnsafeAttrHandling, visit_guarded_outer_metas};
+use rg_ir_model::{CrateRef, FileId, Path};
 use rg_syntax::{
     AstNode as _, TextRange,
-    ast::{self, HasAttrs as _, HasModuleItem as _},
+    ast::{self, HasModuleItem as _},
+    utils::normalized_syntax_text,
 };
 use rg_text::Name;
 use rg_tt::Span as TtSpan;
 
 use crate::{
     CfgExpr, ConstItem, Documentation, EnumItem, ExternBlockItem, ExternCrateItem, FromAst,
-    FunctionItem, ImplItem, InnerDocs, ItemKind, ItemNode, ItemTreeId, LangItem, MacroCallContext,
-    MacroCallItem, MacroDefAst, MacroDefContext, MacroDefinitionItem, MacroRulesAst,
-    MacroRulesContext, MacroUseAttr, MaybeFromAst, ModuleItem, ModuleSource, OuterDocs,
-    RecordSource, SourceRole, StaticItem, StructItem, TraitItem, TypeAliasItem, UnionItem, UseItem,
-    UserFacingAttrs, VisibilityLevel,
+    FunctionItem, ImplItem, InnerDocs, ItemKind, ItemNode, ItemTreeId, LangItem, MacroAttribute,
+    MacroCallContext, MacroCallItem, MacroDefAst, MacroDefContext, MacroDefinitionItem,
+    MacroRulesAst, MacroRulesContext, MacroUseAttr, MaybeFromAst, ModuleItem, ModuleSource,
+    OuterDocs, RecordSource, SourceRole, StaticItem, StructItem, TraitItem, TypeAliasItem,
+    UnionItem, UseItem, UserFacingAttrs, VisibilityLevel,
 };
 
 /// Token origins used to retain macro input along with the declaration.
@@ -81,6 +83,13 @@ impl ItemLowering<'_> {
             })
     }
 
+    pub fn macro_attribute_path(meta: &ast::Meta, dollar_crate: Option<CrateRef>) -> Option<Path> {
+        if !Self::may_be_macro_attribute(meta.clone()) {
+            return None;
+        }
+        Path::from_text(&normalized_syntax_text(&meta.path()?), dollar_crate)
+    }
+
     /// Visit child declarations before lowering the parent header. Each child gets its own
     /// source recording, and the parent refers to it by its allocated item ID.
     pub fn lower_children(
@@ -133,6 +142,10 @@ impl ItemLowering<'_> {
         children: Vec<ItemTreeId>,
         source: &mut dyn RecordSource,
     ) -> Option<LoweredItem> {
+        // The first occurrence in a file item's source table anchors all byte
+        // offsets from that item's proc-macro input.
+        let range = item.syntax().text_range();
+        let location = source.record_as(range, SourceRole::Declaration);
         let mut has_body = false;
         let kind = match item {
             ast::Item::AsmExpr(_) => ItemKind::AsmExpr,
@@ -233,7 +246,9 @@ impl ItemLowering<'_> {
             ast::Item::TypeAlias(item) => {
                 ItemKind::TypeAlias(TypeAliasItem::from_ast(item, source))
             }
-            ast::Item::Union(item) => ItemKind::Union(UnionItem::from_ast(item, source)),
+            ast::Item::Union(item) => {
+                ItemKind::Union(UnionItem::from_ast(item, (self.dollar_crate, source)))
+            }
             ast::Item::Use(item) => ItemKind::Use(UseItem::from_ast(item, source)),
         };
 
@@ -249,9 +264,7 @@ impl ItemLowering<'_> {
         }
         .unzip();
         let visibility = item.syntax().children().find_map(ast::Visibility::cast);
-        let range = item.syntax().text_range();
         let name_location = name_range.map(|range| source.record(range));
-        let location = source.record_as(range, SourceRole::Declaration);
         // Global assembly is an unnamed marker. Its payload is opaque to declaration lowering.
         let (cfg, lang_item, docs, user_facing_attrs) = if matches!(item, ast::Item::AsmExpr(_)) {
             (CfgExpr::default(), None, None, UserFacingAttrs::default())
@@ -263,6 +276,12 @@ impl ItemLowering<'_> {
                 UserFacingAttrs::from_ast(item),
             )
         };
+        let mut macro_attributes = Vec::new();
+        visit_guarded_outer_metas(item, UnsafeAttrHandling::Keep, |meta, predicate| {
+            if let Some(path) = Self::macro_attribute_path(&meta, self.dollar_crate) {
+                macro_attributes.push(MacroAttribute { path, predicate });
+            }
+        });
         Some(LoweredItem {
             node: ItemNode {
                 kind,
@@ -270,10 +289,7 @@ impl ItemLowering<'_> {
                 name_location,
                 visibility: VisibilityLevel::from_ast(&visibility, ()),
                 cfg,
-                has_macro_attribute: item
-                    .attrs()
-                    .filter_map(|attr| attr.meta())
-                    .any(Self::may_be_macro_attribute),
+                macro_attributes,
                 lang_item,
                 docs,
                 user_facing_attrs,

@@ -29,6 +29,7 @@ use crate::{
         crates::CrateBuilder,
     },
     profile::metric,
+    source::expander_read::ExpanderOrigin,
 };
 
 /// Selects which part of the macro worklist one expansion pass should inspect.
@@ -224,7 +225,7 @@ pub(crate) fn apply_expansion_attempts(
 
 /// One inspected macro directive and the work or output still to apply.
 pub(crate) struct MacroExpansionAttempt {
-    notes: Vec<ExpanderInputNote>,
+    notes: Vec<ExpanderInputNote<ExpanderOrigin>>,
     call_id: ItemMacroExpansionId,
     macro_name: Option<String>,
     origin: GeneratedOrigin,
@@ -431,13 +432,12 @@ impl MacroExpansionAttempt {
                 );
                 let (syntax, notes) = if let Some(mut result) = expanded {
                     let notes = ExpanderInputNote::item_notes(
-                        db,
                         ModuleRef::krate(state.crate_ref, call.module),
                         call.call_site,
                         call.forwarding.as_ref(),
                         definition.def_ref,
                         mem::take(&mut result.notes),
-                    )?;
+                    );
                     (result.syntax(ExpansionParseKind::Items), notes)
                 } else {
                     (None, Vec::new())

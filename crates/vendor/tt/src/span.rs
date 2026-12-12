@@ -18,8 +18,8 @@ use wincode::{
 /// Where a macro token came from, independent of where expanded syntax places it.
 ///
 /// The anchor identifies the input. Most tokens address a table of source occurrences.
-/// A declaration passed to an expander already has written byte ranges in the caller's source snapshot.
-/// Both keep their original coordinates as the parser moves tokens around.
+/// Expander inputs use byte offsets from the start of the item for file declarations
+/// and from the start of the file for block-local functions.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, SchemaRead, SchemaWrite)]
 pub struct Span {
     pub origins: TokenOrigins,
@@ -28,10 +28,14 @@ pub struct Span {
 }
 
 impl Span {
-    /// Recover the written range of an expander input. A template can join or reorder tokens,
+    /// Recover the expander's byte range. This is relative to the item for `ExpanderInput`
+    /// and already in file coordinates for `LocalExpanderInput`. A template can reorder tokens,
     /// so a synthetic endpoint or an end preceding the start has no single written range.
     pub fn expander_input_range(self) -> Option<TextRange> {
-        if !matches!(self.anchor.owner, TokenOwner::ExpanderInput(_)) {
+        if !matches!(
+            self.anchor.owner,
+            TokenOwner::ExpanderInput(_) | TokenOwner::LocalExpanderInput(_)
+        ) {
             return None;
         }
         let start = self.origins.first();
@@ -66,12 +70,23 @@ impl fmt::Debug for Span {
     }
 }
 
-/// Written tokens of one declaration passed to an expander. Its source snapshot supplies byte ranges
-/// directly, so capturing the input does not require allocating a table of token positions.
+/// Written tokens of one declaration passed to an expander. File declarations use
+/// item-relative ranges so moving them leaves their tokens unchanged. Block-local
+/// functions use the file ranges from the open body.
 #[derive(Clone, Copy)]
 pub struct ExpanderInputSource(SpanAnchor);
 
 impl ExpanderInputSource {
+    /// Block-local functions are read from the open body in file coordinates.
+    /// They have no owner in the file's declaration table.
+    pub fn local_function(package: u32, file: u32, start: u32, edition: Edition) -> Self {
+        Self(SpanAnchor {
+            owner: TokenOwner::LocalExpanderInput(start),
+            package,
+            file_id: EditionedFileId::new(file, edition),
+        })
+    }
+
     pub fn new(package: u32, file: u32, owner: u32, edition: Edition) -> Self {
         Self(SpanAnchor {
             owner: TokenOwner::ExpanderInput(owner),
@@ -102,8 +117,10 @@ pub enum TokenOwner {
     /// Token origin IDs select entries in the macro invocation's transient input map.
     /// The caller must keep that map alongside any expansion that still refers to it.
     Body,
-    /// Byte endpoints in the source snapshot for a declaration passed to an expander.
+    /// Byte endpoints relative to the start of this declaration source owner.
     ExpanderInput(u32),
+    /// File byte endpoints for a block-local function identified by its start.
+    LocalExpanderInput(u32),
     /// A synthesized `$crate` token. The anchor's package and this target ID select its
     /// defining crate. It does not address a physical source table.
     DollarCrate(u32),

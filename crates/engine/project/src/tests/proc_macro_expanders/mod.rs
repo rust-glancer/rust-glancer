@@ -253,6 +253,31 @@ pub struct Original;
 }
 
 #[test]
+fn union_derive_runs_alongside_an_unhandled_attribute() {
+    let fixture = HostFixture::build(&expander_fixture_spec(
+        "derive",
+        r#"
+#[proc_macro_derive(observe)]
+pub fn observe(_: proc_macro::TokenStream) -> proc_macro::TokenStream { proc_macro::TokenStream::new() }
+"#,
+        "macro_rules! observe { derive() ($item:item) => { pub struct Generated; }; }",
+        r#"
+#[rustfmt::skip]
+#[cfg_attr(all(), derive(provider::observe))]
+pub union Value { pub number: u32 }
+"#,
+    ));
+
+    fixture.check(
+        &[HostObservation::workspace_symbols("Generated")],
+        expect![[r#"
+            workspace symbols `Generated`
+            - struct Generated @ consumer[lib] src/lib.rs
+        "#]],
+    );
+}
+
+#[test]
 fn outer_derive_helper_is_visible_to_rules_after_its_derive() {
     let fixture = HostFixture::build(&expander_fixture_spec(
         "attribute",

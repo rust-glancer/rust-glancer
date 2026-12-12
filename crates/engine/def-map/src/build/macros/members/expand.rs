@@ -197,7 +197,7 @@ impl<E: CrateResolutionEnv + MacroDefinitionEnv> MemberExpansionBuilder<'_, '_, 
                 continue;
             }
             if member.expansion_origin.is_from_proc_expander()
-                && (member.item.has_macro_attribute
+                && (!member.item.macro_attributes.is_empty()
                     || matches!(member.item.kind, ItemKind::MacroCall(_)))
             {
                 generated_calls += 1;
@@ -206,7 +206,7 @@ impl<E: CrateResolutionEnv + MacroDefinitionEnv> MemberExpansionBuilder<'_, '_, 
                 }
             }
             if self.expanders_in_scope
-                && member.item.has_macro_attribute
+                && !member.item.macro_attributes.is_empty()
                 && member.depth < MAX_MACRO_EXPANSION_DEPTH
                 && self.expand_attributes(&member)?
             {
@@ -250,6 +250,15 @@ impl<E: CrateResolutionEnv + MacroDefinitionEnv> MemberExpansionBuilder<'_, '_, 
     /// Method attributes run in the owning module, just like free-function attributes.
     /// Forwarding keeps the original body ID. Replacement members enter this owner's stack.
     fn expand_attributes(&mut self, member: &PendingMember) -> anyhow::Result<bool> {
+        let module = ModuleRef::krate(self.krate, self.input.module);
+        let resolver = NameResolver::new(self.env);
+        if ExpanderEvaluation::without_rule(&member.item, self.db, self.cfg, |path| {
+            Ok(resolver.attribute_definition(module, path)?)
+        })?
+        .is_some()
+        {
+            return Ok(false);
+        }
         let generated = match member.source.kind {
             ItemSourceKind::Generated(id)
                 if id.source_store() == GeneratedSourceStoreId::Target =>
@@ -276,7 +285,6 @@ impl<E: CrateResolutionEnv + MacroDefinitionEnv> MemberExpansionBuilder<'_, '_, 
             return Ok(false);
         };
         let runtime = member_macro_runtime(self.db, self.krate)?;
-        let module = ModuleRef::krate(self.krate, self.input.module);
         let mut outcome = ExpanderEvaluation::run(
             &owner,
             module,
@@ -284,7 +292,7 @@ impl<E: CrateResolutionEnv + MacroDefinitionEnv> MemberExpansionBuilder<'_, '_, 
             true,
             self.db,
             self.cfg,
-            |path| Ok(NameResolver::new(self.env).attribute_definition(module, path)?),
+            |path| Ok(resolver.attribute_definition(module, path)?),
             |id, expander, input, site| {
                 runtime.expand_proc_macro(id, expander, input, site, Some(self.cfg))
             },
@@ -394,13 +402,12 @@ impl<E: CrateResolutionEnv + MacroDefinitionEnv> MemberExpansionBuilder<'_, '_, 
                 self.generated
                     .expander_inputs
                     .record_notes(ExpanderInputNote::item_notes(
-                        self.db,
                         ModuleRef::krate(self.krate, self.input.module),
                         input.call_site,
                         None,
                         definition.def_ref,
                         mem::take(&mut expansion.notes),
-                    )?);
+                    ));
                 expansion.syntax(ExpansionParseKind::Items)
             }
             ItemMacroCallee::Declarative(declarative) => member_macro_runtime(self.db, self.krate)?

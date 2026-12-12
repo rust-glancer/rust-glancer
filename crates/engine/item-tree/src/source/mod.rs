@@ -106,7 +106,17 @@ impl DeclarationSourceStore<Span> {
     /// The caller must select this token's package/file table first; the owner index alone does
     /// not identify that table. Synthetic tokens have no complete origin and return `None`.
     pub fn token_span(&self, token: TtSpan) -> Option<Span> {
-        if let TokenOwner::ExpanderInput(_) = token.anchor.owner {
+        if let TokenOwner::ExpanderInput(owner) = token.anchor.owner {
+            // Item lowering records the whole declaration first. Each input token
+            // is relative to that occurrence, even after another macro copies it.
+            let item = self.get(SourceId { owner, local: 0 })?;
+            let range = token.expander_input_range()?;
+            return (u32::from(range.end()) <= item.len()).then(|| Span {
+                start: item.start + u32::from(range.start()),
+                end: item.start + u32::from(range.end()),
+            });
+        }
+        if let TokenOwner::LocalExpanderInput(_) = token.anchor.owner {
             return token.expander_input_range().map(Span::from_text_range);
         }
         let TokenOwner::Declaration(owner) = token.anchor.owner else {

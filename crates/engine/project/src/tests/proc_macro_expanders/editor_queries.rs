@@ -1,10 +1,16 @@
+use std::fs;
+
 use rg_analysis::{CompletionQuery, HoverInfo, NavigationTarget, ReferenceQuery};
+use rg_profile::test_support::ProfileTest;
 use rg_source::CapturedSource;
 use rg_std::CancellationToken;
 use test_fixture::testonly::MarkedText;
 
 use super::{attribute_fixture_spec, function_fixture_spec};
-use crate::{FileContext, ProjectSnapshot, testonly::ProjectFixture};
+use crate::{
+    FileContext, ProjectSnapshot, SavedFileChange, profile_descriptors,
+    testonly::{ProjectFixture, ProjectSourceFixture},
+};
 
 /// Exercise expander support through the same Project queries the editor uses.
 /// The fixture is a Cargo workspace with a proc-macro crate and a local bundle.
@@ -467,15 +473,12 @@ struct Handle {
 fn consumed_parameter_navigation_follows_the_unsaved_source() {
     let fixture = ProjectFixture::build(&attribute_fixture_spec(
         "macro_rules! observe { attr(skip($name:ident)) ($item:item) => { $item } reads { parameter($name); }; }",
-        "#[provider::observe(skip(request))] fn process(request: u16) {}",
+        "#[provider::observe(skip(request))] fn process(request: u16, another: u16) {}",
     ));
     let path = fixture.path("src/lib.rs");
+    // Only the argument changes. The lowered declaration and all positions are identical.
     let edited = MarkedText::parse(
-        r#"
-// Move the locations and change the parameter spelling in the editor only.
-#[provider::observe(skip($read$other))]
-fn process($declaration$other: u16) {}
-"#,
+        "#[provider::observe(skip($read$another))] fn process(request: u16, $declaration$another: u16) {}",
     );
     let source = CapturedSource::new(&path, edited.text()).expect("capture edited source");
 
@@ -493,7 +496,7 @@ fn process($declaration$other: u16) {}
             let [parameter] = targets.as_slice() else {
                 panic!("expected one parameter from the editor source: {targets:?}");
             };
-            assert_eq!(parameter.name, "other");
+            assert_eq!(parameter.name, "another");
             assert_eq!(
                 parameter.span.expect("parameter source range").start,
                 edited.marker("declaration").offset
@@ -672,4 +675,112 @@ impl EditorQueries<'_, '_> {
             );
         }
     }
+}
+
+#[test]
+fn expander_reuse_keeps_input_locations_through_save_and_restart() {
+    let fixture = ProjectSourceFixture::build(include_str!("editor_queries.fixture"));
+    let path = fixture.path("src/lib.rs");
+    let original = r#"fn plain() -> u32 { 100 }
+#[rustfmt::skip]
+fn skipped() -> u32 { 200 }
+
+mod codec {}
+#[derive(provider::Constructor, provider::Serialize)]
+struct Packet { #[serde(with = "codec")] value: u16 }
+
+#[provider::instrument(skip(request))]
+fn process(request: u16) { let _ = Packet::new(request); }
+provider::bind!(decl help);
+"#;
+    fs::write(&path, original).unwrap();
+    let mut project = fixture.build_project();
+    let check = |snapshot: ProjectSnapshot<'_>, text: &str, field: &str| {
+        let FileContext {
+            crate_ref, file, ..
+        } = snapshot.file_context_for_path(&path).unwrap().unwrap();
+        let analysis = snapshot.analysis();
+        let offset = |needle: &str| text.find(needle).unwrap() as u32;
+
+        // Both ends of a parameter read move. A read inside a string needs the
+        // exact segment of the literal, and the note belongs to a separate bang call.
+        for (usage, declaration) in [("request))", "request:"), ("codec\"", "codec {")] {
+            let targets = analysis
+                .goto_definition(crate_ref, file, offset(usage))
+                .unwrap();
+            assert_eq!(targets.len(), 1, "{usage}");
+            assert_eq!(
+                targets[0].span.unwrap().start,
+                offset(declaration),
+                "{usage}"
+            );
+        }
+        let note = analysis
+            .hover(crate_ref, file, offset("help"))
+            .unwrap()
+            .unwrap();
+        assert_eq!(note.range.unwrap().start, offset("help"));
+        assert!(
+            analysis
+                .prepare_rename(crate_ref, file, offset("value:"))
+                .unwrap()
+                .is_none()
+        );
+        let hover = analysis
+            .hover(crate_ref, file, offset("new("))
+            .unwrap()
+            .unwrap();
+        assert!(
+            hover.blocks.iter().any(|block| block
+                .signature
+                .as_deref()
+                .is_some_and(|signature| signature.contains(field))),
+            "{hover:?}"
+        );
+    };
+    project.inspect(|snapshot| check(snapshot, original, "value: u16"));
+
+    // The second edit changes the annotated function itself, but no rule
+    // handles rustfmt::skip. The comment moves all of the macro inputs.
+    let plain = original.replace("100", "101");
+    let skipped = plain.replace("200", "201");
+    let moved =
+        format!("// Move the declarations, including their attributes and inputs.\n{skipped}");
+    let profile = ProfileTest::start(profile_descriptors(), "def_map.construction");
+    for text in [&plain, &skipped, &moved] {
+        project
+            .with_editor_snapshot(
+                &[CapturedSource::new(&path, text.clone()).unwrap()],
+                CancellationToken::new(),
+                |snapshot| {
+                    check(snapshot, text, "value: u16");
+                    Ok(())
+                },
+            )
+            .unwrap();
+    }
+    fs::write(&path, &moved).unwrap();
+    project
+        .apply_changes([SavedFileChange::fs_path(&path)])
+        .unwrap();
+    project.inspect(|snapshot| check(snapshot, &moved, "value: u16"));
+    drop(project);
+    let mut project = fixture.build_project();
+    project.inspect(|snapshot| check(snapshot, &moved, "value: u16"));
+    assert_eq!(
+        profile
+            .finish()
+            .inner()
+            .counter("def_map.construction.import_resolution.runs")
+            .unwrap_or_default(),
+        0
+    );
+
+    // The generated constructor really does depend on this field.
+    let changed = moved.replace("value: u16", "value: u32");
+    fs::write(&path, &changed).unwrap();
+    project
+        .apply_changes([SavedFileChange::fs_path(&path)])
+        .unwrap();
+    project.inspect(|snapshot| check(snapshot, &changed, "value: u32"));
 }

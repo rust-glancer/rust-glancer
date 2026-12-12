@@ -22,38 +22,77 @@ use crate::{
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, MemorySize, Shrink, SchemaRead, SchemaWrite)]
-pub struct ExpanderRead {
+pub struct ExpanderRead<S = Span> {
     pub module: ModuleId,
     pub file: FileId,
-    pub span: Span,
-    pub target: ExpanderReadTarget,
+    pub span: S,
+    pub target: ExpanderReadTarget<S>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, MemorySize, Shrink, SchemaRead, SchemaWrite)]
-pub enum ExpanderReadTarget {
-    Parameter { declaration: Span },
+pub enum ExpanderReadTarget<S = Span> {
+    Parameter { declaration: S },
     Module(Path),
     Type(Path),
     Value(Path),
 }
 
+/// A reference inside a string points to a segment within the original literal.
+/// Keep the token for the whole literal so even a forwarded macro argument can be
+/// located after the file moves. Escapes and token rewrites may change its length.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, MemorySize, Shrink, SchemaRead, SchemaWrite)]
+#[memsize(leaf)]
+#[shrink(leaf)]
+pub(crate) enum ExpanderOrigin {
+    Token(TtSpan),
+    StringSegment {
+        literal: TtSpan,
+        length: u32,
+        segment: Span,
+    },
+}
+
+impl ExpanderOrigin {
+    fn resolve(self, db: &QueryContext<'_>) -> ajika::Result<Option<Span>> {
+        let token = match self {
+            Self::Token(token) => token,
+            Self::StringSegment { literal, .. } => literal,
+        };
+        let file = FileId::from_raw(token.anchor.file_id.raw_file_id());
+        let inputs =
+            file_declaration_sources(db, PackageSlot(token.anchor.package as usize), file)?;
+        let Some(span) = inputs.token_span(token) else {
+            return Ok(None);
+        };
+        Ok(match self {
+            Self::Token(_) => Some(span),
+            Self::StringSegment {
+                length, segment, ..
+            } => (span.len() == length).then(|| Span {
+                start: span.start + segment.start,
+                end: span.start + segment.end,
+            }),
+        })
+    }
+}
+
 /// Contextual help on a single written token. Following its optional destination does
 /// not count the token as a Rust reference or give rename permission to edit it.
 #[derive(Debug, Clone, PartialEq, Eq, MemorySize, Shrink, SchemaRead, SchemaWrite)]
-pub struct ExpanderInputNote {
+pub struct ExpanderInputNote<S = Span> {
     pub module: ModuleRef,
     pub file: FileId,
-    pub span: Span,
+    pub span: S,
     definition: LocalDefRef,
     description_id: ExpanderDescriptionId,
     pub target: Option<Path>,
 }
 
-impl ExpanderInputNote {
+impl<S> ExpanderInputNote<S> {
     pub(crate) fn new(
         module: ModuleRef,
         file: FileId,
-        span: Span,
+        span: S,
         definition: LocalDefRef,
         note: ExpanderNote,
     ) -> Self {
@@ -85,61 +124,77 @@ impl ExpanderInputNote {
             .expander_documentation(db, self.description_id)
             .map_err(ReadError::Query)
     }
+}
 
-    /// Item bang macros can receive tokens forwarded through another declarative macro.
-    /// Restore that input before asking the owning file for the physical range.
+impl ExpanderInputNote<ExpanderOrigin> {
+    /// Restore the original token of a forwarded argument, but leave its file
+    /// position for the snapshot in which the editor asks for the note.
     pub(crate) fn item_notes(
-        db: &QueryContext<'_>,
         module: ModuleRef,
         site: TtSpan,
         forwarding: Option<&ForwardedMacroInputs>,
         definition: LocalDefRef,
         notes: Vec<ExpanderNote>,
-    ) -> ajika::Result<Vec<Self>> {
-        if notes.is_empty() {
-            return Ok(Vec::new());
-        }
+    ) -> Vec<Self> {
         let file = FileId::from_raw(site.anchor.file_id.raw_file_id());
-        let inputs = file_declaration_sources(db, PackageSlot(site.anchor.package as usize), file)?;
-        Ok(notes
+        notes
             .into_iter()
             .filter_map(|note| {
                 let token = expansion_argument_origin(site, note.token, forwarding)?;
                 Some(Self::new(
                     module,
                     file,
-                    inputs.token_span(token)?,
+                    ExpanderOrigin::Token(token),
                     definition,
                     note,
                 ))
             })
-            .collect())
+            .collect()
+    }
+
+    pub(crate) fn resolve(
+        &self,
+        db: &QueryContext<'_>,
+    ) -> ajika::Result<Option<ExpanderInputNote>> {
+        Ok(self.span.resolve(db)?.map(|span| ExpanderInputNote {
+            module: self.module,
+            file: self.file,
+            span,
+            definition: self.definition,
+            description_id: self.description_id,
+            target: self.target.clone(),
+        }))
     }
 }
 
-/// Written reads, hover notes, and rename protection for one target or member store.
-/// A protected range can contain names the real macro uses beyond the reads its rule reports.
-/// Publication orders the records by file and position for editor queries.
+/// Declaration collection saves origins. Editor queries resolve only the selected
+/// file's origins against the active source tables.
 #[derive(Debug, Clone, Default, PartialEq, Eq, MemorySize, Shrink, SchemaRead, SchemaWrite)]
 pub(crate) struct ExpanderInputSources {
-    reads: Vec<ExpanderRead>,
-    notes: Vec<ExpanderInputNote>,
-    rename_protected_ranges: Vec<(FileId, Span)>,
+    reads: Vec<ExpanderRead<ExpanderOrigin>>,
+    notes: Vec<ExpanderInputNote<ExpanderOrigin>>,
+    rename_protected_ranges: Vec<(FileId, ExpanderOrigin)>,
 }
 
 impl ExpanderInputSources {
-    pub(crate) fn record_reads(&mut self, reads: impl IntoIterator<Item = ExpanderRead>) {
+    pub(crate) fn record_reads(
+        &mut self,
+        reads: impl IntoIterator<Item = ExpanderRead<ExpanderOrigin>>,
+    ) {
         self.reads.extend(reads);
     }
 
-    pub(crate) fn record_notes(&mut self, notes: impl IntoIterator<Item = ExpanderInputNote>) {
+    pub(crate) fn record_notes(
+        &mut self,
+        notes: impl IntoIterator<Item = ExpanderInputNote<ExpanderOrigin>>,
+    ) {
         self.notes.extend(notes);
     }
 
     pub(crate) fn record_rename_protection(&mut self, file: FileId, site: TtSpan) {
-        if let Some(range) = site.expander_input_range() {
+        if site.expander_input_range().is_some() {
             self.rename_protected_ranges
-                .push((file, Span::from_text_range(range)));
+                .push((file, ExpanderOrigin::Token(site)));
         }
     }
 
@@ -151,49 +206,108 @@ impl ExpanderInputSources {
         {
             return Ok(None);
         }
-
-        self.reads
-            .sort_by_key(|read| (read.file, read.span.start, read.span.end));
-        self.reads.dedup();
-        self.notes
-            .sort_by_key(|note| (note.file, note.span.start, note.span.end));
-        self.notes.dedup();
-        self.rename_protected_ranges
-            .sort_by_key(|(file, span)| (*file, span.start, span.end));
-        self.rename_protected_ranges.dedup();
-
+        // Group by file here. The positions within each file depend on the editor snapshot.
+        self.reads.sort_by_key(|read| read.file);
+        self.notes.sort_by_key(|note| note.file);
+        self.rename_protected_ranges.sort_by_key(|(file, _)| *file);
         db.output("proc-macro input sources", Arc::new(self))
             .map(Some)
     }
 
-    pub(super) fn reads(&self, file: Option<FileId>) -> &[ExpanderRead] {
-        let Some(file) = file else {
-            return &self.reads;
+    fn in_file<T>(entries: &[T], file: FileId, file_of: impl Fn(&T) -> FileId) -> &[T] {
+        let start = entries.partition_point(|entry| file_of(entry) < file);
+        let end = entries.partition_point(|entry| file_of(entry) <= file);
+        &entries[start..end]
+    }
+}
+
+#[derive(Default)]
+pub(super) struct ExpanderInputLocations {
+    pub(super) reads: Vec<ExpanderRead>,
+    notes: Vec<ExpanderInputNote>,
+    rename_protected_ranges: Vec<Span>,
+}
+
+#[ajika::query]
+impl ExpanderInputLocations {
+    /// A workspace reference search can ask for all reads. Hover and rename
+    /// select one file, so a cursor query never opens unrelated source tables.
+    #[ajika::query(transient, returns(ref))]
+    pub(super) fn resolve(
+        db: &QueryContext<'_>,
+        inputs: ajika::Output<ExpanderInputSources>,
+        file: Option<FileId>,
+    ) -> ajika::Result<Self> {
+        let inputs = inputs.value_ref(db)?;
+        let mut result = Self::default();
+        let reads = match file {
+            Some(file) => ExpanderInputSources::in_file(&inputs.reads, file, |read| read.file),
+            None => &inputs.reads,
         };
-        let start = self.reads.partition_point(|read| read.file < file);
-        let end = self.reads.partition_point(|read| read.file <= file);
-        &self.reads[start..end]
+        for read in reads {
+            let Some(span) = read.span.resolve(db)? else {
+                continue;
+            };
+            let target = match &read.target {
+                ExpanderReadTarget::Parameter { declaration } => {
+                    let Some(declaration) = declaration.resolve(db)? else {
+                        continue;
+                    };
+                    ExpanderReadTarget::Parameter { declaration }
+                }
+                ExpanderReadTarget::Module(path) => ExpanderReadTarget::Module(path.clone()),
+                ExpanderReadTarget::Type(path) => ExpanderReadTarget::Type(path.clone()),
+                ExpanderReadTarget::Value(path) => ExpanderReadTarget::Value(path.clone()),
+            };
+            result.reads.push(ExpanderRead {
+                module: read.module,
+                file: read.file,
+                span,
+                target,
+            });
+        }
+        result
+            .reads
+            .sort_by_key(|read| (read.file, read.span.start, read.span.end));
+        result.reads.dedup();
+        if let Some(file) = file {
+            for note in ExpanderInputSources::in_file(&inputs.notes, file, |note| note.file) {
+                if let Some(note) = note.resolve(db)? {
+                    result.notes.push(note);
+                }
+            }
+            for &(_, site) in
+                ExpanderInputSources::in_file(&inputs.rename_protected_ranges, file, |(file, _)| {
+                    *file
+                })
+            {
+                result.rename_protected_ranges.extend(site.resolve(db)?);
+            }
+            result
+                .notes
+                .sort_by_key(|note| (note.span.start, note.span.end));
+            result.notes.dedup();
+            result
+                .rename_protected_ranges
+                .sort_by_key(|span| (span.start, span.end));
+            result.rename_protected_ranges.dedup();
+        }
+        Ok(result)
     }
 
-    pub(super) fn notes_at(&self, file: FileId, offset: u32) -> &[ExpanderInputNote] {
+    pub(super) fn notes_at(&self, offset: u32) -> &[ExpanderInputNote] {
         // Each note belongs to a complete token. Distinct tokens cannot partially overlap,
         // so within a file their ends are ordered the same way as their starts.
-        let start = self.notes.partition_point(|note| {
-            note.file < file || note.file == file && note.span.end <= offset
-        });
-        let end = self
-            .notes
-            .partition_point(|note| (note.file, note.span.start) <= (file, offset));
+        let start = self.notes.partition_point(|note| note.span.end <= offset);
+        let end = self.notes.partition_point(|note| note.span.start <= offset);
         &self.notes[start..end]
     }
 
-    pub(super) fn covers_rename_edit(&self, file: FileId, edit: Span) -> bool {
-        let ranges = &self.rename_protected_ranges;
-        let start = ranges.partition_point(|(range_file, _)| *range_file < file);
-        ranges[start..]
+    pub(super) fn covers_rename_edit(&self, edit: Span) -> bool {
+        self.rename_protected_ranges
             .iter()
-            .take_while(|(range_file, range)| *range_file == file && range.start <= edit.start)
-            .any(|(_, range)| range.contains_span(edit))
+            .take_while(|range| range.start <= edit.start)
+            .any(|range| range.contains_span(edit))
     }
 }
 

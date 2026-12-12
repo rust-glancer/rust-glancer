@@ -5,6 +5,7 @@ use std::{mem, sync::Arc};
 use anyhow::Result;
 use rg_cfg_eval::CfgEvaluator;
 use rg_ir_model::{BodySource, CrateRef, LocalDefRef, ModuleRef, Path, ProcMacroKind};
+use rg_item_tree::ItemNode;
 use rg_macro_runtime::{ExpansionParseKind, ExpansionSyntax, MacroExpansionRuntime};
 use rg_proc_macro_expander::{ExpanderDefinition, ExpanderInput, ExpanderOutput, ExpanderResult};
 use rg_source::QueryContext;
@@ -34,6 +35,64 @@ pub(crate) struct ExpanderEvaluation {
 }
 
 impl ExpanderEvaluation {
+    /// Look up names from the lowered header first. Even an attribute such as
+    /// `#[rustfmt::skip]` on a large inline module should not make its contents
+    /// an input of scope construction. Unresolved names can still resolve on retry.
+    /// Once a rule is available, the full evaluation handles the order of calls.
+    pub(crate) fn without_rule<'defs>(
+        node: &ItemNode,
+        db: &QueryContext<'_>,
+        cfg: CfgEvaluator<'_>,
+        mut resolve: impl FnMut(&Path) -> Result<Option<MacroDefinitionView<'defs>>>,
+    ) -> Result<Option<Self>> {
+        let mut result = Self::default();
+        let mut helpers = Vec::new();
+        for call in node.derive_calls() {
+            if call
+                .predicate
+                .as_ref()
+                .is_some_and(|p| !cfg.is_predicate_enabled(p))
+            {
+                continue;
+            }
+            let Some(definition) = resolve(&call.path)? else {
+                result.has_unresolved_names = true;
+                continue;
+            };
+            if definition
+                .expander_definition(db)?
+                .is_some_and(|rule| rule.kind == ProcMacroKind::Derive)
+            {
+                return Ok(None);
+            }
+            helpers.extend(definition.helper_attrs());
+        }
+        for attr in &node.macro_attributes {
+            if attr
+                .predicate
+                .as_ref()
+                .is_some_and(|p| !cfg.is_predicate_enabled(p))
+                || attr
+                    .path
+                    .relative_single_name()
+                    .is_some_and(|name| helpers.contains(&name))
+            {
+                continue;
+            }
+            let Some(definition) = resolve(&attr.path)? else {
+                result.has_unresolved_names = true;
+                continue;
+            };
+            if definition
+                .expander_definition(db)?
+                .is_some_and(|rule| rule.kind == ProcMacroKind::Attribute)
+            {
+                return Ok(None);
+            }
+        }
+        Ok(Some(result))
+    }
+
     /// Try attributes in written order. A forwarding rule keeps the item available for the
     /// next attribute. The first replacement that passes syntax checks ends the walk. If the
     /// item survives, each derive runs on the same capture of the item that remains.
@@ -108,7 +167,7 @@ impl ExpanderEvaluation {
                 owner: &owner_tokens,
             };
             if let Some(expansion) = expand(call.definition.def_ref, &call.rule, input, call.site) {
-                result.accept(owner, expansion, &call, module, db)?;
+                result.accept(owner, expansion, &call, module);
                 if result.replacement.is_some() {
                     return Ok(result);
                 }
@@ -130,7 +189,7 @@ impl ExpanderEvaluation {
                 if let Some(output) = call.expand_builtin_derive(db, module, &owner_tokens)? {
                     expansion.output = ExpanderResult::Rust(output);
                 }
-                result.accept(owner, expansion, &call, module, db)?;
+                result.accept(owner, expansion, &call, module);
             }
         }
         Ok(result)
@@ -145,14 +204,13 @@ impl ExpanderEvaluation {
         mut expansion: ExpanderOutput,
         call: &ResolvedCall<'_>,
         module: ModuleRef,
-        db: &QueryContext<'_>,
-    ) -> Result<()> {
+    ) {
         let notes = mem::take(&mut expansion.notes);
         let roles = mem::take(&mut expansion.reads);
         let forwards_owner = expansion.forwards_owner;
         if !forwards_owner {
             let Some(syntax) = expansion.syntax(ExpansionParseKind::Items) else {
-                return Ok(());
+                return;
             };
             // A rule can copy a field into a getter while omitting other uses of the field.
             // Protect the full item when the rule emits generated declarations.
@@ -174,7 +232,7 @@ impl ExpanderEvaluation {
         }
 
         self.inputs
-            .record_expansion(owner, module, db, call, forwards_owner, notes, roles)
+            .record_expansion(owner, module, call, forwards_owner, notes, roles)
     }
 
     /// Keep reads and hover notes on their written tokens even if an attribute replaces the item.
@@ -243,10 +301,11 @@ impl ExpanderEvaluation {
                 expressions.extend(expr.syntax(db)?);
             }
         }
-        Ok(FunctionAttributeInputs {
-            expressions,
-            notes: result.inputs.notes,
-        })
+        let mut notes = Vec::new();
+        for note in result.inputs.notes {
+            notes.extend(note.resolve(db)?);
+        }
+        Ok(FunctionAttributeInputs { expressions, notes })
     }
 }
 

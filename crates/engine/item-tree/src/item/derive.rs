@@ -11,7 +11,7 @@ use wincode::{SchemaRead, SchemaWrite};
 
 use crate::RecordSource;
 
-/// Construction-only attributes for derives on one struct or enum.
+/// Construction-only attributes for derives on one struct, union or enum.
 ///
 /// Field and variant payloads are also retained in Semantic IR. Keep derive-only cfg metadata
 /// here so every resident field does not pay for an attribute container after construction.
@@ -28,8 +28,9 @@ pub struct DeriveAttrs {
 }
 
 impl DeriveAttrs {
-    pub(crate) fn from_struct(
-        item: &ast::Struct,
+    pub(crate) fn from_struct_or_union(
+        item: &impl ast::HasAttrs,
+        fields: Option<ast::FieldList>,
         dollar_crate: Option<CrateRef>,
         source: &mut dyn RecordSource,
     ) -> Self {
@@ -38,7 +39,7 @@ impl DeriveAttrs {
             ..Self::default()
         };
         if !attrs.calls.is_empty() {
-            attrs.collect_field_cfg(item.field_list(), &CfgExpr::default(), &mut 0);
+            attrs.collect_field_cfg(fields, &CfgExpr::default(), &mut 0);
         }
         attrs
     }
