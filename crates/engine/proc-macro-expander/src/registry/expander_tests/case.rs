@@ -160,8 +160,11 @@ impl TestCase<'_> {
             notes == expected_notes,
             "expected notes {expected_notes:?}, got {notes:?}"
         );
-        if self.table.get("forward").and_then(Item::as_bool) == Some(true) {
-            anyhow::ensure!(result.forwards_owner, "expected the original declaration");
+        if let Some(forward) = self.table.get("forward").and_then(Item::as_bool) {
+            anyhow::ensure!(
+                result.forwards_owner() == forward,
+                "expected forward = {forward}"
+            );
         }
         if self.table.get("unknown").and_then(Item::as_bool) == Some(true) {
             anyhow::ensure!(

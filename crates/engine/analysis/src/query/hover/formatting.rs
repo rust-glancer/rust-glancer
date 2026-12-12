@@ -2,6 +2,10 @@
 
 /// Give long parameter lists and where clauses their own indented lines in a hover.
 pub(crate) fn function_signature(signature: &str) -> Option<String> {
+    // proc_macro2 keeps parsed text on the thread for span lookups. No
+    // syntax from the previous hover survives this formatting boundary.
+    proc_macro2::extra::invalidate_current_thread_spans();
+
     // Hover signatures omit the body. Supply an empty one for the formatter, then remove it
     // again so the hover does not suggest that the actual function has an empty body.
     // Parsing can fail for display placeholders such as `<unsupported>`; in that case the

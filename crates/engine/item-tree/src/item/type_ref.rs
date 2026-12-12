@@ -81,15 +81,6 @@ pub enum TypeRef {
     ),
 }
 
-/// A type such as `pattern_type!(*const T is !null)`. Keep the written
-/// restriction for display and the parsed base for field inference in `core`.
-#[derive(Debug, Clone, PartialEq, Eq, SchemaRead, SchemaWrite, MemorySize, Shrink)]
-pub struct PatternTypeRef {
-    pub(crate) written: String,
-    pub(crate) base: TypeRef,
-    pub(crate) is_sysroot_field: bool,
-}
-
 impl TypeRef {
     pub fn unknown_from_text(text: impl Into<String>) -> Self {
         Self::Unknown(text.into())
@@ -194,6 +185,15 @@ impl fmt::Display for TypeRef {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         TypeFormatter::canonical().fmt_type_ref(self, f)
     }
+}
+
+/// A type such as `pattern_type!(*const T is !null)`. Keep the written
+/// restriction for display and the parsed base for field inference in `core`.
+#[derive(Debug, Clone, PartialEq, Eq, SchemaRead, SchemaWrite, MemorySize, Shrink)]
+pub struct PatternTypeRef {
+    pub(crate) written: String,
+    pub(crate) base: TypeRef,
+    pub(crate) is_sysroot_field: bool,
 }
 
 /// Path syntax used as a type, with occurrence IDs and generic arguments kept intact.

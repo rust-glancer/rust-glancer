@@ -18,7 +18,7 @@ use rg_macro_runtime::MacroExpansionRuntime;
 use rg_parse::ModuleFileContext;
 use rg_source::QueryContext;
 
-pub(crate) use self::evaluation::ExpanderEvaluation;
+pub(crate) use self::evaluation::{ExpanderEvaluation, OwnerDecision};
 use self::{evaluation::Contribution, owner::OwnerSyntax};
 use super::{GeneratedOrigin, ItemOrder, MacroCallOrigin};
 use crate::{
@@ -156,6 +156,7 @@ impl ExpanderItem {
             cfg,
             |path| Ok(resolver.attribute_definition(module, path)?),
             |id, rule| runtime.expander(id, rule),
+            Some,
         )
     }
 
@@ -170,13 +171,14 @@ impl ExpanderItem {
         origin_source: ItemTreeRef,
         mut evaluation: ExpanderEvaluation,
     ) -> Result<bool> {
-        let replaced = if let Some(replacement) = evaluation.replacement.take() {
-            self.collect(state, sources, resolutions, origin_source, replacement)?
-        } else {
-            false
+        let keep_written_item = match mem::take(&mut evaluation.decision) {
+            OwnerDecision::Keep => true,
+            OwnerDecision::Remove => false,
+            OwnerDecision::Replace(replacement) => {
+                !self.collect(state, sources, resolutions, origin_source, replacement)?
+            }
         };
-        let mut changed = replaced;
-        let keep_written_item = !replaced;
+        let mut changed = !keep_written_item;
         evaluation.record_inputs(self.source, &mut state.generated_items, keep_written_item);
         if self.kind == ExpanderItemKind::Attribute && keep_written_item {
             DeclarationCollector::new(

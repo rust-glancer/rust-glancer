@@ -6,14 +6,12 @@ use rg_syntax::{AstNode as _, ast, ast::HasName as _};
 use super::utils::{ExpanderFixture, Invocation};
 use crate::{ExpanderOutput, ExpanderResult};
 
-const INCOMPLETE: &str = "required option scan is incomplete";
-
 /// Apply the template to a fixed owner. These cases vary only the arguments
 /// that the selector can read.
 fn expand(template: &str, args: &str) -> Result<ExpanderOutput> {
     let fixture = ExpanderFixture::compile(
         ProcMacroKind::Attribute,
-        &format!("macro_rules! example {{ attr($($args:tt)*) ($s:named_struct) => {template}; }}"),
+        &format!("macro_rules! example {{ attr($args:tokens) ($s:named_struct) => {template}; }}"),
         &[],
     )
     .unwrap();
@@ -26,30 +24,18 @@ fn expand(template: &str, args: &str) -> Result<ExpanderOutput> {
 }
 
 #[track_caller]
-fn check_function(template: &str, args: &str, expected: Result<Option<&str>, &str>) {
-    let actual = expand(template, args)
-        .map(|expansion| {
-            let Ok(ExpanderResult::Rust(syntax)) =
-                expansion.parse(ExpansionParseKind::Items).output
-            else {
-                panic!("the template must produce Rust items");
-            };
-            syntax
-                .parse
-                .syntax_node()
-                .descendants()
-                .find_map(ast::Fn::cast)
-                .map(|function| function.name().unwrap().text().to_string())
-        })
-        .map_err(|error| error.to_string());
-    assert_eq!(
-        actual
-            .as_ref()
-            .map(Option::as_deref)
-            .map_err(String::as_str),
-        expected,
-        "{template} on {args}"
-    );
+fn check_function(template: &str, args: &str, expected: Option<&str>) {
+    let expansion = expand(template, args).unwrap();
+    let Ok(ExpanderResult::Rust(syntax)) = expansion.parse(ExpansionParseKind::Items).output else {
+        panic!("the template must produce Rust items");
+    };
+    let actual = syntax
+        .parse
+        .syntax_node()
+        .descendants()
+        .find_map(ast::Fn::cast)
+        .map(|function| function.name().unwrap().text().to_string());
+    assert_eq!(actual.as_deref(), expected, "{template} on {args}");
 }
 
 #[test]
@@ -59,20 +45,27 @@ fn guards_only_emit_functions_for_proven_conditions() {
     let any = "when any { for s in args.entries((skip)) }";
     let none = "when none { for s in args.entries((skip)) }";
     let not_one = "when none { let [_] = args.entries((skip)) }";
-    let emits = Ok(Some("getter"));
-    let incomplete = Err(INCOMPLETE);
+    let selected = "let [_] = select {
+        for g in args.entries((group($t:tokens)))
+        yield g.t.entry(n, (arg = $n:ident))
+    }";
+    let emits = Some("getter");
+    let incomplete = None;
 
     for (guard, args, expected) in [
+        (selected, "group(arg = one)", emits),
+        (selected, "group(arg = one), group(@custom)", incomplete),
+        (selected, "group(@custom)", incomplete),
         (absence, "unrelated", emits),
         (absence, "@custom, skip", incomplete),
-        (absence, "skip, @custom", Ok(None)),
+        (absence, "skip, @custom", None),
         (exactly_one, "unrelated, skip", emits),
         (exactly_one, "skip, @custom, skip", incomplete),
         (any, "skip, @custom", emits),
         (any, "@custom, skip", incomplete),
         (none, "unrelated", emits),
         (none, "@custom, skip", incomplete),
-        (none, "skip, @custom", Ok(None)),
+        (none, "skip, @custom", None),
         (not_one, "@custom, skip", incomplete),
         (not_one, "skip, skip, @custom", emits),
     ] {
@@ -90,9 +83,9 @@ fn first_entry_only_uses_the_default_after_a_complete_scan() {
         } { fn $name() {} }}
     }"#;
     for (args, expected) in [
-        ("unrelated", Ok(Some("fallback"))),
-        ("name = chosen, @custom", Ok(Some("chosen"))),
-        ("@custom, name = chosen", Err(INCOMPLETE)),
+        ("unrelated", Some("fallback")),
+        ("name = chosen, @custom", Some("chosen")),
+        ("@custom, name = chosen", None),
     ] {
         check_function(template, args, expected);
     }
@@ -116,6 +109,21 @@ fn incomplete_scans_preserve_independent_reads_without_shortening_generated_rust
     let signature = r#"{ $s
         fn generated(${for a in args.entries((arg($p:ident))) sep(,) { ${a.p}: u8 }}) {}
     }"#;
-    check_function(signature, "arg(first)", Ok(Some("generated")));
-    check_function(signature, args, Err(INCOMPLETE));
+    check_function(signature, "arg(first)", Some("generated"));
+    check_function(signature, args, None);
+}
+
+#[test]
+fn an_undecidable_argument_skips_only_its_own_read() {
+    let result = expand(
+        r#"keep reads {
+        expr(before);
+        expr(call(${args.entry(value,(key = $value:expr))}));
+        expr(after);
+    }"#,
+        "@unfinished",
+    )
+    .unwrap();
+    let reads: Vec<_> = result.reads.iter().map(|r| r.tokens.to_string()).collect();
+    assert_eq!(reads, ["before", "after"]);
 }

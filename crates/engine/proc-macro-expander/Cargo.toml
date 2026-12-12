@@ -10,9 +10,10 @@ description = "Declarative proc-macro expanders for Rust Glancer."
 [dependencies]
 anyhow.workspace = true
 cargo_metadata.workspace = true
+heck.workspace = true
 hex.workspace = true
 miniz_oxide = { workspace = true, features = ["std"] }
-proc-macro2.workspace = true
+proc-macro2 = { workspace = true, features = ["span-locations"] }
 rayon.workspace = true
 rg_arena.workspace = true
 rg_builtin_proc_macros.workspace = true

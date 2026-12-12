@@ -46,8 +46,9 @@ impl CheckedBundle {
                 contents.insert(entry.rule_path.clone(), text);
             }
             let definition = manifest.definition(&entry, contents[&entry.rule_path].clone());
-            let expander = ProcExpander::compile(&definition)
-                .with_context(|| format!("invalid expander {}", entry.export))?;
+            let expander = ProcExpander::compile(&definition).with_context(|| {
+                format!("invalid expander {} in {}", entry.export, entry.rule_path)
+            })?;
             rules.push(CheckedRule {
                 entry,
                 definition,

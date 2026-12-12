@@ -21,7 +21,7 @@ pub use self::{
     origin::ExpansionOrigin,
 };
 use self::{
-    expander_limits::ExpansionLimit,
+    expander_limits::{ExpanderWork, ExpansionLimit},
     mbe::{ExpandErrorKind, MacroCallStyle, Rule, expander::expand_expander_rule},
 };
 
@@ -72,8 +72,16 @@ impl ExpanderRule {
             .map_err(|error| anyhow::anyhow!("{error}"))
     }
 
-    pub fn expand(&self, args: &TopSubtree, site: Span) -> anyhow::Result<Option<TopSubtree>> {
-        expand_expander_rule(&self.0, args, site)
+    pub fn expand(
+        &self,
+        args: &TopSubtree,
+        site: Span,
+        work: &ExpanderWork,
+    ) -> anyhow::Result<Option<TopSubtree>> {
+        let mut remaining = work.0.get();
+        let result = expand_expander_rule(&self.0, args, site, &mut remaining);
+        work.0.set(remaining);
+        result
             .map(|value| value.map(|output| output.tokens))
             .map_err(|error| match &error.inner.1 {
                 ExpandErrorKind::LimitExceeded => ExpansionLimit::Work.into(),

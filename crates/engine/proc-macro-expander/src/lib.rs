@@ -12,11 +12,11 @@
 //!
 //! ```text
 //! macro_rules! instrument {
-//!     attr(skip($p:ident)) ($f:item) => { $f } reads { parameter($p); };
+//!     attr(skip($p:ident)) ($f:item) => keep reads { parameter($p); };
 //! }
 //! ```
 //!
-//! The output `$f` keeps the function as written. The `reads` clause tells the
+//! The result `keep` preserves the function as written. The `reads` clause tells the
 //! editor that `request` inside the attribute names a parameter of that function.
 //!
 //! A function-like rule can tell the editor the result type even when the actual
@@ -46,7 +46,10 @@ use self::descriptions::DescriptionNames;
 pub use self::{
     body::ExpanderBodySyntax,
     descriptions::{ExpanderDescriptionId, ExpanderDocumentation},
-    expander::{ExpanderFailure, ExpanderInput, ExpanderOutput, ExpanderResult, ProcExpander},
+    expander::{
+        AttributeEffect, ExpanderFailure, ExpanderInput, ExpanderOutput, ExpanderResult,
+        ProcExpander,
+    },
     reads::{ExpanderInputRead, ExpanderInputReadKind, ExpanderNote},
 };
 

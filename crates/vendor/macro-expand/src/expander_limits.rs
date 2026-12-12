@@ -28,6 +28,28 @@ impl std::fmt::Display for ExpansionLimit {
 impl std::error::Error for ExpansionLimit {}
 
 pub(crate) const MAX_WORK: usize = 65_536;
+
+/// All strict matches, including probes inside a selector, share one invocation's budget.
+pub struct ExpanderWork(pub(crate) std::cell::Cell<usize>);
+
+impl Default for ExpanderWork {
+    fn default() -> Self {
+        Self(std::cell::Cell::new(MAX_WORK))
+    }
+}
+
+impl ExpanderWork {
+    pub fn spend(&self, count: usize) -> Result<(), ExpansionLimit> {
+        self.0.set(
+            self.0
+                .get()
+                .checked_sub(count)
+                .ok_or(ExpansionLimit::Work)?,
+        );
+        Ok(())
+    }
+}
+
 pub const MAX_DESCENDANT_CALLS: usize = 256;
 pub const MAX_TOKENS: usize = 16_384;
 pub const MAX_DEPTH: usize = 48;

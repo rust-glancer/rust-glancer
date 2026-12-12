@@ -7,7 +7,9 @@ use rg_cfg_eval::CfgEvaluator;
 use rg_ir_model::{BodySource, CrateRef, LocalDefRef, ModuleRef, Path, ProcMacroKind};
 use rg_item_tree::ItemNode;
 use rg_macro_runtime::{ExpansionSyntax, MacroExpansionRuntime};
-use rg_proc_macro_expander::{ExpanderDefinition, ExpanderInput, ExpanderOutput, ProcExpander};
+use rg_proc_macro_expander::{
+    AttributeEffect, ExpanderDefinition, ExpanderInput, ExpanderOutput, ProcExpander,
+};
 use rg_source::QueryContext;
 use rg_syntax::{AstNode as _, ast};
 use rg_text::RustEdition;
@@ -23,14 +25,35 @@ use crate::{
     MacroDefinitionView, expander::ExpanderCall,
 };
 
-/// Usable output from one pass. The caller decides whether to apply it or retry name lookup.
+/// Decide the fate of the written item independently of any siblings queued
+/// by an earlier attribute. Only replacement requires a new source file.
 #[derive(Default)]
-pub(crate) struct ExpanderEvaluation {
-    pub(crate) additions: Vec<Contribution>,
-    pub(crate) replacement: Option<Contribution>,
+pub(crate) enum OwnerDecision<T> {
+    #[default]
+    Keep,
+    Replace(T),
+    Remove,
+}
+
+/// The destination accepts the syntax before the attribute walk can stop.
+/// A module accepts item contributions, a trait accepts associated items.
+pub(crate) struct ExpanderEvaluation<T = Contribution> {
+    pub(crate) additions: Vec<T>,
+    pub(crate) decision: OwnerDecision<T>,
     inputs: AnnotatedItemInputs,
     /// A missing name may resolve on retry. Other macros may still contribute usable output.
     pub(crate) has_unresolved_names: bool,
+}
+
+impl<T> Default for ExpanderEvaluation<T> {
+    fn default() -> Self {
+        Self {
+            additions: Vec::new(),
+            decision: OwnerDecision::Keep,
+            inputs: AnnotatedItemInputs::default(),
+            has_unresolved_names: false,
+        }
+    }
 }
 
 impl ExpanderEvaluation {
@@ -92,6 +115,54 @@ impl ExpanderEvaluation {
         Ok(Some(result))
     }
 
+    /// Collect editor inputs for a function declared inside another body. Its attribute can
+    /// come from a `use` inside the enclosing block, so evaluate it after collecting the block's
+    /// declarations. The caller gets the inputs for the written function's body and its hover notes.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn local_function_inputs(
+        function: ast::Fn,
+        source: BodySource,
+        module: ModuleRef,
+        fallback: ModuleRef,
+        edition: RustEdition,
+        cfg: CfgEvaluator<'_>,
+        db: &QueryContext<'_>,
+        definitions: &dyn DefMapSource,
+        runtime: &mut MacroExpansionRuntime,
+    ) -> Result<FunctionAttributeInputs> {
+        let owner =
+            OwnerSyntax::written_function(function, source, module.origin.origin_crate(), edition);
+        let defs = DefMapQuery::new(definitions);
+        let result = Self::run(
+            &owner,
+            module,
+            None,
+            true,
+            db,
+            cfg,
+            |path| {
+                let resolver = defs.name_resolver();
+                let scope = resolver.attribute_scope(module, fallback, path)?;
+                Ok(resolver.attribute_definition(scope, path)?)
+            },
+            |id, rule| runtime.expander(id, rule),
+            Some,
+        )?;
+        let mut expressions = Vec::new();
+        if matches!(result.decision, OwnerDecision::Keep) {
+            for expr in result.inputs.expressions {
+                expressions.extend(expr.syntax(db)?);
+            }
+        }
+        let mut notes = Vec::new();
+        for note in result.inputs.written.notes {
+            notes.extend(note.resolve(db)?);
+        }
+        Ok(FunctionAttributeInputs { expressions, notes })
+    }
+}
+
+impl<T> ExpanderEvaluation<T> {
     /// Try attributes in written order. A forwarding rule keeps the item available for the
     /// next attribute. The first replacement that passes syntax checks ends the walk. If the
     /// item survives, each derive runs on the same capture of the item that remains.
@@ -105,6 +176,7 @@ impl ExpanderEvaluation {
         cfg: CfgEvaluator<'_>,
         mut resolve: impl FnMut(&Path) -> Result<Option<MacroDefinitionView<'defs>>>,
         mut compile: impl FnMut(LocalDefRef, &Arc<ExpanderDefinition>) -> Option<Arc<ProcExpander>>,
+        accept: impl Fn(Contribution) -> Option<T>,
     ) -> Result<Self> {
         let ExpanderCalls {
             attributes,
@@ -163,8 +235,8 @@ impl ExpanderEvaluation {
             };
             let compiled = compile(call.definition.def_ref, &call.rule);
             if let Some(expansion) = invocation.expand_items(compiled, input, cfg) {
-                result.accept(owner, expansion, &call, module);
-                if result.replacement.is_some() {
+                result.accept(owner, expansion, &call, module, &accept);
+                if !matches!(result.decision, OwnerDecision::Keep) {
                     return Ok(result);
                 }
             }
@@ -198,7 +270,7 @@ impl ExpanderEvaluation {
                 {
                     expansion.output = Some(output);
                 }
-                result.accept(owner, expansion, &call, module);
+                result.accept(owner, expansion, &call, module, &accept);
             }
         }
         Ok(result)
@@ -211,27 +283,32 @@ impl ExpanderEvaluation {
         expansion: ExpanderOutput<Option<ExpansionSyntax>>,
         call: &ResolvedCall<'_>,
         module: ModuleRef,
+        accept: &impl Fn(Contribution) -> Option<T>,
     ) {
-        if let Some(syntax) = expansion.output {
-            let replaces_item = call.rule.kind == ProcMacroKind::Attribute;
+        if expansion.attribute == Some(AttributeEffect::Remove) {
+            self.decision = OwnerDecision::Remove;
+        } else if let Some(syntax) = expansion.output {
+            let replaces = expansion.attribute == Some(AttributeEffect::Replace);
             let contribution = Contribution {
                 syntax,
                 name: call.rule.export.to_string(),
                 defining_crate: call.definition.data.dollar_crate,
                 site: call.site,
-                macro_input_span: replaces_item.then(|| owner.macro_input_span()),
+                macro_input_span: replaces.then(|| owner.macro_input_span()),
             };
-            if replaces_item {
-                self.replacement = Some(contribution);
-            } else {
-                self.additions.push(contribution);
+            if let Some(output) = accept(contribution) {
+                if replaces {
+                    self.decision = OwnerDecision::Replace(output);
+                } else {
+                    self.additions.push(output);
+                }
             }
         }
         self.inputs.record_expansion(
             owner,
             module,
             call,
-            self.replacement.is_none(),
+            matches!(self.decision, OwnerDecision::Keep),
             expansion.notes,
             expansion.reads,
         );
@@ -253,51 +330,6 @@ impl ExpanderEvaluation {
                 .extend(self.inputs.expressions.drain(..).map(|expr| (source, expr)));
         }
         mem::take(&mut self.inputs.written).record_into(&mut store.expander_inputs);
-    }
-
-    /// Collect editor inputs for a function declared inside another body. Its attribute can
-    /// come from a `use` inside the enclosing block, so evaluate it after collecting the block's
-    /// declarations. The caller gets the inputs for the written function's body and its hover notes.
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn local_function_inputs(
-        function: ast::Fn,
-        source: BodySource,
-        module: ModuleRef,
-        fallback: ModuleRef,
-        edition: RustEdition,
-        cfg: CfgEvaluator<'_>,
-        db: &QueryContext<'_>,
-        definitions: &dyn DefMapSource,
-        runtime: &mut MacroExpansionRuntime,
-    ) -> Result<FunctionAttributeInputs> {
-        let owner =
-            OwnerSyntax::written_function(function, source, module.origin.origin_crate(), edition);
-        let defs = DefMapQuery::new(definitions);
-        let result = Self::run(
-            &owner,
-            module,
-            None,
-            true,
-            db,
-            cfg,
-            |path| {
-                let resolver = defs.name_resolver();
-                let scope = resolver.attribute_scope(module, fallback, path)?;
-                Ok(resolver.attribute_definition(scope, path)?)
-            },
-            |id, rule| runtime.expander(id, rule),
-        )?;
-        let mut expressions = Vec::new();
-        if result.replacement.is_none() {
-            for expr in result.inputs.expressions {
-                expressions.extend(expr.syntax(db)?);
-            }
-        }
-        let mut notes = Vec::new();
-        for note in result.inputs.written.notes {
-            notes.extend(note.resolve(db)?);
-        }
-        Ok(FunctionAttributeInputs { expressions, notes })
     }
 }
 

@@ -24,6 +24,7 @@ use crate::{
         ExpanderEvaluation, ItemOrder, MAX_MACRO_EXPANSION_DEPTH, MacroScopeData, OwnerSyntax,
         cfg_select::SelectedCfgArm,
         expander_inputs::ItemMacroInputs,
+        expander_item::OwnerDecision,
         generated_tree::GeneratedSourceLowering,
         resolve::{ItemMacroCallee, ItemMacroResolver},
     },
@@ -312,37 +313,27 @@ impl<E: CrateResolutionEnv + MacroDefinitionEnv> MemberExpansionBuilder<'_, '_, 
             self.cfg,
             |path| Ok(resolver.attribute_definition(module, path)?),
             |id, rule| runtime.expander(id, rule),
+            |contribution| {
+                MemberExpansion::from_syntax(
+                    contribution.syntax,
+                    &contribution.name,
+                    contribution.site,
+                    contribution.macro_input_span,
+                    Some(contribution.defining_crate),
+                )
+            },
         )?;
-        let replacement = outcome.replacement.take().and_then(|contribution| {
-            MemberExpansion::from_syntax(
-                contribution.syntax,
-                &contribution.name,
-                contribution.site,
-                contribution.macro_input_span,
-                Some(contribution.defining_crate),
-            )
-        });
-        // Output that cannot appear in an impl or trait leaves the written member and its
-        // function inputs in place.
-        outcome.record_inputs(member.source, &mut self.generated, replacement.is_none());
-        if let Some(replacement) = replacement {
-            self.enqueue_expansion(member, None, replacement)?;
-            return Ok(true);
-        }
-        for contribution in outcome.additions.into_iter().rev() {
-            let Some(expansion) = MemberExpansion::from_syntax(
-                contribution.syntax,
-                &contribution.name,
-                contribution.site,
-                contribution.macro_input_span,
-                Some(contribution.defining_crate),
-            ) else {
-                // Invalid output for an impl or trait leaves its original member visible.
-                return Ok(false);
-            };
+        let keep = matches!(outcome.decision, OwnerDecision::Keep);
+        outcome.record_inputs(member.source, &mut self.generated, keep);
+        // Pending members are a stack. Process the replacement first, then
+        // siblings in the order in which the attributes introduced them.
+        for expansion in outcome.additions.into_iter().rev() {
             self.enqueue_expansion(member, None, expansion)?;
         }
-        Ok(false)
+        if let OwnerDecision::Replace(replacement) = outcome.decision {
+            self.enqueue_expansion(member, None, replacement)?;
+        }
+        Ok(!keep)
     }
 
     /// Resolve and expand one call without changing the traversal. `None` means there is no usable

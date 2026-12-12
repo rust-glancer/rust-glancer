@@ -18,23 +18,6 @@ const MAX_CONFIG_BYTES: u64 = 128 * 1024;
 
 type ConfigResult<T> = Result<T, Box<dyn Error + Send + Sync>>;
 
-/// An omitted option inherits the value from the shared file. An empty list replaces it.
-#[derive(Debug, Clone, Default, PartialEq, Eq, MemorySize)]
-pub struct ProcMacroConfig {
-    pub bundles: Option<Vec<PathBuf>>,
-    pub registries: Option<Vec<PathBuf>>,
-    pub disable: Option<Vec<ProcMacroDisable>>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, MemorySize)]
-pub struct ProcMacroDisable {
-    pub package: String,
-    pub source: String,
-    pub version: String,
-    pub kind: String,
-    pub export: String,
-}
-
 #[derive(Default)]
 pub(crate) struct WorkspaceConfig {
     proc_macros: ProcMacroConfig,
@@ -125,6 +108,14 @@ impl WorkspaceConfig {
     }
 }
 
+/// An omitted option inherits the value from the shared file. An empty list replaces it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, MemorySize)]
+pub struct ProcMacroConfig {
+    pub bundles: Option<Vec<PathBuf>>,
+    pub registries: Option<Vec<PathBuf>>,
+    pub disable: Option<Vec<ProcMacroDisable>>,
+}
+
 impl ProcMacroConfig {
     fn parse(table: &mut dyn TableLike) -> ConfigResult<Self> {
         for (key, _) in table.iter() {
@@ -176,6 +167,15 @@ impl ProcMacroConfig {
             disable,
         })
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, MemorySize)]
+pub struct ProcMacroDisable {
+    pub package: String,
+    pub source: String,
+    pub version: String,
+    pub kind: String,
+    pub export: String,
 }
 
 impl ProcMacroDisable {

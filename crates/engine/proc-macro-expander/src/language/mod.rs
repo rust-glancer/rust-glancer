@@ -2,9 +2,9 @@
 //! calls attached to Rust items. The parser checks the macro name and the kind
 //! of input each arm accepts against the export declared in `bundle.toml`.
 
+use std::fmt;
+
 use anyhow::Result;
-use proc_macro2::TokenStream;
-use quote::quote;
 use rg_ir_model::ProcMacroKind;
 use rg_macro_expand::{
     ExpanderRule,
@@ -13,16 +13,16 @@ use rg_macro_expand::{
 use rg_syntax::{LexedStr, T};
 use rg_tt::Span;
 use syn::{
-    ItemMacro, Token,
+    ItemMacro,
     ext::IdentExt as _,
     parse::{ParseStream, Parser as _},
 };
 
-use self::parse::{ParsedArm, SingleCapture};
+use self::parse::{ParsedArm, ParsedOutput, SingleCapture};
 pub(crate) use self::parse::{group, word};
 use crate::{
-    ExpanderDefinition, ExpanderResult,
-    structured::{OwnerShape, StructuredArm},
+    ExpanderDefinition,
+    structured::{OwnerShape, StructuredArm, StructuredOutput},
     tokens,
 };
 
@@ -30,24 +30,46 @@ mod parse;
 #[cfg(test)]
 mod tests;
 
-#[derive(Debug)]
+/// A position in the rule file. This is independent of the caller spans
+/// carried by generated Rust. Do not retain proc_macro2 spans across files.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct RuleLocation {
+    line: u32,
+    column: u32,
+}
+
+impl RuleLocation {
+    pub(crate) fn new(span: proc_macro2::Span) -> Self {
+        let at = span.start();
+        // The file size limit bounds both numbers.
+        Self {
+            line: at.line as u32,
+            column: at.column as u32 + 1,
+        }
+    }
+}
+
+impl fmt::Display for RuleLocation {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "at {}:{}", self.line, self.column)
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
 pub(crate) enum ArmOutputKind {
     Rust,
+    Attribute(crate::AttributeEffect),
     Unknown,
     Opaque,
 }
 
-/// One alternative in the rule file. Ordinary patterns such as `$item:item`
-/// go through the Rust macro matcher. A named shape such as `$s:named_struct`
-/// gives a structured template access to the item's fields and attributes.
 #[derive(Debug)]
 pub(crate) enum Arm {
     Rust {
         rule: ExpanderRule,
-        output_kind: ArmOutputKind,
-        forwards_owner: bool,
+        kind: ArmOutputKind,
     },
-    Structured(StructuredArm),
+    Structured(Box<StructuredArm>),
 }
 
 impl Arm {
@@ -73,6 +95,10 @@ impl Arm {
                 _ => {}
             }
         }
+        // proc_macro2 keeps source text for span lookups on this thread.
+        // Arms contain only our own tokens once compilation is over. It is
+        // safe to release the previous source before starting the next file.
+        proc_macro2::extra::invalidate_current_thread_spans();
         let source: ItemMacro = syn::parse_str(&definition.rules)?;
         anyhow::ensure!(
             source.mac.path.is_ident("macro_rules")
@@ -92,8 +118,22 @@ impl Arm {
                 if arms.len() >= 128 {
                     return Err(input.error("too many expander arms"));
                 }
-                let arm: ParsedArm = input.parse()?;
-                arms.push(Self::compile(arm, definition.kind, span).map_err(|e| input.error(e))?);
+                let start = input.span();
+                let compiled = ParsedArm::parse(input, span)
+                    .map_err(anyhow::Error::from)
+                    .and_then(|arm| Self::compile(arm, definition, span))
+                    .map_err(|error| {
+                        let at = error
+                            .downcast_ref::<syn::Error>()
+                            .map_or(start, syn::Error::span);
+                        let error = if error.is::<RuleLocation>() {
+                            error
+                        } else {
+                            error.context(RuleLocation::new(at))
+                        };
+                        syn::Error::new(at, format!("arm {} {error:#}", arms.len() + 1))
+                    })?;
+                arms.push(compiled);
             }
             Ok(arms)
         })
@@ -102,7 +142,7 @@ impl Arm {
         Ok(arms)
     }
 
-    fn compile(arm: ParsedArm, kind: ProcMacroKind, span: Span) -> Result<Self> {
+    fn compile(arm: ParsedArm, definition: &ExpanderDefinition, span: Span) -> Result<Self> {
         let ParsedArm {
             style,
             arguments,
@@ -110,55 +150,34 @@ impl Arm {
             output,
             reads,
         } = arm;
-        anyhow::ensure!(style == kind, "arm kind differs from manifest");
-        let (output_kind, output) = match output {
-            ExpanderResult::Rust(tokens) => (ArmOutputKind::Rust, tokens),
-            ExpanderResult::Opaque(ty) => (ArmOutputKind::Opaque, ty),
-            ExpanderResult::Unknown => (ArmOutputKind::Unknown, TokenStream::new()),
-        };
+        anyhow::ensure!(style == definition.kind, "arm kind differs from manifest");
         let capture = syn::parse2::<SingleCapture>(pattern.clone()).ok();
 
-        // Returning just the captured item preserves its written body and parameter scope.
-        let returns_capture = style == ProcMacroKind::Attribute
-            && capture.as_ref().is_some_and(|capture| {
-                (|input: ParseStream| {
-                    input.parse::<Token![$]>()?;
-                    word(input)
-                })
-                .parse2(output.clone())
-                .is_ok_and(|name| name == capture.name)
-            });
-        if let Some(capture) = &capture
-            && let Some(shape) = OwnerShape::parse(&capture.fragment)
-        {
-            anyhow::ensure!(
-                style != ProcMacroKind::FunctionLike,
-                "structured views require an owner"
-            );
-            return Ok(Self::Structured(StructuredArm::compile(
-                capture.name.clone(),
-                shape,
-                arguments,
-                output,
-                reads,
-                span,
-                returns_capture,
-            )?));
-        }
+        let owner = capture
+            .as_ref()
+            .and_then(|c| OwnerShape::parse(&c.fragment).map(|shape| (c.name.clone(), shape)));
+        anyhow::ensure!(
+            owner.is_none() || style != ProcMacroKind::FunctionLike,
+            "structured views require an owner"
+        );
 
-        let forwards_owner = returns_capture && capture.is_some_and(|c| c.fragment == "item");
         let matcher = match arguments {
-            Some(args) => quote!((#args)(#pattern)),
-            None => pattern,
+            Some(args) if owner.is_some() => Some(args),
+            Some(args) => Some(quote::quote!((#args)(#pattern))),
+            None if owner.is_some() => None,
+            None => Some(pattern),
         };
-        let matcher = tokens::token_tree(matcher, span)?;
-        // Both templates share captures. Transcribe them together in separate groups.
-        let template = tokens::token_tree(quote!({#output} {#reads}), span)?;
-        let rule = ExpanderRule::compile(&matcher, &template)?;
-        Ok(Self::Rust {
-            rule,
-            output_kind,
-            forwards_owner,
-        })
+        let output = match output {
+            ParsedOutput::Conditional(output) => output,
+            ParsedOutput::Template(kind, tokens) => StructuredOutput::compile(kind, tokens, span)?,
+        };
+        StructuredArm::compile(
+            owner,
+            matcher,
+            output,
+            reads,
+            span,
+            &definition.description_names,
+        )
     }
 }

@@ -66,7 +66,17 @@ impl MetaTemplate {
         edition: impl Copy + Fn(SyntaxContext) -> Edition,
         pattern: TtIter<'_>,
     ) -> Result<Self, ParseError> {
-        MetaTemplate::parse(edition, pattern, Mode::Pattern)
+        MetaTemplate::parse(edition, pattern, Mode::Pattern { strict: false })
+    }
+
+    /// Ordinary macros recover from a misspelled fragment. A registry rule
+    /// must report the typo even if a later arm matches every example.
+    pub(crate) fn parse_expander_pattern(pattern: TtIter<'_>) -> Result<Self, ParseError> {
+        MetaTemplate::parse(
+            SyntaxContext::edition,
+            pattern,
+            Mode::Pattern { strict: true },
+        )
     }
 
     pub(crate) fn parse_template(
@@ -145,7 +155,7 @@ impl MetaTemplate {
                                     ParseError::unexpected("invalid metavariable expression")
                                 })?
                             }
-                            Mode::Pattern => {
+                            Mode::Pattern { .. } => {
                                 return Err(ParseError::unexpected(
                                     "`${}` metavariable expressions are not allowed in matchers",
                                 ));
@@ -179,7 +189,7 @@ impl MetaTemplate {
                             Op::Var { name, kind, id }
                         }
                         tt::Leaf::Punct(punct @ tt::Punct { char: '$', .. }) => match mode {
-                            Mode::Pattern => {
+                            Mode::Pattern { .. } => {
                                 return Err(ParseError::unexpected(
                                     "`$$` is not allowed on the pattern side",
                                 ));
@@ -230,7 +240,7 @@ impl MetaTemplate {
         src: &mut TtIter<'_>,
         mode: Mode,
     ) -> Result<Option<MetaVarKind>, ParseError> {
-        if let Mode::Pattern = mode {
+        if let Mode::Pattern { strict } = mode {
             src.expect_char(':')
                 .map_err(|()| ParseError::unexpected("missing fragment specifier"))?;
             let ident = src
@@ -264,6 +274,12 @@ impl MetaTemplate {
                 "tt" => MetaVarKind::Tt,
                 "lifetime" => MetaVarKind::Lifetime,
                 "literal" => MetaVarKind::Literal,
+                _ if strict => {
+                    return Err(ParseError::unexpected(&format!(
+                        "unknown matcher fragment {}",
+                        ident.sym
+                    )));
+                }
                 _ => return Ok(None),
             };
             return Ok(Some(kind));
@@ -543,6 +559,6 @@ impl PartialEq for Separator {
 
 #[derive(Clone, Copy)]
 enum Mode {
-    Pattern,
+    Pattern { strict: bool },
     Template,
 }

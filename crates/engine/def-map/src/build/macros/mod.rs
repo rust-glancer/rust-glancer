@@ -70,6 +70,15 @@ pub(super) struct ItemMacroExpansion {
     pub(super) expansion_origin: ExpansionOrigin,
 }
 
+impl ItemMacroExpansion {
+    fn identity(&self) -> &str {
+        match &self.invocation {
+            ItemMacroInvocation::Bang(call) => call.site.identity(),
+            ItemMacroInvocation::AttributeOrDerive { name, .. } => name,
+        }
+    }
+}
+
 /// Both kinds of invocation can be the parent of generated calls. Only a bang call
 /// carries arguments, lookup state, and proof of which tokens are safe to rename.
 #[derive(Debug, Clone)]
@@ -91,15 +100,6 @@ pub(super) struct BangMacroCall {
     pub(super) site: MacroCallSite,
     pub(super) state: BangMacroCallState,
     pub(super) has_copy_coverage: bool,
-}
-
-impl ItemMacroExpansion {
-    fn identity(&self) -> &str {
-        match &self.invocation {
-            ItemMacroInvocation::Bang(call) => call.site.identity(),
-            ItemMacroInvocation::AttributeOrDerive { name, .. } => name,
-        }
-    }
 }
 
 /// Says whether an invocation came from source or from another expansion.

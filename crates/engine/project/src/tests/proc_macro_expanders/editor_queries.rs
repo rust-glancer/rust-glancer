@@ -386,6 +386,61 @@ fn call() {
 }
 
 #[test]
+fn rename_only_updates_generated_names_with_a_fixed_affix() {
+    let fixture = ProjectFixture::build(&attribute_fixture_spec(
+        r#"
+macro_rules! observe {
+    attr() ($d:named_struct) => keep {
+        ${let builder = { ${concat(${d.name}, Builder)} } {
+            struct $builder;
+            struct ${concat($builder, Error)};
+        }}
+        struct ${concat(${d.name}, _, ${snake_case(d.name)})};
+    };
+}
+"#,
+        r#"
+#[provider::observe]
+struct $decl$Order {}
+fn use_types(_: $simple$OrderBuilder, _: $nested$OrderBuilderError, _: $combined$Order_order) {}
+"#,
+    ));
+    fixture.project().inspect(|snapshot| {
+        let editor = EditorQueries {
+            fixture: &fixture,
+            snapshot,
+        };
+        editor.check_definitions(&[("combined", Some("Order_order"))]);
+        let (context, declaration) = editor.position("decl");
+        let result = snapshot
+            .analysis()
+            .rename(
+                context.crate_ref,
+                context.file,
+                declaration,
+                "Purchase",
+                ReferenceQuery::find_references(&[context.crate_ref], true),
+            )
+            .unwrap()
+            .expect("the written name can be renamed");
+        let edits = result
+            .edits
+            .iter()
+            .map(|edit| (edit.span.start, edit.new_text.as_str()))
+            .collect::<Vec<_>>();
+        assert!(edits.contains(&(declaration, "Purchase")));
+        assert!(edits.contains(&(editor.position("simple").1, "PurchaseBuilder")));
+        assert!(edits.contains(&(editor.position("nested").1, "PurchaseBuilderError")));
+        // Replacing only the prefix would produce `Purchase_order`.
+        assert!(
+            !edits
+                .iter()
+                .any(|(offset, _)| *offset == editor.position("combined").1)
+        );
+    });
+}
+
+#[test]
 fn copied_field_tokens_resolve_to_generated_signatures() {
     let fixture = ProjectFixture::build(&attribute_fixture_spec(
         r#"
@@ -473,7 +528,7 @@ struct Handle {
 #[test]
 fn consumed_parameter_navigation_follows_the_unsaved_source() {
     let fixture = ProjectFixture::build(&attribute_fixture_spec(
-        "macro_rules! observe { attr(skip($name:ident)) ($item:item) => { $item } reads { parameter($name); }; }",
+        "macro_rules! observe { attr(skip($name:ident)) ($item:item) => keep reads { parameter($name); }; }",
         "#[provider::observe(skip(request))] fn process(request: u16, another: u16) {}",
     ));
     let path = fixture.path("src/lib.rs");
@@ -780,6 +835,9 @@ fn member_completion_preserves_the_original_reads_notes_and_failure() {
     let profile = ProfileTest::start(profile_descriptors(), "def_map.expanders");
     let fixture = ProjectFixture::build(&function_fixture_spec(
         r#"macro_rules! observe {
+            (options $args:tokens) => unknown reads {
+                ${for opt in args.entries((value = $v:expr)) { expr(${opt.v}); }}
+            };
             ($flag:ident, $ty:ty, $($tail:tt)*) => { fn } reads {
                 note($flag, option);
                 ty($ty);
@@ -791,6 +849,7 @@ struct Payload;
 struct User { name: u32 }
 fn f(user: User) {
     let _ = provider::observe!($flag$flag, $ty$Payload, user.$dot$);
+    let _ = provider::observe!(options value = $first$user, value = user.$option_dot$);
 }
 "#,
     ));
@@ -799,17 +858,22 @@ fn f(user: User) {
             fixture: &fixture,
             snapshot,
         };
-        let (context, offset) = editor.position("dot");
-        let completion = snapshot
-            .analysis()
-            .completions_at(CompletionQuery::new(
-                context.crate_ref,
-                context.file,
-                offset,
-            ))
-            .unwrap();
-        assert!(completion.items.iter().any(|item| item.label == "name"));
-        editor.check_definitions(&[("ty", Some("Payload"))]);
+        for marker in ["dot", "option_dot"] {
+            let (context, offset) = editor.position(marker);
+            let completion = snapshot
+                .analysis()
+                .completions_at(CompletionQuery::new(
+                    context.crate_ref,
+                    context.file,
+                    offset,
+                ))
+                .unwrap();
+            assert!(
+                completion.items.iter().any(|item| item.label == "name"),
+                "{marker}"
+            );
+        }
+        editor.check_definitions(&[("first", Some("user")), ("ty", Some("Payload"))]);
         let hover = editor.hover_at("flag").expect("option help");
         assert!(
             hover
@@ -821,6 +885,83 @@ fn f(user: User) {
     profile
         .finish()
         .assert_counter_path("def_map.expanders.invalid_output", 1);
+}
+
+#[test]
+fn attributes_can_add_siblings_before_the_next_attribute_decides_what_to_keep() {
+    let fixture = ProjectFixture::build(&attribute_fixture_spec(
+        r#"macro_rules! observe {
+            attr(try_remove, $e:tokens) ($f:item) => remove reads { expr($e); };
+            attr(first, $e:expr) ($f:fn_item) => keep { struct Extra; } reads { expr($e); };
+            attr(conditional) ($f:fn_item) => {
+                ${when any f.attrs(rewrite) { fn changed() {} }}
+            };
+            attr($mode:ident) ($f:item) => match mode {
+                (next) => keep { struct Next; };
+                (sibling) => keep { fn sibling(&self) {} };
+                (after_invalid_read) => keep { fn after_error() {} };
+                (invalid_member) => { struct Invalid; };
+                (replace) => { fn rewritten() {} };
+                (remove) => remove;
+                _ => keep;
+            };
+        }"#,
+        r#"
+struct Request { id: u32 }
+#[provider::observe(first, $request$request.$id$id)]
+#[provider::observe(next)]
+fn handle(request: Request) {}
+#[provider::observe(replace)]
+fn old() {}
+#[provider::observe(remove)]
+fn removed() {}
+#[provider::observe(conditional)]
+fn original() {}
+#[provider::observe(try_remove, x +)]
+#[provider::observe(after_invalid_read)]
+fn failed_removal() {}
+impl Request {
+    #[provider::observe(invalid_member)]
+    #[provider::observe(sibling)]
+    #[provider::observe(remove)]
+    fn hidden(&self) {}
+}
+fn caller(request: Request) {
+    request.$sibling$sibling();
+    request.$hidden$hidden();
+    $call$handle(request);
+    let _: $extra$Extra;
+    let _: $next$Next;
+    $replaced$rewritten();
+    $old$old();
+    $removed$removed();
+    $original$original();
+    $failed_removal$failed_removal();
+    $after_error$after_error();
+}
+"#,
+    ));
+    fixture.project().inspect(|snapshot| {
+        let editor = EditorQueries {
+            fixture: &fixture,
+            snapshot,
+        };
+        editor.check_definitions(&[
+            ("request", Some("request")),
+            ("id", Some("id")),
+            ("call", Some("handle")),
+            ("extra", Some("Extra")),
+            ("next", Some("Next")),
+            ("replaced", Some("rewritten")),
+            ("old", None),
+            ("removed", None),
+            ("original", Some("original")),
+            ("failed_removal", Some("failed_removal")),
+            ("after_error", Some("after_error")),
+            ("sibling", Some("sibling")),
+            ("hidden", None),
+        ]);
+    });
 }
 
 #[test]
@@ -864,7 +1005,7 @@ fn expander_profile_distinguishes_misses_reads_and_rejected_output() {
 macro_rules! observe {
     (read $ty:ty) => unknown reads { ty($ty); };
     (broken $ty:ty) => { fn } reads { ty($ty); };
-    (bad_note $name:ident) => unknown reads { note($name, missing); };
+    (bad_note $name:ident $description:ident) => unknown reads { note($name, $description); };
     (item) => { struct Extra; };
     (valid) => { fn available() {} };
 }
@@ -875,14 +1016,14 @@ macro_rules! observe {
 struct Payload;
 struct Host;
 provider::observe!(miss);
-provider::observe!(bad_note field);
+provider::observe!(bad_note field missing);
 provider::observe!(read $module$Payload);
 provider::observe!(broken $bad_module$Payload);
 provider::observe!(DEEP);
 provider::observe!(valid);
 impl Host {
     provider::observe!(miss);
-    provider::observe!(bad_note field);
+    provider::observe!(bad_note field missing);
     provider::observe!(read $member$Payload);
     provider::observe!(broken $bad_member$Payload);
     provider::observe!(DEEP);
@@ -891,7 +1032,7 @@ impl Host {
 }
 fn caller() {
     let _ = provider::observe!(miss);
-    let _ = provider::observe!(bad_note field);
+    let _ = provider::observe!(bad_note field missing);
     let _ = provider::observe!(read $body$Payload);
     let _ = provider::observe!(broken $bad_body$Payload);
     let _ = provider::observe!(DEEP);

@@ -1,9 +1,9 @@
-//! Read one arm of a `.rge` file, leaving Rust patterns and templates as tokens
-//! for the compiler. For example, `attr(skip($p:ident)) ($f:item)` has an
-//! argument pattern and a separate pattern for the annotated function.
+//! A rule has one result and optional reads. Attribute choices use the
+//! same result grammar as unconditional attributes.
 
 use proc_macro2::{Delimiter, TokenStream, TokenTree};
 use rg_ir_model::ProcMacroKind;
+use rg_tt::Span;
 use syn::{
     Ident, Token,
     ext::IdentExt as _,
@@ -11,26 +11,34 @@ use syn::{
     token::{Brace, Paren},
 };
 
-use crate::ExpanderResult;
+use super::ArmOutputKind;
+use crate::{AttributeEffect, structured::StructuredOutput};
 
 mod kw {
     syn::custom_keyword!(attr);
     syn::custom_keyword!(derive);
     syn::custom_keyword!(reads);
+    syn::custom_keyword!(keep);
+    syn::custom_keyword!(remove);
     syn::custom_keyword!(unknown);
     syn::custom_keyword!(opaque);
+}
+
+pub(super) enum ParsedOutput {
+    Template(ArmOutputKind, TokenStream),
+    Conditional(StructuredOutput),
 }
 
 pub(super) struct ParsedArm {
     pub(super) style: ProcMacroKind,
     pub(super) arguments: Option<TokenStream>,
     pub(super) pattern: TokenStream,
-    pub(super) output: ExpanderResult<TokenStream>,
+    pub(super) output: ParsedOutput,
     pub(super) reads: TokenStream,
 }
 
-impl Parse for ParsedArm {
-    fn parse(input: ParseStream<'_>) -> syn::Result<Self> {
+impl ParsedArm {
+    pub(super) fn parse(input: ParseStream<'_>, span: Span) -> syn::Result<Self> {
         let lookahead = input.lookahead1();
         let style = if lookahead.peek(Paren) {
             ProcMacroKind::FunctionLike
@@ -57,18 +65,27 @@ impl Parse for ParsedArm {
         };
 
         input.parse::<Token![=>]>()?;
-        let output = if input.peek(Brace) {
-            ExpanderResult::Rust(group(input, Delimiter::Brace)?)
+        let output = if style == ProcMacroKind::Attribute && input.peek(Token![match]) {
+            ParsedOutput::Conditional(StructuredOutput::parse(
+                input,
+                span,
+                Self::attribute_output,
+            )?)
+        } else if style == ProcMacroKind::Attribute {
+            let (effect, tokens) = Self::attribute_output(input)?;
+            ParsedOutput::Template(ArmOutputKind::Attribute(effect), tokens)
+        } else if input.peek(Brace) {
+            ParsedOutput::Template(ArmOutputKind::Rust, group(input, Delimiter::Brace)?)
         } else if style == ProcMacroKind::FunctionLike && input.peek(kw::unknown) {
             input.parse::<kw::unknown>()?;
-            ExpanderResult::Unknown
+            ParsedOutput::Template(ArmOutputKind::Unknown, TokenStream::new())
         } else if style == ProcMacroKind::FunctionLike && input.peek(kw::opaque) {
             input.parse::<kw::opaque>()?;
             let ty = group(input, Delimiter::Parenthesis)?;
             if ty.is_empty() {
                 return Err(input.error("opaque output needs a type"));
             }
-            ExpanderResult::Opaque(ty)
+            ParsedOutput::Template(ArmOutputKind::Opaque, ty)
         } else {
             return Err(input.error("expected an output template"));
         };
@@ -87,6 +104,30 @@ impl Parse for ParsedArm {
             output,
             reads,
         })
+    }
+
+    /// A result can appear after the arm matcher or in a branch of a match.
+    fn attribute_output(input: ParseStream<'_>) -> syn::Result<(AttributeEffect, TokenStream)> {
+        if input.peek(kw::keep) {
+            input.parse::<kw::keep>()?;
+            let siblings = if input.peek(Brace) {
+                group(input, Delimiter::Brace)?
+            } else {
+                TokenStream::new()
+            };
+            Ok((AttributeEffect::Keep, siblings))
+        } else if input.peek(kw::remove) {
+            input.parse::<kw::remove>()?;
+            Ok((AttributeEffect::Remove, TokenStream::new()))
+        } else if input.peek(Brace) {
+            let tokens = group(input, Delimiter::Brace)?;
+            if tokens.is_empty() {
+                return Err(input.error("use remove for an empty attribute replacement"));
+            }
+            Ok((AttributeEffect::Replace, tokens))
+        } else {
+            Err(input.error("expected an output template, keep or remove"))
+        }
     }
 }
 

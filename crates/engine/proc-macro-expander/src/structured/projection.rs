@@ -13,19 +13,21 @@ use syn::{
 };
 
 use super::{
-    Bindings, CapturePattern, Selection,
+    Bindings, CapturePattern, Captures, Document, Selection, Value,
     entries::EntrySelector,
-    view::{Document, Value},
+    scope::{Fields, Record, Scope, Shape},
+    view::{NodeKind, Property},
 };
 use crate::{
-    language::{group, word},
+    language::{RuleLocation, group, word},
     tokens,
 };
 
 #[derive(Debug)]
 enum Step {
     Entries(EntrySelector),
-    Property(String),
+    Field(String, RuleLocation),
+    Property(Property),
     Attributes(AttributeSelector),
 }
 
@@ -35,13 +37,15 @@ enum Step {
 #[derive(Debug)]
 pub(super) struct Projection {
     root: String,
+    location: RuleLocation,
     steps: Vec<Step>,
 }
 
 impl Projection {
-    pub(super) fn binding(root: String) -> Self {
+    pub(super) fn binding(root: Ident) -> Self {
         Self {
-            root,
+            location: RuleLocation::new(root.span()),
+            root: root.to_string(),
             steps: Vec::new(),
         }
     }
@@ -51,9 +55,10 @@ impl Projection {
     }
 
     pub(super) fn parse(input: ParseStream<'_>, span: Span) -> syn::Result<Self> {
-        let mut projection = Self::binding(word(input)?);
+        let mut projection = Self::binding(input.call(syn::ext::IdentExt::parse_any)?);
         while input.peek(Token![.]) {
             input.parse::<Token![.]>()?;
+            let location = RuleLocation::new(input.span());
             let name = word(input)?;
             let step = if input.peek(Paren) {
                 let args = group(input, ProcDelimiter::Parenthesis)?;
@@ -77,25 +82,85 @@ impl Projection {
                     _ => return Err(input.error("unknown expander selector")),
                 }
             } else {
-                Step::Property(name)
+                Step::Field(name, location)
             };
             projection.steps.push(step);
         }
         Ok(projection)
     }
 
+    pub(super) fn narrow(&self, scope: &mut Scope, pattern: &CapturePattern) {
+        if let [Step::Field(key, _)] = self.steps.as_slice()
+            && key == "head"
+            && let Some(literal) = &pattern.literal
+        {
+            scope.narrow_head(&self.root, literal);
+        }
+    }
+
+    pub(super) fn check(&mut self, scope: &mut Scope) -> Result<Shape> {
+        let mut shape = scope.resolve(&self.root, None).context(self.location)?;
+        for step in &mut self.steps {
+            shape = match step {
+                Step::Field(key, location) => {
+                    if let Shape::Record(fields) = &shape {
+                        scope.field(&self.root, key, fields).context(*location)?;
+                        Shape::Tokens
+                    } else {
+                        let (property, result) =
+                            Property::resolve(&shape, key).context(*location)?;
+                        *step = Step::Property(property);
+                        result
+                    }
+                }
+                Step::Property(_) => unreachable!("projection checked twice"),
+                Step::Entries(selector) => {
+                    shape.require_tokens()?;
+                    selector.shape()?
+                }
+                Step::Attributes(selector) => {
+                    anyhow::ensure!(
+                        matches!(
+                            shape,
+                            Shape::Node(NodeKind::Syntax(_) | NodeKind::Struct { .. })
+                        ),
+                        "attribute selection needs a declaration"
+                    );
+                    let fields = match selector {
+                        AttributeSelector::Named(_) => Fields::new(),
+                        AttributeSelector::Matching(pattern) => pattern.fields(),
+                        AttributeSelector::Options(selector) => selector.pattern.fields(),
+                    };
+                    Shape::List(Box::new(Shape::Record(vec![Record { head: None, fields }])))
+                }
+            };
+        }
+        Ok(shape)
+    }
+
     pub(super) fn get(&self, doc: &Document<'_>, bindings: &Bindings) -> Result<Value> {
         let mut value = bindings
+            .values
             .get(&self.root)
             .with_context(|| format!("unknown expander binding {}", self.root))?
             .clone();
         for step in &self.steps {
-            doc.spend(1)?;
+            doc.call.spend(1)?;
             if matches!(value, Value::Unknown) {
                 break;
             }
             value = match step {
-                Step::Property(name) => value.property(doc, name)?,
+                Step::Property(property) => property.get(doc, &value)?,
+                Step::Field(key, at) => {
+                    let Value::Record(record) = value else {
+                        anyhow::bail!("expected selector record")
+                    };
+                    record
+                        .get(key)
+                        .cloned()
+                        .with_context(|| format!("missing match capture {key}"))
+                        .context(*at)?
+                }
                 Step::Entries(selector) => selector.select(doc, value.tokens(doc)?)?,
                 Step::Attributes(selector) => selector.select(doc, &value)?,
             };
@@ -119,14 +184,15 @@ impl AttributeSelector {
             anyhow::bail!("attribute selection needs a declaration")
         };
         let mut matches = Vec::new();
+        let mut complete = true;
         for meta in doc.metas(node)? {
             match self {
                 Self::Named(key) if meta.simple_name().as_deref() == Some(key.as_str()) => {
-                    matches.push(Value::Record(Bindings::new()));
+                    matches.push(Value::Record(Captures::new().into()));
                 }
                 Self::Matching(pattern) => {
-                    if let Some(row) = pattern.captures(&doc.attribute_tokens(&meta)?, doc.site)? {
-                        matches.push(Value::Record(row));
+                    if let Some(row) = pattern.captures(&doc.attribute_tokens(&meta)?, doc)? {
+                        matches.push(Value::Record(row.into()));
                     }
                 }
                 Self::Options(options)
@@ -134,13 +200,16 @@ impl AttributeSelector {
                 {
                     if let ast::Meta::TokenTreeMeta(meta) = meta {
                         let list = meta.token_tree().context("missing option list")?;
-                        options.collect(doc, doc.option_tokens(&list), &mut matches)?;
+                        complete &= options.collect(doc, doc.option_tokens(&list), &mut matches)?;
                     }
                 }
                 _ => {}
             }
         }
-        Ok(Value::List(Selection::complete(matches)))
+        Ok(Value::from(Selection {
+            items: matches,
+            complete,
+        }))
     }
 }
 
@@ -164,7 +233,7 @@ impl OptionSelector {
             while !args.peek(Paren) {
                 let key = args.parse::<Ident>()?;
                 children.push(
-                    CapturePattern::compile(quote!(#key ($($contents:tt)*)), span)
+                    CapturePattern::compile(quote!(#key ($contents:tokens)), span)
                         .map_err(|e| args.error(e))?,
                 );
                 args.parse::<Token![,]>()?;
@@ -196,12 +265,13 @@ impl OptionSelector {
         doc: &Document<'_>,
         input: TopSubtree,
         matches: &mut Vec<Value>,
-    ) -> Result<()> {
+    ) -> Result<bool> {
+        let mut complete = true;
         let mut lists = vec![input];
         for child in &self.children {
             let mut nested = Vec::new();
-            self.for_each_entry(doc, lists, |entry| {
-                if let Some(mut row) = child.captures(&entry, doc.site)? {
+            complete &= self.for_each_entry(doc, lists, |entry| {
+                if let Some(mut row) = child.captures(&entry, doc)? {
                     nested.push(
                         row.remove("contents")
                             .context("missing nested option contents")?
@@ -212,12 +282,13 @@ impl OptionSelector {
             })?;
             lists = nested;
         }
-        self.for_each_entry(doc, lists, |entry| {
-            if let Some(row) = self.pattern.captures(&entry, doc.site)? {
-                matches.push(Value::Record(row));
+        complete &= self.for_each_entry(doc, lists, |entry| {
+            if let Some(row) = self.pattern.captures(&entry, doc)? {
+                matches.push(Value::Record(row.into()));
             }
             Ok(())
-        })
+        })?;
+        Ok(complete)
     }
 
     fn for_each_entry(
@@ -225,18 +296,20 @@ impl OptionSelector {
         doc: &Document<'_>,
         lists: Vec<TopSubtree>,
         mut visit: impl FnMut(TopSubtree) -> Result<()>,
-    ) -> Result<()> {
+    ) -> Result<bool> {
+        let mut complete = true;
         for list in lists {
-            doc.spend(list.view().token_trees().len())?;
-            let entries = self
-                .split
-                .expand(&list, doc.site)?
-                .context("malformed option list")?;
+            doc.call.spend(list.view().token_trees().len())?;
+            let Some(entries) = self.split.expand(&list, doc.call.site, &doc.call.work)? else {
+                complete = false;
+                doc.call.incomplete.set(true);
+                continue;
+            };
             let mut entries = entries.iter();
             while !entries.is_empty() {
                 visit(tokens::take_group(&mut entries)?)?;
             }
         }
-        Ok(())
+        Ok(complete)
     }
 }

@@ -1,91 +1,231 @@
 //! Output templates for structured arms. The same substitution syntax can build
 //! generated Rust or describe a captured token in a `reads` clause.
 
-use std::mem;
+use std::{mem, rc::Rc};
 
 use anyhow::{Context as _, Result};
 use proc_macro2::{Delimiter as ProcDelimiter, TokenStream, TokenTree};
-use rg_std::ExpectedUnique;
 use rg_tt::{
     Span, TopSubtree,
-    tt::{Delimiter, DelimiterKind, Ident, Leaf, TopSubtreeBuilder},
+    tt::{
+        Delimiter, DelimiterKind, Ident, Leaf, LitKind, Literal, MAX_GLUED_PUNCT_LEN,
+        TopSubtreeBuilder,
+    },
 };
 use syn::{
     Token,
     parse::{ParseStream, Parser as _},
 };
 
-use super::{Bindings, block::Block, projection::Projection, view::Document};
-use crate::{language::word, tokens};
+use super::{
+    Bindings, Document, Value,
+    block::Block,
+    name::Name,
+    projection::Projection,
+    scope::{Driver, Scope},
+};
+use crate::{
+    descriptions::DescriptionNames,
+    language::{RuleLocation, word},
+    reads::ParsedReads,
+    tokens,
+};
+
+/// A Rust repetition follows the captures from one matcher group. A
+/// structured block inside the repetition sees only the current iteration.
+#[derive(Debug)]
+struct Repeat {
+    body: Template,
+    separator: TopSubtree,
+    op: char,
+    captures: Vec<Driver>,
+}
+
+impl Repeat {
+    fn parse(
+        body: TokenStream,
+        input: &mut impl Iterator<Item = TokenTree>,
+        span: Span,
+        reads: Option<&DescriptionNames>,
+    ) -> Result<Self> {
+        let mut separator = Vec::new();
+        let op = loop {
+            let token = input.next().context("missing repetition operator")?;
+            if let TokenTree::Punct(p) = &token
+                && matches!(p.as_char(), '*' | '+' | '?')
+            {
+                break p.as_char();
+            }
+            // Rust tokenizes a separator such as `::` into several
+            // punctuation marks and a lifetime into a quote and a name.
+            let valid = match (&token, separator.as_slice()) {
+                (TokenTree::Group(_), _) => false,
+                (_, []) => true,
+                (TokenTree::Ident(_), [TokenTree::Punct(p)]) => p.as_char() == '\'',
+                (TokenTree::Punct(_), previous) => {
+                    previous.len() < MAX_GLUED_PUNCT_LEN
+                        && previous.iter().all(|t| matches!(t, TokenTree::Punct(_)))
+                }
+                _ => false,
+            };
+            anyhow::ensure!(valid, "expected a repetition operator");
+            separator.push(token);
+        };
+        anyhow::ensure!(
+            op != '?' || separator.is_empty(),
+            "optional repetition cannot have a separator"
+        );
+        Ok(Self {
+            body: Template::parse(body, span, reads)?,
+            separator: tokens::token_tree(separator.into_iter().collect(), span)?,
+            op,
+            captures: Vec::new(),
+        })
+    }
+
+    fn append(
+        &self,
+        doc: &Document<'_>,
+        bindings: &Bindings,
+        output: &mut TopSubtreeBuilder,
+        mode: RenderMode,
+    ) -> Result<bool> {
+        let mut columns = Vec::new();
+        for driver in &self.captures {
+            let mut value = bindings.values.get(&driver.root);
+            if let Some(field) = &driver.field {
+                value = match value {
+                    Some(Value::Record(record)) => record.get(field),
+                    _ => None,
+                };
+            }
+            let Some(Value::Repeated(values)) = value else {
+                anyhow::bail!("missing repeated capture {}", driver.root);
+            };
+            columns.push((driver, values));
+        }
+        let len = columns[0].1.len();
+        anyhow::ensure!(
+            columns.iter().all(|(_, values)| values.len() == len),
+            "different repetition lengths"
+        );
+        for i in 0..len {
+            let mut row = bindings.fork(doc)?;
+            row.indices.push(i);
+            for (driver, values) in &columns {
+                if let Some(field) = &driver.field {
+                    let Some(Value::Record(record)) = row.values.get_mut(&driver.root) else {
+                        unreachable!("checked record driver")
+                    };
+                    Rc::make_mut(record).insert(field.clone(), values[i].clone());
+                } else {
+                    row.values.insert(driver.root.clone(), values[i].clone());
+                }
+            }
+            if i > 0 {
+                doc.call.append(output, &self.separator)?;
+            }
+            if !self.body.append(doc, &row, output, mode)? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+}
 
 #[derive(Debug)]
 enum Part {
     Literal(TopSubtree),
     Group(DelimiterKind, Template, Span),
+    Variable(Projection),
     Projection(Projection),
-    Block(Block),
-    Concat(Vec<Template>, Span),
+    Block(Box<Block>),
+    Repeat(Repeat),
+    Name(Box<Name>, Span),
+    Index(usize, Span, RuleLocation),
+    Count(String, usize, Span, RuleLocation),
+    Ignore(String, RuleLocation),
     DollarCrate(Span),
+    // A read is atomic. An unfinished payload must not leave a dangling
+    // `expr(` or swallow the next complete statement.
+    Read(String, Template, Span),
 }
 
 impl Part {
-    fn substitution(stream: TokenStream, span: Span) -> Result<Self> {
-        let first = stream
-            .clone()
-            .into_iter()
-            .next()
-            .context("empty substitution")?
-            .to_string();
+    fn substitution(
+        stream: TokenStream,
+        span: Span,
+        reads: Option<&DescriptionNames>,
+    ) -> Result<Self> {
+        let mut tokens = stream.clone().into_iter();
+        let first = tokens.next().context("empty substitution")?.to_string();
+        let call = matches!(tokens.next(), Some(TokenTree::Group(_)));
         match first.as_str() {
-            "for" | "let" | "when" => Ok(Self::Block(Block::parse(stream, span)?)),
-            "concat" => {
-                let args = (|input: ParseStream| {
-                    word(input)?;
-                    let pieces;
-                    syn::parenthesized!(pieces in input);
-                    let mut args = Vec::new();
-                    while !pieces.is_empty() {
-                        let mut part = TokenStream::new();
-                        while !pieces.is_empty() && !pieces.peek(Token![,]) {
-                            part.extend([pieces.parse::<TokenTree>()?]);
-                        }
-                        if part.is_empty() {
-                            return Err(pieces.error("expected a concat argument"));
-                        }
-                        args.push(Template::compile(part, span).map_err(|e| pieces.error(e))?);
-                        if !pieces.is_empty() {
-                            pieces.parse::<Token![,]>()?;
-                        }
-                    }
-                    if args.len() < 2 {
-                        return Err(input.error("concat needs at least two arguments"));
-                    }
-                    Ok(args)
-                })
-                .parse2(stream)?;
-                Ok(Self::Concat(args, span))
+            "for" | "let" | "when" | "match" => {
+                Ok(Self::Block(Box::new(Block::parse(stream, span, reads)?)))
             }
+            "concat" | "snake_case" | "upper_camel_case" if call => {
+                Ok(Self::Name(Box::new(Name::parse(stream, span)?), span))
+            }
+            "ignore" | "index" | "count" if call => Ok((|input: ParseStream| {
+                let at = RuleLocation::new(input.span());
+                let op = word(input)?;
+                let args;
+                syn::parenthesized!(args in input);
+                let name = if op != "index" {
+                    args.parse::<Token![$]>()?;
+                    word(&args)?
+                } else {
+                    String::new()
+                };
+                let depth = if args.is_empty() {
+                    0
+                } else {
+                    if op == "count" {
+                        args.parse::<Token![,]>()?;
+                    }
+                    if op == "ignore" {
+                        return Err(args.error("expected one capture"));
+                    }
+                    args.parse::<syn::LitInt>()?.base10_parse()?
+                };
+                if !args.is_empty() {
+                    return Err(args.error("unexpected repetition argument"));
+                }
+                Ok(match op.as_str() {
+                    "index" => Self::Index(depth, span, at),
+                    "count" => Self::Count(name, depth, span, at),
+                    _ => Self::Ignore(name, at),
+                })
+            })
+            .parse2(stream)?),
+            "len" if call => anyhow::bail!("use count on a repeated capture"),
             _ => Ok(Self::Projection(Projection::parse_stream(stream, span)?)),
         }
     }
 }
 
-/// Whether a block must produce its full token sequence or may emit the individual
-/// reads it could establish from a partially understood input.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum RenderMode {
     Tokens,
     Reads,
 }
 
-/// A sequence of literal tokens and substitutions. In `fn ${f.name}() {}` the
-/// function name comes from the matched field and keeps its source location.
-/// The surrounding tokens come from the rule.
+/// Literal Rust and substitutions. Parse a read payload as an ordinary
+/// template, even when its surrounding loop can emit partial reads.
 #[derive(Debug)]
-pub(super) struct Template(Vec<Part>);
+pub(super) struct Template(Box<[Part]>);
 
 impl Template {
     pub(super) fn compile(stream: TokenStream, span: Span) -> Result<Self> {
+        Self::parse(stream, span, None)
+    }
+
+    pub(super) fn parse(
+        stream: TokenStream,
+        span: Span,
+        reads: Option<&DescriptionNames>,
+    ) -> Result<Self> {
         let mut parts = Vec::new();
         let mut literal = TokenStream::new();
         let mut input = stream.into_iter();
@@ -93,14 +233,40 @@ impl Template {
             let part = match token {
                 TokenTree::Punct(p) if p.as_char() == '$' => match input.next() {
                     Some(TokenTree::Ident(name)) if name == "crate" => Part::DollarCrate(span),
-                    Some(TokenTree::Ident(name)) => {
-                        Part::Projection(Projection::binding(name.to_string()))
-                    }
+                    Some(TokenTree::Ident(name)) => Part::Variable(Projection::binding(name)),
                     Some(TokenTree::Group(g)) if g.delimiter() == ProcDelimiter::Brace => {
-                        Part::substitution(g.stream(), span)?
+                        Part::substitution(g.stream(), span, reads)?
                     }
-                    _ => anyhow::bail!("expected a capture or a structured substitution"),
+                    Some(TokenTree::Group(g)) if g.delimiter() == ProcDelimiter::Parenthesis => {
+                        Part::Repeat(Repeat::parse(g.stream(), &mut input, span, reads)?)
+                    }
+                    Some(TokenTree::Punct(dollar)) if dollar.as_char() == '$' => {
+                        literal.extend([TokenTree::Punct(dollar)]);
+                        continue;
+                    }
+                    _ => anyhow::bail!("expected a capture or a substitution"),
                 },
+                TokenTree::Ident(role) if reads.is_some() => {
+                    let at = RuleLocation::new(role.span());
+                    let Some(TokenTree::Group(group)) = input.next() else {
+                        return Err(anyhow::anyhow!("expected arguments for {role}").context(at));
+                    };
+                    if group.delimiter() != ProcDelimiter::Parenthesis
+                        || !matches!(input.next(), Some(TokenTree::Punct(p)) if p.as_char() == ';')
+                    {
+                        return Err(
+                            anyhow::anyhow!("expected {role}(...) followed by ';'").context(at)
+                        );
+                    }
+                    ParsedReads::check(
+                        &role.to_string(),
+                        group.stream(),
+                        reads.expect("read template"),
+                        span,
+                    )
+                    .context(at)?;
+                    Part::Read(role.to_string(), Self::compile(group.stream(), span)?, span)
+                }
                 TokenTree::Group(g) => Part::Group(
                     tokens::delimiter_kind(g.delimiter()),
                     Self::compile(g.stream(), span)?,
@@ -122,7 +288,48 @@ impl Template {
         if !literal.is_empty() {
             parts.push(Part::Literal(tokens::token_tree(literal, span)?));
         }
-        Ok(Self(parts))
+        Ok(Self(parts.into_boxed_slice()))
+    }
+
+    pub(super) fn literal(&self) -> bool {
+        matches!(&*self.0, [Part::Literal(_)])
+    }
+
+    pub(super) fn direct(&self) -> bool {
+        self.0.iter().all(|part| match part {
+            Part::Literal(_) | Part::Variable(_) | Part::DollarCrate(_) => true,
+            Part::Group(_, body, _) | Part::Read(_, body, _) => body.direct(),
+            Part::Repeat(repeat) => repeat.body.direct(),
+            _ => false,
+        })
+    }
+
+    pub(super) fn check(&mut self, scope: &mut Scope) -> Result<()> {
+        for part in &mut self.0 {
+            match part {
+                Part::Variable(path) | Part::Projection(path) => {
+                    path.check(scope)?.require_tokens()?
+                }
+                Part::Read(_, template, _) | Part::Group(_, template, _) => {
+                    template.check(scope)?
+                }
+                Part::Block(block) => block.check(scope)?,
+                Part::Repeat(repeat) => {
+                    repeat.captures = scope.repeat(repeat.op, |scope| repeat.body.check(scope))?;
+                }
+                Part::Index(depth, _, at) => scope.index(*depth).context(*at)?,
+                Part::Count(name, depth, _, at) => scope
+                    .resolve(name, Some(*depth))
+                    .context(*at)?
+                    .require_tokens()?,
+                Part::Ignore(name, at) => {
+                    scope.resolve(name, None).context(*at)?.require_tokens()?
+                }
+                Part::Name(name, _) => name.check(scope)?,
+                Part::Literal(_) | Part::DollarCrate(_) => {}
+            }
+        }
+        Ok(())
     }
 
     pub(super) fn render(
@@ -130,72 +337,94 @@ impl Template {
         doc: &Document<'_>,
         bindings: &Bindings,
         mode: RenderMode,
-    ) -> Result<TopSubtree> {
-        let mut output = TopSubtreeBuilder::new(Delimiter::invisible_spanned(doc.site));
-        self.append(doc, bindings, &mut output, mode)?;
-        Ok(output.build())
+    ) -> Result<Option<TopSubtree>> {
+        let mut output = TopSubtreeBuilder::new(Delimiter::invisible_spanned(doc.call.site));
+        Ok(self
+            .append(doc, bindings, &mut output, mode)?
+            .then(|| output.build()))
     }
 
+    /// False means an input was incomplete. Discard the enclosing template
+    /// before exposing any of the Rust tokens it has already emitted.
     fn append(
         &self,
         doc: &Document<'_>,
         bindings: &Bindings,
         output: &mut TopSubtreeBuilder,
         mode: RenderMode,
-    ) -> Result<()> {
+    ) -> Result<bool> {
         for part in &self.0 {
-            doc.spend(1)?;
+            doc.call.spend(1)?;
             match part {
-                Part::Literal(tokens) => doc.append(output, tokens)?,
-                Part::Projection(path) => {
-                    doc.append(output, &path.get(doc, bindings)?.tokens(doc)?)?
+                Part::Literal(tokens) => doc.call.append(output, tokens)?,
+                Part::Variable(path) | Part::Projection(path) => {
+                    let value = path.get(doc, bindings)?;
+                    if matches!(value, Value::Unknown) {
+                        return Ok(false);
+                    }
+                    doc.call.append(output, &value.tokens(doc)?)?;
                 }
                 Part::Group(kind, template, span) => {
                     output.open(*kind, *span);
-                    // A reads block can emit some of its reads. Inside any one
-                    // `expr(...)`, though, dropping a piece could change the expression.
-                    template.append(doc, bindings, output, RenderMode::Tokens)?;
+                    if !template.append(doc, bindings, output, RenderMode::Tokens)? {
+                        return Ok(false);
+                    }
                     output.close(*span);
                 }
-                Part::Block(block) => block.append(doc, bindings, output, mode)?,
+                Part::Read(name, payload, span) => {
+                    let Some(tokens) = payload.render(doc, bindings, RenderMode::Tokens)? else {
+                        continue;
+                    };
+                    output.push(Leaf::Ident(Ident::new(name, *span)));
+                    output.open(DelimiterKind::Parenthesis, *span);
+                    doc.call.append(output, &tokens)?;
+                    output.close(*span);
+                    output.push(Leaf::Punct(rg_tt::tt::Punct {
+                        char: ';',
+                        spacing: rg_tt::tt::Spacing::Alone,
+                        span: *span,
+                    }));
+                }
+                Part::Repeat(repeat) => {
+                    if !repeat.append(doc, bindings, output, mode)? {
+                        return Ok(false);
+                    }
+                }
+                Part::Block(block) => {
+                    if !block.append(doc, bindings, output, mode)? {
+                        return Ok(false);
+                    }
+                }
                 Part::DollarCrate(span) => {
                     let mut span = *span;
-                    if let Some((package, target)) = doc.defining_crate {
+                    if let Some((package, target)) = doc.call.defining_crate {
                         span.bind_dollar_crate(package, target);
                     }
                     output.push(Leaf::Ident(Ident::new("$crate", span)));
                 }
-                Part::Concat(parts, span) => {
-                    let mut name = String::new();
-                    // In concat(${s.name}, Builder) the type name is the only
-                    // input. Keep its origin so tools can relate OrderBuilder
-                    // to Order. A join of two inputs has no single origin.
-                    let mut inputs = ExpectedUnique::new();
-                    for (index, part) in parts.iter().enumerate() {
-                        let tokens = part.render(doc, bindings, RenderMode::Tokens)?;
-                        let mut it = tokens.iter();
-                        let ident = it
-                            .expect_ident()
-                            .ok()
-                            .context("concat expects identifier pieces")?;
-                        anyhow::ensure!(
-                            it.is_empty(),
-                            "concat expects a single identifier per piece"
-                        );
-                        if ident.span != *span {
-                            inputs.push((index, ident.span));
-                        }
-                        name.push_str(ident.sym.as_str());
-                    }
-                    syn::parse_str::<syn::Ident>(&name).context("invalid joined identifier")?;
-                    let origin = match inputs.into_option() {
-                        Some((i, input)) if i == 0 || i + 1 == parts.len() => input,
-                        _ => *span,
+                Part::Name(name, span) => {
+                    let Some(ident) = name.render(doc, bindings, *span)? else {
+                        return Ok(false);
                     };
-                    output.push(Leaf::Ident(Ident::new(&name, origin)));
+                    output.push(Leaf::Ident(ident));
                 }
+                Part::Index(depth, span, _) | Part::Count(_, depth, span, _) => {
+                    let number = if let Part::Count(name, ..) = part {
+                        bindings.values[name].count(*depth, doc)?
+                    } else {
+                        let indices = &bindings.indices;
+                        indices[indices.len() - 1 - depth]
+                    };
+                    output.push(Leaf::Literal(Literal::new(
+                        &number.to_string(),
+                        *span,
+                        LitKind::Integer,
+                        "",
+                    )));
+                }
+                Part::Ignore(..) => {}
             }
         }
-        Ok(())
+        Ok(true)
     }
 }

@@ -77,6 +77,9 @@ impl BuiltinProcMacro {
         workspace_root: &Path,
         read: impl FnMut(&Path) -> anyhow::Result<Option<Arc<str>>>,
     ) -> Result<ExpansionSyntax, BuiltinError> {
+        // With span locations enabled, proc_macro2 retains all parsed text
+        // on this thread. Only Rust Glancer tokens cross this boundary.
+        proc_macro2::extra::invalidate_current_thread_spans();
         match self {
             Self::SqlxQuery => {
                 sqlx::expand(args, site, position, package_root, workspace_root, read)
@@ -93,6 +96,9 @@ impl BuiltinProcMacro {
         package_root: &Path,
         read: impl FnMut(&Path) -> anyhow::Result<Option<Arc<str>>>,
     ) -> Result<ExpansionSyntax, BuiltinError> {
+        // With span locations enabled, proc_macro2 retains all parsed text
+        // on this thread. Only Rust Glancer tokens cross this boundary.
+        proc_macro2::extra::invalidate_current_thread_spans();
         match self {
             Self::PestParser => pest::expand(owner, site, package_root, read),
             Self::SqlxQuery => Err(BuiltinError::Unsupported),

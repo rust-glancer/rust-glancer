@@ -25,16 +25,6 @@ pub(super) enum Files {
     Archive(BTreeMap<String, String>),
 }
 
-/// An opened bundle owns its decoded files or refers to their original source.
-/// Use the same bundle for the manifest and its rules so reads share one decode.
-pub(super) enum BundleFiles<'a> {
-    Directory(PathBuf),
-    Entries {
-        files: Cow<'a, BTreeMap<String, String>>,
-        prefix: &'a str,
-    },
-}
-
 impl Files {
     pub(super) fn bundle_path(&self, dir: &str) -> String {
         match self {
@@ -126,6 +116,16 @@ impl Files {
         );
         Ok(())
     }
+}
+
+/// An opened bundle owns its decoded files or refers to their original source.
+/// Use the same bundle for the manifest and its rules so reads share one decode.
+pub(super) enum BundleFiles<'a> {
+    Directory(PathBuf),
+    Entries {
+        files: Cow<'a, BTreeMap<String, String>>,
+        prefix: &'a str,
+    },
 }
 
 impl BundleFiles<'_> {

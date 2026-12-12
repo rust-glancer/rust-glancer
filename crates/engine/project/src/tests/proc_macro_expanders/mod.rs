@@ -224,7 +224,7 @@ fn forwarding_attribute_is_removed_before_the_next_rule_replaces_the_item() {
     let fixture = HostFixture::build(&attribute_fixture_spec(
         r#"
 macro_rules! observe {
-    attr(forward) ($item:item) => { $item };
+    attr(forward) ($item:item) => keep;
     attr(replace) (#[provider::observe(later)] pub struct Original;) => {
         pub struct Replacement;
     };

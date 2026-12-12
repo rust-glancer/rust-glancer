@@ -110,7 +110,7 @@ impl ExpanderFixture {
             ExpanderResult::Rust(tokens) if tokens.iter().is_empty() => "empty output\n".into(),
             ExpanderResult::Rust(tokens) => format!("output: {tokens}\n"),
         };
-        if result.forwards_owner {
+        if result.forwards_owner() {
             rendered.push_str("keeps written item\n");
         }
         for read in &result.reads {

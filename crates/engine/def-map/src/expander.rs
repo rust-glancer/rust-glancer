@@ -9,8 +9,8 @@ use rg_cfg_eval::CfgEvaluator;
 use rg_ir_model::{BodySource, CrateRef};
 use rg_macro_runtime::{ExpansionParseKind, ExpansionSyntax};
 use rg_proc_macro_expander::{
-    ExpanderDefinition, ExpanderFailure, ExpanderInput, ExpanderOutput, ExpanderResult,
-    ProcExpander,
+    AttributeEffect, ExpanderDefinition, ExpanderFailure, ExpanderInput, ExpanderOutput,
+    ExpanderResult, ProcExpander,
 };
 use rg_source::QueryContext;
 use rg_tt::{Span, TopSubtree};
@@ -61,9 +61,17 @@ impl<'a> ExpanderCall<'a> {
         let expansion = self.invoke(compiled, |expander| {
             expander.expand(input, self.site, Some(cfg))
         })?;
-        if expansion.forwards_owner {
-            metric::EXPANDER_FORWARDED.inc();
+        // Removal has no generated source to parse. Its reads still belong
+        // to the written invocation.
+        if expansion.attribute == Some(AttributeEffect::Remove) {
             return Some(expansion.map_output(|_| None));
+        }
+        if expansion.forwards_owner() {
+            metric::EXPANDER_FORWARDED.inc();
+            if matches!(&expansion.output, ExpanderResult::Rust(tokens) if tokens.iter().is_empty())
+            {
+                return Some(expansion.map_output(|_| None));
+            }
         }
         Some(
             expansion

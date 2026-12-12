@@ -4,8 +4,12 @@ use rg_macro_expand::expander_limits::MAX_TOKENS;
 
 use self::utils::{ExpanderFixture, Invocation};
 
+mod captures;
+mod choices;
 mod partial_input;
+mod selections;
 mod utils;
+mod views;
 
 #[test]
 fn the_first_arm_that_consumes_the_whole_input_wins() {
@@ -73,8 +77,8 @@ macro_rules! example {
 }
 
 #[test]
-fn a_bad_read_fails_the_matched_arm() {
-    let fixture = ExpanderFixture::compile(
+fn an_undeclared_note_fails_before_any_invocation() {
+    let error = ExpanderFixture::compile(
         ProcMacroKind::FunctionLike,
         r#"
 macro_rules! example {
@@ -84,11 +88,7 @@ macro_rules! example {
 "#,
         &[],
     )
-    .unwrap();
-
-    let Err(error) = fixture.expand(Invocation::Function("value")) else {
-        panic!("the matched arm should fail on its unknown note description");
-    };
+    .unwrap_err();
     assert!(
         format!("{error:#}").contains("unknown description missing"),
         "{error:#}"

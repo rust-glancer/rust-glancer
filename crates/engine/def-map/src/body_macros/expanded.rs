@@ -395,22 +395,6 @@ pub enum BodyMacroExprExpansion {
     },
 }
 
-/// The Rust syntax to lower at the call. A call such as `make_row!();` can supply a
-/// list of Rust statements or one opaque value whose type still needs to be lowered.
-pub enum BodyMacroSyntaxExpansion<T> {
-    Rust(ExpandedBodyMacro<T>),
-    Opaque(ExpandedBodyMacro<ast::Type>),
-}
-
-impl<T> BodyMacroSyntaxExpansion<T> {
-    pub(super) fn into_rust(self) -> Option<ExpandedBodyMacro<T>> {
-        match self {
-            Self::Rust(syntax) => Some(syntax),
-            Self::Opaque(_) => None,
-        }
-    }
-}
-
 impl BodyMacroExprExpansion {
     pub(super) fn builtin(
         kind: BuiltinMacroExprKind,
@@ -438,6 +422,22 @@ impl BodyMacroExprExpansion {
             kind,
             arguments,
             format_template,
+        }
+    }
+}
+
+/// The Rust syntax to lower at the call. A call such as `make_row!();` can supply a
+/// list of Rust statements or one opaque value whose type still needs to be lowered.
+pub enum BodyMacroSyntaxExpansion<T> {
+    Rust(ExpandedBodyMacro<T>),
+    Opaque(ExpandedBodyMacro<ast::Type>),
+}
+
+impl<T> BodyMacroSyntaxExpansion<T> {
+    pub(super) fn into_rust(self) -> Option<ExpandedBodyMacro<T>> {
+        match self {
+            Self::Rust(syntax) => Some(syntax),
+            Self::Opaque(_) => None,
         }
     }
 }

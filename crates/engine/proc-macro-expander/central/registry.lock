@@ -1,4 +1,4 @@
 # Source: https://github.com/rust-glancer/proc-macro-registry
-# This snapshot includes Serde bound reads on top of the recorded revision.
-revision = "32dcf34084bbf7cf8890bc80ca98be5f8e8943c7"
-sha256 = "3fa2d8eaa9fbb8ab9bc851d819c7591bf6b02d3b72a048e503fdb741bf6cb271"
+# This snapshot includes the language migration on top of the recorded revision.
+revision = "06fc4b25d2921f2d5bf207a6526744b272755e2e"
+sha256 = "2f7a0a552b86f932632e3efaa517f48a99411de1da962c89617a30caae0dd8b0"

@@ -128,7 +128,7 @@ impl DeclarativeMacro {
     ) -> Result<Rule, ParseError> {
         Ok(Rule {
             style: MacroCallStyle::FnLike,
-            lhs: MetaTemplate::parse_pattern(SyntaxContext::edition, pattern.iter())?,
+            lhs: MetaTemplate::parse_expander_pattern(pattern.iter())?,
             rhs: MetaTemplate::parse_template(SyntaxContext::edition, template.iter())?,
         })
     }

@@ -1,17 +1,22 @@
 //! Applying compiled rules to the tokens of a macro invocation.
 
-use std::{borrow::Cow, sync::Arc};
+use std::{
+    borrow::Cow,
+    cell::{Cell, OnceCell},
+    collections::HashSet,
+    sync::Arc,
+};
 
 use anyhow::{Context as _, Result};
 use rg_cfg_eval::CfgEvaluator;
 use rg_ir_model::ProcMacroKind;
 use rg_macro_expand::{
     ExpansionOrigin, ExpansionParseKind, ExpansionSyntax,
-    expander_limits::{ExpansionLimit, within_limits},
+    expander_limits::{ExpanderWork, ExpansionLimit, within_limits},
 };
 use rg_tt::{
     Span, TopSubtree,
-    tt::{Delimiter, DelimiterKind, TopSubtreeBuilder},
+    tt::{Delimiter, DelimiterKind, Leaf, TokenTree, TopSubtreeBuilder},
 };
 
 use crate::{
@@ -19,8 +24,56 @@ use crate::{
     descriptions::DescriptionNames,
     language::{Arm, ArmOutputKind},
     reads::ParsedReads,
+    structured::{Document, Rendered},
     tokens,
 };
+
+/// State shared by all attempted arms, including ordinary Rust matching.
+/// The input belongs to this call and is never stored in a compiled rule.
+pub(crate) struct Invocation<'a> {
+    pub(crate) site: Span,
+    pub(crate) defining_crate: Option<(u32, u32)>,
+    pub(crate) work: ExpanderWork,
+    pub(crate) incomplete: Cell<bool>,
+    input: &'a TopSubtree,
+    leaves: OnceCell<HashSet<Leaf>>,
+}
+
+impl Invocation<'_> {
+    pub(crate) fn spend(&self, count: usize) -> Result<()> {
+        Ok(self.work.spend(count)?)
+    }
+
+    /// A generated name like `OrderBuilder` can point back to `Order` for
+    /// navigation. A note needs the original spelling as well as that span.
+    pub(crate) fn copied(&self, leaf: &Leaf) -> Result<bool> {
+        let tokens = self.input.view().token_trees();
+        if self.leaves.get().is_none() {
+            self.spend(tokens.len())?;
+        }
+        let leaves = self.leaves.get_or_init(|| {
+            tokens
+                .iter_flat_tokens()
+                .filter_map(|tt| match tt {
+                    TokenTree::Leaf(leaf) => Some(leaf),
+                    TokenTree::Subtree(_) => None,
+                })
+                .collect()
+        });
+        Ok(leaves.contains(leaf))
+    }
+
+    pub(crate) fn append(&self, output: &mut TopSubtreeBuilder, tokens: &TopSubtree) -> Result<()> {
+        let view = tokens.view().token_trees();
+        self.spend(view.len())?;
+        output.extend_with_tt(view);
+        Ok(())
+    }
+
+    pub(crate) fn empty(&self) -> TopSubtree {
+        TopSubtreeBuilder::new(Delimiter::invisible_spanned(self.site)).build()
+    }
+}
 
 /// The tokens available to a rule at one call. A function-like macro gets the
 /// contents of its delimiters, and a derive gets the annotated declaration.
@@ -101,6 +154,16 @@ impl ExpanderFailure {
     }
 }
 
+/// What happens to the item after an attribute matches. Only a replacement
+/// needs the generated items to stand in for the original declaration.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AttributeEffect {
+    /// The output contains only siblings of the original item.
+    Keep,
+    Replace,
+    Remove,
+}
+
 /// What a matched rule tells the editor about this invocation. The result, the
 /// input to analyze, and help attached to individual tokens are separate. A rule
 /// can attach a note to a SQL string when it only supplies a return type.
@@ -108,12 +171,16 @@ pub struct ExpanderOutput<T = ExpanderResult<TopSubtree>> {
     pub output: T,
     pub reads: Vec<ExpanderInputRead>,
     pub notes: Vec<ExpanderNote>,
-    /// An attribute arm that returns its captured item unchanged can leave the original
-    /// declaration in place. This keeps its parameters and body in their written scopes.
-    pub forwards_owner: bool,
+    pub attribute: Option<AttributeEffect>,
+    // An unfinished entry can hide an expression even in a successful match.
+    incomplete: bool,
 }
 
 impl<T> ExpanderOutput<T> {
+    pub fn forwards_owner(&self) -> bool {
+        matches!(self.attribute, Some(AttributeEffect::Keep))
+    }
+
     /// Only the generated result changes when we parse or check it. Keep
     /// the input information even when that check fails.
     pub fn map_output<U>(self, map: impl FnOnce(T) -> U) -> ExpanderOutput<U> {
@@ -121,7 +188,8 @@ impl<T> ExpanderOutput<T> {
             output: map(self.output),
             reads: self.reads,
             notes: self.notes,
-            forwards_owner: self.forwards_owner,
+            attribute: self.attribute,
+            incomplete: self.incomplete,
         }
     }
 }
@@ -179,6 +247,7 @@ pub enum ExpanderResult<T> {
 pub struct ProcExpander {
     kind: ProcMacroKind,
     arms: Vec<Arm>,
+    defining_crate: Option<(u32, u32)>,
     description_names: Arc<DescriptionNames>,
 }
 
@@ -187,6 +256,7 @@ impl ProcExpander {
         Ok(Self {
             kind: definition.kind,
             arms: Arm::compile_all(definition)?,
+            defining_crate: None,
             description_names: Arc::clone(&definition.description_names),
         })
     }
@@ -194,10 +264,10 @@ impl ProcExpander {
     /// Give `$crate` written in a rule the identity of the crate that defines the
     /// macro. A caller may have reached the same macro through a re-export.
     pub fn bind_dollar_crate(&mut self, package: u32, target: u32) {
+        self.defining_crate = Some((package, target));
         for arm in &mut self.arms {
-            match arm {
-                Arm::Rust { rule, .. } => rule.bind_dollar_crate(package, target),
-                Arm::Structured(arm) => arm.defining_crate = Some((package, target)),
+            if let Arm::Rust { rule, .. } = arm {
+                rule.bind_dollar_crate(package, target);
             }
         }
     }
@@ -213,32 +283,56 @@ impl ProcExpander {
     ) -> Result<Option<ExpanderOutput>> {
         let tokens = input.matcher_tokens(site)?;
         anyhow::ensure!(input.kind() == self.kind, "wrong invocation style");
+        let call = Invocation {
+            site,
+            defining_crate: self.defining_crate,
+            input: &tokens,
+            work: ExpanderWork::default(),
+            incomplete: Cell::new(false),
+            leaves: OnceCell::new(),
+        };
+        let doc = Document::new(&call, cfg);
         for arm in &self.arms {
-            let (output, read_tokens, forwards_owner) = match arm {
-                Arm::Rust {
-                    rule,
-                    output_kind,
-                    forwards_owner,
-                } => {
-                    let Some(expanded) = rule.expand(&tokens, site)? else {
+            let Rendered {
+                kind,
+                output,
+                reads: read_tokens,
+                incomplete,
+            } = match arm {
+                Arm::Rust { rule, kind } => {
+                    let Some(expanded) = rule.expand(&tokens, site, &call.work)? else {
                         continue;
                     };
                     let mut parts = expanded.iter();
-                    let output = tokens::take_group(&mut parts)?;
-                    let reads = tokens::take_group(&mut parts)?;
-                    let output = match output_kind {
-                        ArmOutputKind::Rust => ExpanderResult::Rust(output),
-                        ArmOutputKind::Opaque => ExpanderResult::Opaque(output),
-                        ArmOutputKind::Unknown => ExpanderResult::Unknown,
-                    };
-                    (output, reads, *forwards_owner)
+                    Rendered {
+                        kind: *kind,
+                        output: tokens::take_group(&mut parts)?,
+                        reads: tokens::take_group(&mut parts)?,
+                        incomplete: false,
+                    }
                 }
                 Arm::Structured(arm) => {
-                    let Some((output, reads)) = arm.expand(&input, site, cfg)? else {
+                    let Some(parts) = arm.expand(&input, &tokens, &doc)? else {
                         continue;
                     };
-                    (ExpanderResult::Rust(output), reads, arm.forwards_owner)
+                    parts
                 }
+            };
+            // A replacement guarded by a template condition can recognize
+            // the item but decline to rewrite it. Only deliberate removal
+            // should hide the written declaration.
+            let (attribute, output) = match kind {
+                ArmOutputKind::Attribute(effect) => {
+                    let effect = if effect == AttributeEffect::Replace && output.iter().is_empty() {
+                        AttributeEffect::Keep
+                    } else {
+                        effect
+                    };
+                    (Some(effect), ExpanderResult::Rust(output))
+                }
+                ArmOutputKind::Rust => (None, ExpanderResult::Rust(output)),
+                ArmOutputKind::Opaque => (None, ExpanderResult::Opaque(output)),
+                ArmOutputKind::Unknown => (None, ExpanderResult::Unknown),
             };
             let output_within_limits = match &output {
                 ExpanderResult::Rust(tokens) | ExpanderResult::Opaque(tokens) => {
@@ -251,13 +345,22 @@ impl ProcExpander {
                 ExpansionLimit::Output
             );
             let ParsedReads { roles, notes } =
-                ParsedReads::parse(&read_tokens, &self.description_names)
+                ParsedReads::parse(&read_tokens, &self.description_names, &call)
                     .context(ExpanderFailure::Reads)?;
+            // A malformed read must not let an attribute hide the function.
+            // Function-like macros parse reads in the body, where completion
+            // can repair an unfinished member access such as `request.`.
+            if !matches!(input, ExpanderInput::Function(_)) {
+                for role in &roles {
+                    role.check_syntax().context(ExpanderFailure::Reads)?;
+                }
+            }
             return Ok(Some(ExpanderOutput {
                 output,
                 reads: roles,
                 notes,
-                forwards_owner,
+                attribute,
+                incomplete,
             }));
         }
         Ok(None)
@@ -273,10 +376,11 @@ impl ProcExpander {
         cfg: Option<CfgEvaluator<'_>>,
         position: ExpansionParseKind,
     ) -> Result<Option<ExpanderBodySyntax>> {
-        let syntax = self
-            .expand(ExpanderInput::Function(input), site, cfg)?
-            .map(|output| ExpanderBodySyntax::from_expansion(output, site, position));
-        if syntax.as_ref().is_some_and(|s| s.output.is_ok()) {
+        let expansion = self.expand(ExpanderInput::Function(input), site, cfg)?;
+        let incomplete = expansion.as_ref().is_some_and(|result| result.incomplete);
+        let syntax =
+            expansion.map(|output| ExpanderBodySyntax::from_expansion(output, site, position));
+        if !incomplete && syntax.as_ref().is_some_and(|s| s.output.is_ok()) {
             return Ok(syntax);
         }
         // A repaired match only contributes the expression with the missing

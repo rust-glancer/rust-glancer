@@ -1,4 +1,4 @@
-//! Expander rules that inspect the structure of an annotated Rust item.
+//! Templates that select tokens from matcher captures or a written Rust item.
 //!
 //! Consider a derive on `enum Error { Io(#[from] std::io::Error) }`. In an arm
 //! that binds the enum as `$d:struct_or_enum`, `for f in d.all_fields` visits the
@@ -7,30 +7,60 @@
 
 use std::collections::BTreeMap;
 
-use anyhow::{Context as _, Result};
-use proc_macro2::{TokenStream, TokenTree};
-use quote::quote;
-use rg_cfg_eval::CfgEvaluator;
-use rg_macro_expand::{ExpanderRule, ExpansionParseKind, ExpansionSyntax};
-use rg_syntax::{
-    AstNode as _,
-    ast::{self, HasModuleItem as _},
-};
+use anyhow::Result;
+use proc_macro2::TokenStream;
+use rg_macro_expand::ExpanderRule;
+use rg_syntax::{AstNode as _, ast};
 use rg_tt::{Span, TopSubtree};
+use syn::parse::ParseStream;
 
+pub(crate) use self::view::Document;
 use self::{
+    capture::{CapturePattern, Matcher},
+    choice::Choice,
+    scope::{Scope, Shape},
     template::{RenderMode, Template},
-    view::{Document, Value},
+    value::Value,
+    view::NodeKind,
 };
-use crate::{ExpanderInput, tokens};
+use crate::{
+    AttributeEffect, ExpanderInput,
+    descriptions::DescriptionNames,
+    language::{Arm, ArmOutputKind},
+    tokens,
+};
 
 mod block;
+mod capture;
+mod choice;
+mod clauses;
 mod entries;
+mod name;
 mod projection;
+mod scope;
 mod template;
+mod value;
 mod view;
 
-type Bindings = BTreeMap<String, Value>;
+type Captures = BTreeMap<String, Value>;
+
+/// One row in a template. A nested block inherits both the visible names
+/// and the positions of the matcher repetitions surrounding it.
+#[derive(Default)]
+struct Bindings {
+    values: Captures,
+    indices: Vec<usize>,
+}
+
+impl Bindings {
+    fn fork(&self, doc: &Document<'_>) -> Result<Self> {
+        doc.call.spend(1 + self.values.len() + self.indices.len())?;
+        Ok(Self {
+            values: self.values.clone(),
+            indices: self.indices.clone(),
+        })
+    }
+}
 
 enum SelectionDecision {
     Yes,
@@ -42,7 +72,7 @@ enum SelectionDecision {
 /// after finding one `skip`, `when any` can use that match. A clause that requires
 /// *exactly* one `skip` still needs to know what came after it.
 #[derive(Clone)]
-struct Selection<T> {
+pub(crate) struct Selection<T> {
     items: Vec<T>,
     complete: bool,
 }
@@ -84,6 +114,8 @@ impl<T> Selection<T> {
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum OwnerShape {
     Function,
+    Trait,
+    Impl,
     NamedStruct,
     TupleStruct,
     UnitStruct,
@@ -95,6 +127,8 @@ impl OwnerShape {
     pub(crate) fn parse(name: &str) -> Option<Self> {
         Some(match name {
             "fn_item" => Self::Function,
+            "trait_item" => Self::Trait,
+            "impl_item" => Self::Impl,
             "named_struct" => Self::NamedStruct,
             "tuple_struct" => Self::TupleStruct,
             "unit_struct" => Self::UnitStruct,
@@ -107,6 +141,8 @@ impl OwnerShape {
     fn matches(self, item: &ast::Item) -> bool {
         match (self, item) {
             (Self::Function, ast::Item::Fn(_))
+            | (Self::Trait, ast::Item::Trait(_))
+            | (Self::Impl, ast::Item::Impl(_))
             | (Self::StructOrEnum, ast::Item::Struct(_) | ast::Item::Enum(_))
             | (Self::Enum, ast::Item::Enum(_)) => true,
             (Self::NamedStruct, ast::Item::Struct(item)) => {
@@ -121,147 +157,174 @@ impl OwnerShape {
     }
 }
 
-/// A compiled arm whose main capture is a parsed Rust item. Attribute arguments
-/// can introduce more captures. Both the generated Rust and the `reads` template
-/// use those bindings.
+/// An attribute can choose the effect on its owner once, before rendering
+/// any siblings. Reads belong to the whole arm and use its original bindings.
+pub(crate) struct StructuredOutput {
+    choice: Choice<(ArmOutputKind, Template)>,
+    // Keep the original spelling only until we have checked both templates.
+    direct: Option<TokenStream>,
+}
+
+impl StructuredOutput {
+    pub(crate) fn compile(kind: ArmOutputKind, output: TokenStream, span: Span) -> Result<Self> {
+        let template = Template::compile(output.clone(), span)?;
+        Ok(Self {
+            choice: Choice::One((kind, template)),
+            direct: Some(output),
+        })
+    }
+
+    pub(crate) fn parse(
+        input: ParseStream<'_>,
+        span: Span,
+        result: impl Fn(ParseStream<'_>) -> syn::Result<(AttributeEffect, TokenStream)>,
+    ) -> syn::Result<Self> {
+        let choice = Choice::parse(input, span, |branch| {
+            let (effect, tokens) = result(branch)?;
+            let template = Template::compile(tokens, span).map_err(|e| branch.error(e))?;
+            Ok((ArmOutputKind::Attribute(effect), template))
+        })?;
+        Ok(Self {
+            choice,
+            direct: None,
+        })
+    }
+}
+
+pub(super) struct Rendered {
+    pub(super) kind: ArmOutputKind,
+    pub(super) output: TopSubtree,
+    pub(super) reads: TopSubtree,
+    pub(super) incomplete: bool,
+}
+
+/// Templates can inspect ordinary Rust captures, a parsed owner, or both.
+/// Only the owner path needs the syntax tree and its source map.
 #[derive(Debug)]
 pub(crate) struct StructuredArm {
-    pub(super) defining_crate: Option<(u32, u32)>,
-    binding: String,
-    shape: OwnerShape,
-    args: Option<CapturePattern>,
-    output: Template,
+    owner: Option<(String, OwnerShape)>,
+    pattern: Option<CapturePattern>,
+    output: Choice<(ArmOutputKind, Template)>,
     reads: Template,
-    pub(super) forwards_owner: bool,
 }
 
 impl StructuredArm {
     pub(super) fn compile(
-        binding: String,
-        shape: OwnerShape,
-        args: Option<TokenStream>,
-        output: TokenStream,
+        owner: Option<(String, OwnerShape)>,
+        pattern: Option<TokenStream>,
+        mut output: StructuredOutput,
         reads: TokenStream,
         span: Span,
-        forwards_owner: bool,
-    ) -> Result<Self> {
-        Ok(Self {
-            defining_crate: None,
-            binding,
-            shape,
-            forwards_owner,
-            args: args.map(|a| CapturePattern::compile(a, span)).transpose()?,
-            output: Template::compile(output, span)?,
-            reads: Template::compile(reads, span)?,
-        })
+        descriptions: &DescriptionNames,
+    ) -> Result<Arm> {
+        let mut scope = Scope::default();
+        let pattern = pattern.map(Matcher::parse).transpose()?;
+        if let Some(pattern) = &pattern {
+            let fields = pattern.fields();
+            if let Some((name, _)) = &owner {
+                anyhow::ensure!(
+                    !fields.contains_key(name),
+                    "duplicate matcher capture {name}"
+                );
+            }
+            scope.bind_pattern(fields);
+        }
+        if let Some((name, shape)) = &owner {
+            scope.bind(name, Shape::Node(NodeKind::owner(*shape)));
+        }
+        output
+            .choice
+            .check(&mut scope, |(_, template), scope| template.check(scope))?;
+        let mut read_template = Template::parse(reads.clone(), span, Some(descriptions))?;
+        read_template.check(&mut scope)?;
+
+        // Both templates have been checked against the same pattern. Only
+        // ordinary Rust operations can be handed back to the transcriber.
+        if owner.is_none()
+            && let Some(pattern) = &pattern
+            && !pattern.has_tail
+            && let Choice::One((kind, template)) = &output.choice
+            && template.direct()
+            && read_template.direct()
+            && let Some(tokens) = output.direct
+        {
+            let both = tokens::token_tree(quote::quote!({#tokens} {#reads}), span)?;
+            return Ok(Arm::Rust {
+                kind: *kind,
+                rule: ExpanderRule::compile(
+                    &tokens::token_tree(pattern.pattern.clone(), span)?,
+                    &both,
+                )?,
+            });
+        }
+        let pattern = pattern.map(|pattern| pattern.compile(span)).transpose()?;
+        Ok(Arm::Structured(Box::new(Self {
+            owner,
+            pattern,
+            output: output.choice,
+            reads: read_template,
+        })))
     }
 
     pub(super) fn expand(
         &self,
         input: &ExpanderInput<'_>,
-        site: Span,
-        cfg: Option<CfgEvaluator<'_>>,
-    ) -> Result<Option<(TopSubtree, TopSubtree)>> {
-        let (owner, arguments) = match *input {
-            ExpanderInput::Derive(owner) => (owner, None),
-            ExpanderInput::Attribute { arguments, owner } => (owner, Some(arguments)),
-            ExpanderInput::Function(_) => anyhow::bail!("expected item"),
-        };
-        let mut bindings = match (&self.args, arguments) {
-            (Some(pattern), Some(args)) => match pattern.captures(args, site)? {
-                Some(bindings) => bindings,
-                None => return Ok(None),
-            },
-            _ => Bindings::new(),
-        };
-        let (parse, origins) = ExpansionSyntax::parse_token_tree(owner, ExpansionParseKind::Items);
-        anyhow::ensure!(
-            parse.parse_errors().is_empty(),
-            "incomplete expander owner: {:?}",
-            parse.parse_errors()
-        );
-        let items =
-            ast::MacroItems::cast(parse.syntax_node()).context("expected expander owner")?;
-        let Some(item) = items.items().next() else {
-            return Ok(None);
-        };
-        if !self.shape.matches(&item) {
-            return Ok(None);
+        tokens: &TopSubtree,
+        doc: &Document<'_>,
+    ) -> Result<Option<Rendered>> {
+        let mut bindings = Bindings::default();
+        if let Some(pattern) = &self.pattern {
+            // For an attribute with a parsed owner only the arguments go
+            // through the Rust matcher. An ordinary arm matches both parts.
+            let subject = match (&self.owner, input) {
+                (Some(_), ExpanderInput::Attribute { arguments, .. }) => *arguments,
+                _ => tokens,
+            };
+            let Some(captures) = pattern.captures(subject, doc)? else {
+                return Ok(None);
+            };
+            bindings.values = captures;
         }
-        bindings.insert(self.binding.clone(), Value::Node(item.syntax().clone()));
-        let doc = Document::new(site, &origins, cfg, self.defining_crate);
-        Ok(Some((
-            self.output.render(&doc, &bindings, RenderMode::Tokens)?,
-            self.reads.render(&doc, &bindings, RenderMode::Reads)?,
-        )))
-    }
-}
 
-/// A macro matcher whose captures become bindings in a structured template.
-/// For example, matching `with = $p:literal` against `with = "codec"` binds
-/// `p` to the string literal, including its location in the caller's file.
-#[derive(Debug)]
-pub(super) struct CapturePattern {
-    rule: ExpanderRule,
-    names: Vec<String>,
-}
-
-impl CapturePattern {
-    fn compile(pattern: TokenStream, span: Span) -> Result<Self> {
-        fn captures(
-            stream: TokenStream,
-            depth: usize,
-            names: &mut Vec<String>,
-            output: &mut TokenStream,
-        ) -> Result<()> {
-            let mut tokens = stream.into_iter().peekable();
-            while let Some(token) = tokens.next() {
-                match token {
-                    TokenTree::Punct(punct) if punct.as_char() == '$' => match tokens.next() {
-                        Some(TokenTree::Ident(name)) => {
-                            anyhow::ensure!(
-                                !names.contains(&name.to_string()),
-                                "duplicate matcher capture {name}"
-                            );
-                            names.push(name.to_string());
-                            let mut captured = quote!($ #name);
-                            for _ in 0..depth {
-                                captured = quote!($(#captured)*);
-                            }
-                            output.extend(quote!({#captured}));
-                        }
-                        Some(TokenTree::Group(g)) => {
-                            captures(g.stream(), depth + 1, names, output)?
-                        }
-                        _ => anyhow::bail!("invalid matcher capture"),
-                    },
-                    TokenTree::Group(g) => captures(g.stream(), depth, names, output)?,
-                    _ => {}
-                }
+        if let Some((name, shape)) = &self.owner {
+            let owner = match input {
+                ExpanderInput::Derive(owner) | ExpanderInput::Attribute { owner, .. } => owner,
+                ExpanderInput::Function(_) => anyhow::bail!("expected item"),
+            };
+            let item = doc.owner(owner)?;
+            if !shape.matches(item) {
+                return Ok(None);
             }
-            Ok(())
+            bindings
+                .values
+                .insert(name.clone(), Value::Node(item.syntax().clone()));
         }
-        // Give the matcher an output group for each capture. After a match we can
-        // pair those groups with their names, even when a capture contains many tokens.
-        let mut names = Vec::new();
-        let mut output = TokenStream::new();
-        captures(pattern.clone(), 0, &mut names, &mut output)?;
-        let rule = ExpanderRule::compile(
-            &tokens::token_tree(pattern, span)?,
-            &tokens::token_tree(output, span)?,
-        )?;
-        Ok(Self { rule, names })
-    }
-
-    fn captures(&self, tokens: &TopSubtree, site: Span) -> Result<Option<Bindings>> {
-        let Some(result) = self.rule.expand(tokens, site)? else {
-            return Ok(None);
-        };
-        let mut groups = result.iter();
-        let mut bindings = Bindings::new();
-        for name in &self.names {
-            bindings.insert(name.clone(), Value::from(tokens::take_group(&mut groups)?));
-        }
-        Ok(Some(bindings))
+        let selected = self
+            .output
+            .evaluate(doc, &bindings, |(kind, template), local| {
+                Ok(template
+                    .render(doc, local, RenderMode::Tokens)?
+                    .map(|output| (*kind, output)))
+            })?
+            .flatten();
+        let (kind, output) = selected.unwrap_or_else(|| {
+            doc.call.incomplete.set(true);
+            let kind = match input {
+                ExpanderInput::Attribute { .. } => ArmOutputKind::Attribute(AttributeEffect::Keep),
+                ExpanderInput::Derive(_) => ArmOutputKind::Rust,
+                ExpanderInput::Function(_) => ArmOutputKind::Unknown,
+            };
+            (kind, doc.call.empty())
+        });
+        let reads = self
+            .reads
+            .render(doc, &bindings, RenderMode::Reads)?
+            .unwrap_or_else(|| doc.call.empty());
+        Ok(Some(Rendered {
+            kind,
+            output,
+            reads,
+            incomplete: doc.call.incomplete.get(),
+        }))
     }
 }

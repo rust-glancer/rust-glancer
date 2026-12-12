@@ -130,26 +130,26 @@ macro_rules! Serialize {
 
 //- /expanders/instrument.rge
 macro_rules! instrument {
-    attr(callback = $p:path) ($s:item) => { $s } reads {
+    attr(callback = $p:path) ($s:item) => keep reads {
         expr($p);
     };
 
-    attr(flag = $flag:ident, field = $e:expr) ($f:item) => { $f } reads {
+    attr(flag = $flag:ident, field = $e:expr) ($f:item) => keep reads {
         note($flag, flag);
         expr($e);
     };
 
-    attr($key:ident = $v:ident) ($s:item) => { $s } reads {
+    attr($key:ident = $v:ident) ($s:item) => keep reads {
         note($key, policy, crate::Policy);
         expr(crate::Policy::$v);
         note($v, often);
     };
 
-    attr(skip($($p:ident),*)) ($f:item) => { $f } reads {
+    attr(skip($($p:ident),*)) ($f:item) => keep reads {
         $(parameter($p);)*
     };
 
-    attr($($rest:tt)*) ($f:item) => { $f };
+    attr($rest:tokens) ($f:item) => keep;
 }
 
 //- /expanders/replace.rge
@@ -186,8 +186,8 @@ macro_rules! replace {
 
 //- /expanders/bind.rge
 macro_rules! bind {
-    (bad $word:ident) => unknown reads {
-        note($word, flag, crate::Policy + 1);
+    (bad $word:ident, $target:expr) => unknown reads {
+        note($word, flag, $target);
     };
 
     (help $word:ident) => unknown reads {
@@ -357,7 +357,7 @@ fn use_expanders($parameter_decl$request: u16, object: Replaced) {
     let _ = provider::bind!(object.$bare_dot$);
     let _ = provider::bind!(help $body_note$documented);
     provider::bind!(help $stmt_note$documented);
-    let _ = provider::bind!(bad $bad_note$documented);
+    let _ = provider::bind!(bad $bad_note$documented, crate::Policy + 1);
 
     // Scheduling and limits also affect the names visible inside the body.
     let _ = $later_macro_output$Later;
