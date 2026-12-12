@@ -144,7 +144,6 @@ impl ExpanderInputNote<ExpanderOrigin> {
 pub(crate) struct ExpanderInputSources {
     reads: Vec<ExpanderRead<ExpanderOrigin>>,
     notes: Vec<ExpanderInputNote<ExpanderOrigin>>,
-    rename_protected_ranges: Vec<(FileId, ExpanderOrigin)>,
 }
 
 impl ExpanderInputSources {
@@ -162,25 +161,16 @@ impl ExpanderInputSources {
         self.notes.extend(notes);
     }
 
-    pub(crate) fn record_rename_protection(&mut self, file: FileId, site: TtSpan) {
-        if site.expander_input_range().is_some() {
-            self.rename_protected_ranges
-                .push((file, ExpanderOrigin::Token(site)));
-        }
-    }
-
     pub(super) fn publish(
         mut self,
         db: &QueryContext<'_>,
     ) -> ajika::Result<Option<ajika::Output<Self>>> {
-        if self.reads.is_empty() && self.notes.is_empty() && self.rename_protected_ranges.is_empty()
-        {
+        if self.reads.is_empty() && self.notes.is_empty() {
             return Ok(None);
         }
         // Group by file here. The positions within each file depend on the editor snapshot.
         self.reads.sort_by_key(|read| read.file);
         self.notes.sort_by_key(|note| note.file);
-        self.rename_protected_ranges.sort_by_key(|(file, _)| *file);
         db.output("proc-macro input sources", Arc::new(self))
             .map(Some)
     }
@@ -196,12 +186,11 @@ impl ExpanderInputSources {
 pub(super) struct ExpanderInputLocations {
     pub(super) reads: Vec<ExpanderRead>,
     notes: Vec<ExpanderInputNote>,
-    rename_protected_ranges: Vec<Span>,
 }
 
 #[ajika::query]
 impl ExpanderInputLocations {
-    /// A workspace reference search can ask for all reads. Hover and rename
+    /// A workspace reference search can ask for all reads. Hover and go-to-definition
     /// select one file, so a cursor query never opens unrelated source tables.
     #[ajika::query(transient, returns(ref))]
     pub(super) fn resolve(
@@ -247,21 +236,10 @@ impl ExpanderInputLocations {
                     result.notes.push(note);
                 }
             }
-            for &(_, site) in
-                ExpanderInputSources::in_file(&inputs.rename_protected_ranges, file, |(file, _)| {
-                    *file
-                })
-            {
-                result.rename_protected_ranges.extend(site.resolve(db)?);
-            }
             result
                 .notes
                 .sort_by_key(|note| (note.span.start, note.span.end));
             result.notes.dedup();
-            result
-                .rename_protected_ranges
-                .sort_by_key(|span| (span.start, span.end));
-            result.rename_protected_ranges.dedup();
         }
         Ok(result)
     }
@@ -272,13 +250,6 @@ impl ExpanderInputLocations {
         let start = self.notes.partition_point(|note| note.span.end <= offset);
         let end = self.notes.partition_point(|note| note.span.start <= offset);
         &self.notes[start..end]
-    }
-
-    pub(super) fn covers_rename_edit(&self, edit: Span) -> bool {
-        self.rename_protected_ranges
-            .iter()
-            .take_while(|range| range.start <= edit.start)
-            .any(|range| range.contains_span(edit))
     }
 }
 

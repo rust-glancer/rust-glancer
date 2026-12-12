@@ -127,26 +127,6 @@ impl<'db> IndexedViewDb<'db> {
         Ok(notes)
     }
 
-    pub fn expander_covers_edit(
-        &self,
-        krate: CrateRef,
-        file: FileId,
-        edit: Span,
-    ) -> anyhow::Result<bool> {
-        if self.has_expanders(krate)? {
-            for store in ItemSourceView::expander_input_stores(
-                self.queries,
-                krate,
-                SourceSelection::all_at(file, edit.start),
-            )? {
-                if store.expander_covers_edit(self.queries, file, edit)? {
-                    return Ok(true);
-                }
-            }
-        }
-        Ok(false)
-    }
-
     pub fn sources(&self) -> SourceReader<'db> {
         SourceReader::new(self.queries)
     }

@@ -34,6 +34,7 @@ impl AnnotatedItemInputs {
         let resolver = InputReadResolver {
             module,
             file: owner.file,
+            generics: owner.item.generic_param_list(),
             input_token: &|token| owner.input_token(token),
         };
         resolver.record_notes(call.definition.def_ref, notes, &mut self.written);
@@ -67,6 +68,7 @@ impl AnnotatedItemInputs {
                 }
                 ExpanderInputReadKind::Expr
                 | ExpanderInputReadKind::Type
+                | ExpanderInputReadKind::WherePredicates
                 | ExpanderInputReadKind::ModulePath
                 | ExpanderInputReadKind::TypePath
                 | ExpanderInputReadKind::ValuePath => resolver.record_read(role, &mut self.written),

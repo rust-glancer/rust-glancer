@@ -315,7 +315,7 @@ impl Input {
 #[derive(New, provider::Serialize)]
 struct Packet {
     #[serde(rename = "$wire_name$codec", with = "$module_read$codec")]
-    $field_decl$x: u16,
+    x: u16,
 }
 
 #[cfg_attr(all(), provider::replace)]
@@ -336,12 +336,6 @@ impl Replaced {
     fn kept_method(&self) {}
 
     provider::bind!(method generated_method);
-}
-
-#[provider::instrument(level = "info", skip(ignored))]
-fn fallback($omitted$ignored: u8) {
-    let $local_decl$local = ignored;
-    let _ = local;
 }
 
 #[provider::instrument(skip($parameter_read$request))]

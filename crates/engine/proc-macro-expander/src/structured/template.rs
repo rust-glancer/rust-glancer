@@ -5,6 +5,7 @@ use std::mem;
 
 use anyhow::{Context as _, Result};
 use proc_macro2::{Delimiter as ProcDelimiter, TokenStream, TokenTree};
+use rg_std::ExpectedUnique;
 use rg_tt::{
     Span, TopSubtree,
     tt::{Delimiter, DelimiterKind, Ident, Leaf, TopSubtreeBuilder},
@@ -166,7 +167,11 @@ impl Template {
                 }
                 Part::Concat(parts, span) => {
                     let mut name = String::new();
-                    for part in parts {
+                    // In concat(${s.name}, Builder) the type name is the only
+                    // input. Keep its origin so tools can relate OrderBuilder
+                    // to Order. A join of two inputs has no single origin.
+                    let mut inputs = ExpectedUnique::new();
+                    for (index, part) in parts.iter().enumerate() {
                         let tokens = part.render(doc, bindings, RenderMode::Tokens)?;
                         let mut it = tokens.iter();
                         let ident = it
@@ -177,10 +182,17 @@ impl Template {
                             it.is_empty(),
                             "concat expects a single identifier per piece"
                         );
+                        if ident.span != *span {
+                            inputs.push((index, ident.span));
+                        }
                         name.push_str(ident.sym.as_str());
                     }
                     syn::parse_str::<syn::Ident>(&name).context("invalid joined identifier")?;
-                    output.push(Leaf::Ident(Ident::new(&name, *span)));
+                    let origin = match inputs.into_option() {
+                        Some((i, input)) if i == 0 || i + 1 == parts.len() => input,
+                        _ => *span,
+                    };
+                    output.push(Leaf::Ident(Ident::new(&name, origin)));
                 }
             }
         }

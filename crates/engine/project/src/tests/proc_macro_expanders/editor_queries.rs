@@ -607,38 +607,33 @@ impl EditorQueries<'_, '_> {
     fn check_rename_and_references(&self) {
         let analysis = self.snapshot.analysis();
 
-        // The rule doesn't cover all uses of these input names. A local declared
-        // in the written body can still be renamed.
-        for (marker, editable) in [
-            ("omitted", false),
-            ("field_decl", false),
-            ("local_decl", true),
-        ] {
-            let (context, offset) = self.position(marker);
-            let rename = analysis
+        let (context, declaration) = self.position("parameter_decl");
+        let (_, read) = self.position("parameter_read");
+        // Starting on the attribute or the declaration must also rename the
+        // uses in the body, including those read by function-like macros.
+        for start in [read, declaration] {
+            let result = analysis
                 .rename(
                     context.crate_ref,
                     context.file,
-                    offset,
+                    start,
                     "updated",
                     ReferenceQuery::find_references(&[context.crate_ref], true),
                 )
-                .unwrap();
-            assert_eq!(rename.is_some(), editable, "{marker}");
-        }
-        for marker in ["policy_key", "parameter_read"] {
-            let (context, offset) = self.position(marker);
-            assert!(
-                analysis
-                    .prepare_rename(context.crate_ref, context.file, offset)
-                    .unwrap()
-                    .is_none(),
-                "{marker}"
-            );
+                .unwrap()
+                .expect("rename the parameter");
+            for marker in ["parameter_decl", "parameter_read", "bound", "stmt_read"] {
+                let (_, at) = self.position(marker);
+                assert!(
+                    result
+                        .edits
+                        .iter()
+                        .any(|edit| edit.span.start == at && edit.new_text == "updated"),
+                    "{marker}"
+                );
+            }
         }
 
-        let (context, declaration) = self.position("parameter_decl");
-        let (_, read) = self.position("parameter_read");
         let references = analysis
             .references(
                 context.crate_ref,
@@ -721,12 +716,6 @@ provider::bind!(decl help);
             .unwrap()
             .unwrap();
         assert_eq!(note.range.unwrap().start, offset("help"));
-        assert!(
-            analysis
-                .prepare_rename(crate_ref, file, offset("value:"))
-                .unwrap()
-                .is_none()
-        );
         let hover = analysis
             .hover(crate_ref, file, offset("new("))
             .unwrap()
@@ -810,7 +799,10 @@ mod codec {}
 struct Host;
 
 macro_rules! pass {
-    ($input:ident) => { provider::observe!(only $input); };
+    ($input:ident) => {
+        provider::observe!(only $input);
+        const NAME: &str = stringify!($input);
+    };
 }
 
 provider::observe!(make build, $module$Payload, $value$DEFAULT, $note$flag);
@@ -888,6 +880,63 @@ fn use_it() {
         for marker in uses {
             editor.check_definitions(&[(marker, Some("Payload"))]);
         }
+        // The read inside observe! does not account for the other copy in stringify!.
+        assert!(
+            snapshot
+                .analysis()
+                .rename(
+                    context.crate_ref,
+                    context.file,
+                    declaration,
+                    "Data",
+                    ReferenceQuery::find_references(&[context.crate_ref], true),
+                )
+                .unwrap()
+                .is_none()
+        );
+    });
+}
+
+#[test]
+fn rename_rejects_a_proc_macro_argument_with_two_meanings() {
+    let fixture = ProjectFixture::build(&function_fixture_spec(
+        r#"macro_rules! observe {
+            ($name:ident) => { fn generated(_: left::$name, _: right::$name) {} };
+        }"#,
+        r#"
+mod left { pub struct $left$Item; }
+mod right { pub struct $right$Item; }
+provider::observe!($input$Item);
+"#,
+    ));
+    fixture.project().inspect(|snapshot| {
+        let editor = EditorQueries {
+            fixture: &fixture,
+            snapshot,
+        };
+        for marker in ["left", "right"] {
+            let (context, at) = editor.position(marker);
+            let crates = [context.crate_ref];
+            let query = ReferenceQuery::find_references(&crates, true);
+            let references = snapshot
+                .analysis()
+                .references(context.crate_ref, context.file, at, query)
+                .unwrap();
+            assert!(
+                references
+                    .iter()
+                    .any(|r| r.span.start == editor.position("input").1),
+                "{marker}"
+            );
+            assert!(
+                snapshot
+                    .analysis()
+                    .rename(context.crate_ref, context.file, at, "Other", query)
+                    .unwrap()
+                    .is_none(),
+                "{marker}"
+            );
+        }
     });
 }
 
@@ -940,9 +989,8 @@ fn bundled_time_macro_keeps_the_format_reference_when_generating_a_module() {
         assert_eq!(references[0].file_id, context.file);
         assert_eq!(references[0].span, format_span(read));
 
-        // A rename may decline when a macro's use cannot be verified. A successful
-        // rename must update the invocation even though the output omits FORMAT.
-        if let Some(rename) = analysis
+        // The rule consumes FORMAT without copying it into the generated module.
+        let rename = analysis
             .rename(
                 context.crate_ref,
                 context.file,
@@ -951,16 +999,13 @@ fn bundled_time_macro_keeps_the_format_reference_when_generating_a_module() {
                 ReferenceQuery::find_references(&[context.crate_ref], true),
             )
             .unwrap()
-        {
-            let mut edits = rename.edits;
-            edits.sort_by_key(|edit| edit.span.start);
-            assert_eq!(edits.len(), 2);
-            for (edit, start) in edits.iter().zip([declaration, read]) {
-                assert_eq!(edit.file_id, context.file);
-                assert_eq!(edit.span, format_span(start));
-                assert_eq!(edit.old_text, "FORMAT");
-                assert_eq!(edit.new_text, "NEW_FORMAT");
-            }
+            .expect("rename the written macro argument");
+        assert_eq!(rename.edits.len(), 2);
+        for (edit, start) in rename.edits.iter().zip([declaration, read]) {
+            assert_eq!(edit.file_id, context.file);
+            assert_eq!(edit.span, format_span(start));
+            assert_eq!(edit.old_text, "FORMAT");
+            assert_eq!(edit.new_text, "NEW_FORMAT");
         }
     };
     project.inspect(|snapshot| check(snapshot, 0));

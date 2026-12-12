@@ -63,6 +63,7 @@ impl TestInput<'_> {
             ExpanderInputReadKind::ModulePath => "module",
             ExpanderInputReadKind::ValuePath => "value",
             ExpanderInputReadKind::TypePath => "type_path",
+            ExpanderInputReadKind::WherePredicates => "where_in_string",
             ExpanderInputReadKind::Expr => "expr",
             ExpanderInputReadKind::Type => "ty",
         };

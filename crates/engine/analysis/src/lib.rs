@@ -184,27 +184,24 @@ impl<'a> Analysis<'a> {
 
     fn narrowest_source_symbols(mut symbols: Vec<SourceSymbol>) -> Vec<SourceSymbol> {
         // Overlapping syntax is common around type paths and expressions. Keep the first candidate
-        // at the narrowest span, unless it is macro input with several expanded uses of that token.
-        let Some((selected_index, selected)) = symbols
-            .iter()
-            .enumerate()
-            .min_by_key(|(_, candidate)| candidate.span().len())
+        // at the narrowest span. Prefer a written field over a generated getter
+        // with the same span. A macro argument can have several expanded uses.
+        let Some((selected_index, selected)) =
+            symbols.iter().enumerate().min_by_key(|(_, candidate)| {
+                (
+                    candidate.span().len(),
+                    candidate.provenance() == IndexedSourceProvenance::ProcMacroInput,
+                )
+            })
         else {
             return symbols;
         };
-        if !matches!(
-            selected.provenance(),
-            IndexedSourceProvenance::MacroArgument { .. }
-        ) {
+        if selected.provenance() == IndexedSourceProvenance::Direct {
             return vec![symbols.swap_remove(selected_index)];
         }
         let span = selected.span();
         symbols.retain(|symbol| {
-            symbol.span() == span
-                && matches!(
-                    symbol.provenance(),
-                    IndexedSourceProvenance::MacroArgument { .. }
-                )
+            symbol.span() == span && symbol.provenance() != IndexedSourceProvenance::Direct
         });
         symbols
     }

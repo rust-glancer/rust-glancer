@@ -24,12 +24,6 @@ use crate::{
     source_symbol::{SourceSymbol, SourceSymbolIndex, SourceSymbolResolver, SourceSymbolRole},
 };
 
-struct RenameSubject {
-    target: RenameTarget,
-    identity: DeclarationRef,
-    declaration: Declaration,
-}
-
 /// Plans semantic rename edits from the same source-symbol identity used by references.
 ///
 /// The resolver sits at the analysis boundary: it decides whether the cursor is on a
@@ -54,7 +48,7 @@ impl<'a, 'db> RenameResolver<'a, 'db> {
     ) -> anyhow::Result<Option<RenameTarget>> {
         Ok(self
             .rename_subject(crate_ref, file_id, offset)?
-            .map(|(subject, _)| subject.target))
+            .map(|(target, _)| target))
     }
 
     /// Produces all text edits needed to rename the symbol selected at `offset`.
@@ -74,46 +68,52 @@ impl<'a, 'db> RenameResolver<'a, 'db> {
             "rename target `{new_name}` is not a supported Rust identifier"
         );
 
-        let Some((subject, mut arguments)) = self.rename_subject(crate_ref, file_id, offset)?
-        else {
+        let Some((target, mut primary)) = self.rename_subject(crate_ref, file_id, offset)? else {
             return Ok(None);
         };
-        let old_name = subject
+        let mut edits = Vec::new();
+        if !primary.collect_edits(query, new_name, &mut edits)? {
+            return Ok(None);
+        }
+
+        // The derive will regenerate its declarations. Only their written
+        // uses need edits, e.g. OrderBuilder and the setter in builder.amount(1).
+        let old_name = primary
             .declaration
             .semantic_name()
             .expect("rename subject has a name");
-
-        // Reference resolution gives us source occurrences. Rename then handles the final surface
-        // rewrite, because shorthand records may need a larger replacement than the selected span.
-        let symbols = ReferenceResolver::new(self.analysis, query)
-            .source_symbols_matching_declarations(
-                &[subject.identity],
-                ReferenceSearchKind::Rename,
-            )?;
-        let mut edits = Vec::new();
-        for symbol in symbols {
-            if self.source_symbol_uses_different_spelling(&symbol, old_name)? {
+        let declarations = DeclarationView::new(self.analysis.view_db());
+        for id in SourceOccurrenceView::new(self.analysis.view_db())
+            .generated_declarations(primary.identity)?
+        {
+            let Some(generated) = declarations.declaration(id)? else {
                 continue;
-            }
-            // A rename of `acc` must also update `increment!(acc)`. If we cannot rewrite
-            // that use safely, decline the whole rename so the declaration and use stay in sync.
-            if !arguments.accepts(&symbol)? {
+            };
+            let Some(name) = generated.semantic_name() else {
+                continue;
+            };
+            // The source span tells us which input supplied the name, but
+            // not which end it supplied. Don't guess for `t` in `try_t`.
+            let replacement = match (
+                name.strip_prefix(old_name.as_str()),
+                name.strip_suffix(old_name.as_str()),
+            ) {
+                (Some(""), _) => new_name.to_owned(),
+                (Some(suffix), None) => format!("{new_name}{suffix}"),
+                (None, Some(prefix)) => format!("{prefix}{new_name}"),
+                _ => continue,
+            };
+            let mut related = DeclarationRename::new(self, id, generated);
+            if !related.collect_edits(query.without_declarations(), &replacement, &mut edits)? {
                 return Ok(None);
             }
-            edits.push(
-                self.rename_edit_for_symbol(symbol, new_name)
-                    .context("plan rename edit")?,
-            );
         }
 
         // A semantic occurrence can be reached through more than one source scanner. Collapse exact
         // duplicates and fail loudly if two planned edits would fight over the same text.
         let edits = Self::normalize_rename_edits(edits)?;
 
-        Ok(Some(RenameResult {
-            target: subject.target,
-            edits,
-        }))
+        Ok(Some(RenameResult { target, edits }))
     }
 
     /// Converts one matched source occurrence into the concrete source edit for its spelling.
@@ -201,6 +201,12 @@ impl<'a, 'db> RenameResolver<'a, 'db> {
         symbol: &SourceSymbol,
         canonical_name: &str,
     ) -> anyhow::Result<bool> {
+        // In a proc macro expansion the generated identifier can differ
+        // from the token that supplied its name. Only edit the written spelling.
+        if symbol.provenance() == IndexedSourceProvenance::ProcMacroInput {
+            let text = self.source_text_for_span(symbol, symbol.span())?;
+            return Ok(Self::identifier_semantic_spelling(&text) != canonical_name);
+        }
         let Some(spelling) = self.source_symbol_spelling(symbol)? else {
             return Ok(false);
         };
@@ -310,7 +316,7 @@ impl<'a, 'db> RenameResolver<'a, 'db> {
         crate_ref: CrateRef,
         file_id: FileId,
         offset: u32,
-    ) -> anyhow::Result<Option<(RenameSubject, MacroArgumentEdits<'_, 'a, 'db>)>> {
+    ) -> anyhow::Result<Option<(RenameTarget, DeclarationRename<'_, 'a, 'db>)>> {
         let Some(symbol) = self
             .analysis
             .source_symbol_at_for_query(crate_ref, file_id, offset)?
@@ -354,8 +360,8 @@ impl<'a, 'db> RenameResolver<'a, 'db> {
             return Ok(None);
         }
 
-        let mut arguments = MacroArgumentEdits::new(self, declaration_ref);
-        if !arguments.accepts(&symbol)? || !arguments.accepts_declaration(&declaration)? {
+        let mut primary = DeclarationRename::new(self, declaration_ref, declaration);
+        if !primary.accepts(&symbol)? || !primary.accepts_declaration()? {
             return Ok(None);
         }
 
@@ -364,16 +370,12 @@ impl<'a, 'db> RenameResolver<'a, 'db> {
         // re-rendering the semantic name with declaration-site syntax rules.
         let placeholder = self.source_text_for_span(&symbol, symbol.span())?;
 
-        let subject = RenameSubject {
-            target: RenameTarget {
-                file_id: symbol.file_id(),
-                span: symbol.span(),
-                placeholder,
-            },
-            identity: declaration_ref,
-            declaration,
+        let target = RenameTarget {
+            file_id: symbol.file_id(),
+            span: symbol.span(),
+            placeholder,
         };
-        Ok(Some((subject, arguments)))
+        Ok(Some((target, primary)))
     }
 
     fn unique_declaration(&self, symbol: SymbolAt) -> anyhow::Result<Option<DeclarationRef>> {
@@ -427,62 +429,92 @@ impl<'a, 'db> RenameResolver<'a, 'db> {
     }
 }
 
-/// Request-local proof that a text edit can update every copy of a macro input.
-struct MacroArgumentEdits<'a, 'analysis, 'db> {
+/// Plan edits for a single declaration. Each generated declaration has its
+/// own identity, even when the rule uses the same input for several names.
+struct DeclarationRename<'a, 'analysis, 'db> {
     resolver: &'a RenameResolver<'analysis, 'db>,
-    declaration: DeclarationRef,
+    identity: DeclarationRef,
+    declaration: Declaration,
     accepted: HashSet<(CrateRef, FileId, Span)>,
     sources: MacroEditSourceView<'a, 'db>,
 }
 
-impl<'a, 'analysis, 'db> MacroArgumentEdits<'a, 'analysis, 'db> {
-    fn new(resolver: &'a RenameResolver<'analysis, 'db>, declaration: DeclarationRef) -> Self {
+impl<'a, 'analysis, 'db> DeclarationRename<'a, 'analysis, 'db> {
+    fn new(
+        resolver: &'a RenameResolver<'analysis, 'db>,
+        identity: DeclarationRef,
+        declaration: Declaration,
+    ) -> Self {
         Self {
             resolver,
+            identity,
             declaration,
             accepted: HashSet::new(),
             sources: MacroEditSourceView::new(resolver.analysis.view_db()),
         }
     }
 
-    /// A written name may also be input to a proc macro in another target of the
-    /// same package. A derive could build method names from that spelling. One
-    /// affected target is enough to make the proposed rename incomplete.
-    fn accepts_written(&self, krate: CrateRef, file: FileId, edit: Span) -> anyhow::Result<bool> {
-        for (target, _) in self
-            .resolver
-            .analysis
-            .workspace
-            .targets_for_package(krate.package)
-        {
+    /// Plan the edits for one declaration, including any shorthand rewrites.
+    /// An ambiguous macro argument invalidates the whole operation.
+    fn collect_edits(
+        &mut self,
+        query: ReferenceQuery<'_>,
+        new_name: &str,
+        edits: &mut Vec<RenameEdit>,
+    ) -> anyhow::Result<bool> {
+        let old_name = self
+            .declaration
+            .semantic_name()
+            .expect("rename subject has a name")
+            .clone();
+        let symbols = ReferenceResolver::new(self.resolver.analysis, query)
+            .source_symbols_matching_declarations(&[self.identity], ReferenceSearchKind::Rename)?;
+        for symbol in symbols {
+            // A rule may use one input in several ways. A shorthand in generated
+            // code does not tell us how to rewrite the written argument.
+            if symbol.provenance() == IndexedSourceProvenance::ProcMacroInput
+                && Self::format_capture(&symbol).is_none()
+            {
+                continue;
+            }
             if self
                 .resolver
-                .analysis
-                .view_db()
-                .expander_covers_edit(target, file, edit)?
+                .source_symbol_uses_different_spelling(&symbol, &old_name)?
             {
+                continue;
+            }
+            // A rename of `acc` must also update `increment!(acc)`. If we cannot rewrite
+            // that use safely, decline the whole rename so the declaration and use stay in sync.
+            if !self.accepts(&symbol)? {
                 return Ok(false);
             }
+            edits.push(
+                self.resolver
+                    .rename_edit_for_symbol(symbol, new_name)
+                    .context("plan rename edit")?,
+            );
         }
+
         Ok(true)
     }
 
-    fn accepts_declaration(&mut self, declaration: &Declaration) -> anyhow::Result<bool> {
-        let location = declaration
+    fn accepts_declaration(&mut self) -> anyhow::Result<bool> {
+        let location = self
+            .declaration
             .exact_name_location()
             .expect("rename subject has an exact name location");
-        if location.kind != SourceLocationKind::MacroArgument {
-            return self.accepts_written(
-                declaration.crate_ref(),
-                declaration.file_id(),
-                location.span,
-            );
+        match location.kind {
+            SourceLocationKind::Direct => return Ok(true),
+            SourceLocationKind::MacroArgument => {}
+            SourceLocationKind::ProcMacroInput | SourceLocationKind::NavigationFallback => {
+                return Ok(false);
+            }
         }
         // A direct use can point to a declaration whose name came from a macro input.
         let index = SourceSymbolIndex::new(self.resolver.analysis.view_db());
         for candidate in index.symbols_at(
-            declaration.crate_ref(),
-            declaration.file_id(),
+            self.declaration.crate_ref(),
+            self.declaration.file_id(),
             location.span.start,
         )? {
             if candidate.span() == location.span
@@ -490,7 +522,7 @@ impl<'a, 'analysis, 'db> MacroArgumentEdits<'a, 'analysis, 'db> {
                 && self
                     .resolver
                     .unique_declaration(candidate.symbol().clone())?
-                    == Some(self.declaration)
+                    == Some(self.identity)
             {
                 return self.accepts(&candidate);
             }
@@ -501,8 +533,41 @@ impl<'a, 'analysis, 'db> MacroArgumentEdits<'a, 'analysis, 'db> {
     #[rg_std::cancelable("macro argument rename", token = self.resolver.analysis)]
     fn accepts(&mut self, symbol: &SourceSymbol) -> anyhow::Result<bool> {
         let selected_copy = match symbol.provenance() {
-            IndexedSourceProvenance::Direct => {
-                return self.accepts_written(symbol.crate_ref(), symbol.file_id(), symbol.span());
+            IndexedSourceProvenance::Direct => return Ok(true),
+            IndexedSourceProvenance::ProcMacroInput => {
+                // An approximation has no inventory of every copy. Check the
+                // meanings we do have. For example, a rule may use the same
+                // input in both left::Item and right::Item.
+                if symbol.role() != SourceSymbolRole::Reference
+                    || Self::format_capture(symbol).is_none()
+                {
+                    return Ok(false);
+                }
+                let mut evidence = MacroCopyEvidence::default();
+                let occurrences = self.sources.occurrences(
+                    symbol.crate_ref(),
+                    symbol.file_id(),
+                    symbol.span(),
+                    &mut evidence,
+                )?;
+                // A macro_rules! wrapper may also pass this input to stringify!.
+                // A proc macro read cannot account for the wrapper's copies.
+                if evidence.has_copies() {
+                    return Ok(false);
+                }
+                let symbols = occurrences
+                    .into_iter()
+                    .map(SourceSymbol::from_occurrence)
+                    .collect();
+                for other in Analysis::narrowest_source_symbols(symbols) {
+                    if other.role() != SourceSymbolRole::Structural
+                        && self.resolver.unique_declaration(other.into_symbol())?
+                            != Some(self.identity)
+                    {
+                        return Ok(false);
+                    }
+                }
+                return Ok(true);
             }
             IndexedSourceProvenance::MacroArgument { copy: Some(copy) } => copy,
             IndexedSourceProvenance::MacroArgument { copy: None } => return Ok(false),
@@ -539,7 +604,7 @@ impl<'a, 'analysis, 'db> MacroArgumentEdits<'a, 'analysis, 'db> {
                 if occurrence.role() == SourceSymbolRole::Structural
                     || Self::format_capture(&occurrence) != Some(format_capture)
                     || resolver.unique_declaration(occurrence.symbol().clone())?
-                        != Some(self.declaration)
+                        != Some(self.identity)
                 {
                     return Ok(false);
                 }

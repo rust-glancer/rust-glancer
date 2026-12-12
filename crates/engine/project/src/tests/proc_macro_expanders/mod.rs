@@ -10,6 +10,7 @@ use crate::{
 
 mod editor_queries;
 mod pest;
+mod rename;
 mod sqlx;
 mod utils;
 

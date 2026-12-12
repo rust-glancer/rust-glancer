@@ -20,11 +20,15 @@ impl BodySource {
         }
     }
 
-    pub fn macro_argument(file_id: FileId, span: Span) -> Self {
+    pub fn macro_argument(file_id: FileId, span: Span, from_proc_expander: bool) -> Self {
         Self {
             file_id,
             span,
-            kind: SourceLocationKind::MacroArgument,
+            kind: if from_proc_expander {
+                SourceLocationKind::ProcMacroInput
+            } else {
+                SourceLocationKind::MacroArgument
+            },
         }
     }
 

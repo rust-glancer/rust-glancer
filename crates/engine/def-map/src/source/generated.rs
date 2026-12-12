@@ -6,7 +6,7 @@
 use std::{collections::HashSet, sync::Arc};
 
 use rg_arena::Arena;
-use rg_ir_model::{CrateRef, FileId, PackageSlot, SourceId, Span};
+use rg_ir_model::{CrateRef, FileId, PackageSlot, SourceId, SourceLocationKind, Span};
 use rg_item_tree::{
     DeclarationSourceStore, ItemNode, ItemTreeId, ItemTreeRef, file_declaration_sources,
 };
@@ -184,14 +184,14 @@ impl GeneratedItemStore {
 /// without changing its declaration structure, the token reference still yields the new position.
 ///
 /// A copied macro argument can retain its own origin. Template syntax instead uses the invocation
-/// as a navigation fallback and has `editable: false`. For example, expanding `make!(User)` to
+/// as a navigation fallback. For example, expanding `make!(User)` to
 /// `struct User; struct Generated;` gives `User` an input occurrence and `Generated` a fallback.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, SchemaRead, SchemaWrite, MemorySize, Shrink)]
 #[memsize(leaf)]
 #[shrink(leaf)]
 pub struct GeneratedLocation {
     pub origin: TtSpan,
-    pub editable: bool,
+    pub kind: SourceLocationKind,
     pub copy: Option<u32>,
 }
 
@@ -304,23 +304,6 @@ pub struct GeneratedSourceStore {
 }
 
 impl GeneratedSourceStore {
-    /// A declaration can look entirely written while a derive has inspected it.
-    /// Only its original spelling is known; the expander may have omitted other uses.
-    pub fn expander_covers_edit(
-        &self,
-        db: &QueryContext<'_>,
-        file: FileId,
-        edit: Span,
-    ) -> ajika::Result<bool> {
-        let Some(output) = &self.expander_inputs else {
-            return Ok(false);
-        };
-        Ok(
-            ExpanderInputLocations::resolve(db, output.clone(), Some(file))?
-                .covers_rename_edit(edit),
-        )
-    }
-
     pub fn expander_body_expressions(
         &self,
         db: &QueryContext<'_>,

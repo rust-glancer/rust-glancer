@@ -1,4 +1,4 @@
 # Source: https://github.com/rust-glancer/proc-macro-registry
-# This snapshot includes the SQLx scalar matcher fix on top of the recorded revision.
-revision = "e3712b2655ae63f406bbeda5280eb31b0244eece"
-sha256 = "0648be84346914701db64ed0ff25d420c752f76cbc1b2fa9a4ee81c15a4c2a3b"
+# This snapshot includes Serde bound reads on top of the recorded revision.
+revision = "32dcf34084bbf7cf8890bc80ca98be5f8e8943c7"
+sha256 = "3fa2d8eaa9fbb8ab9bc851d819c7591bf6b02d3b72a048e503fdb741bf6cb271"

@@ -60,6 +60,7 @@ impl<'a, 'db> MacroEditSourceView<'a, 'db> {
         let view = SourceOccurrenceView::new(self.db);
         let selection = SourceSelection::all_at(file, span.start);
         let mut occurrences = view.declaration_occurrences(krate, selection)?;
+        occurrences.extend(view.expander_occurrences(krate, selection)?);
         occurrences.retain(|entry| entry.written_span() == (file, span));
         let mut keys = UniqueVec::new();
         for owner in self.db.body_ir.owners(krate, selection)? {
@@ -121,6 +122,10 @@ pub struct MacroCopyEvidence {
 }
 
 impl MacroCopyEvidence {
+    pub fn has_copies(&self) -> bool {
+        !self.copies.is_empty()
+    }
+
     fn mark_unverified(&mut self) {
         self.blocked = true;
     }

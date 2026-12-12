@@ -65,6 +65,8 @@ pub enum ExpanderInputReadKind {
     ModulePath,
     TypePath,
     ValuePath,
+    /// Predicates following a Rust `where`, e.g. `"Item: Clone, T: Into<Row>"`.
+    WherePredicates,
 }
 
 /// A fragment of macro input together with its meaning in Rust. For example,
@@ -88,6 +90,14 @@ impl ExpanderInputRead {
                     .context("expected a parameter name")?;
                 anyhow::ensure!(args.is_empty(), "expected one parameter");
                 (ExpanderInputReadKind::Parameter, value)
+            }
+            "where_in_string" => {
+                let value = args.remaining();
+                args.expect_literal()
+                    .ok()
+                    .context("expected a where predicates literal")?;
+                anyhow::ensure!(args.is_empty(), "expected one literal");
+                (ExpanderInputReadKind::WherePredicates, value)
             }
             "path_in_string" => {
                 let start = args.savepoint();

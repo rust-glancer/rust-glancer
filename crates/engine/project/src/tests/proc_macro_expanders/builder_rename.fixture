@@ -1,0 +1,48 @@
+//- /Cargo.toml
+[package]
+name = "consumer"
+version = "0.1.0"
+edition = "2024"
+[dependencies]
+derive_builder_macro = { path = "provider", features = ["lib_has_std"] }
+
+//- /provider/Cargo.toml
+[package]
+name = "derive_builder_macro"
+version = "0.20.2"
+edition = "2021"
+[lib]
+proc-macro = true
+[features]
+lib_has_std = []
+
+//- /provider/src/lib.rs
+extern crate proc_macro;
+#[proc_macro_derive(Builder, attributes(builder))]
+pub fn builder(_: proc_macro::TokenStream) -> proc_macro::TokenStream { loop {} }
+
+//- /src/lib.rs
+mod configure;
+
+#[derive(derive_builder_macro::Builder)]
+pub struct $order$Order {
+    #[builder(try_setter)]
+    pub $field$amount: u32,
+    #[builder(try_setter)]
+    pub $short$t: u32,
+}
+
+fn read(order: $type_use$Order) -> u32 { order.$field_use$amount }
+
+//- /src/configure.rs
+fn configure(builder: &mut crate::$builder$OrderBuilder) {
+    builder.$setter$amount(1);
+    let _ = builder.$try_setter$try_amount(2);
+    let _ = builder.try_t(3);
+}
+
+struct Unrelated;
+impl Unrelated {
+    fn amount(&self) {}
+}
+fn other() { Unrelated.amount(); }

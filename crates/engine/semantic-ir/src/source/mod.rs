@@ -127,7 +127,7 @@ impl<'db> ItemSourceView<'db> {
         };
         let Some(location) = locations
             .get(owner.location)
-            .filter(|location| !location.editable)
+            .filter(|location| location.kind == SourceLocationKind::NavigationFallback)
         else {
             return Ok(None);
         };
@@ -222,11 +222,7 @@ impl<'db> ItemSourceView<'db> {
                 Some(SourceOccurrenceLocation {
                     location: SourceLocation {
                         span: sources.token_span(source.origin)?,
-                        kind: if source.editable {
-                            SourceLocationKind::MacroArgument
-                        } else {
-                            SourceLocationKind::NavigationFallback
-                        },
+                        kind: source.kind,
                     },
                     copy: source.copy.map(|token| MacroCopyRef {
                         expansion: *expansion,

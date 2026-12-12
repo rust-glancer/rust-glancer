@@ -18,8 +18,7 @@
 use rg_body_ir::{BodyOwner, BodyView};
 use rg_def_map::ItemSourceKind;
 use rg_ir_model::{
-    BodyRef, CrateRef, DefMapRef, ExprId, FileId, SemanticItemRef, SourceLocationKind,
-    identity::DeclarationRef,
+    BodyRef, CrateRef, DefMapRef, ExprId, FileId, SemanticItemRef, identity::DeclarationRef,
 };
 use rg_item_tree::SourceLocations;
 use rg_semantic_ir::SemanticItemSource as _;
@@ -147,9 +146,7 @@ impl<'txn, 'db> BodyCursorScanner<'txn, 'db> {
                 });
                 let name = name.unwrap_or(expr.source);
                 let location = body.source_at(name).location();
-                if location.kind == SourceLocationKind::MacroArgument
-                    && location.span.touches(self.offset)
-                {
+                if location.is_macro_argument() && location.span.touches(self.offset) {
                     best.consider(BodySourceCandidate::Expr {
                         body: body_ref,
                         expr: ExprId(expr_idx),
@@ -310,7 +307,7 @@ impl BestCursorCandidate {
     }
 
     fn consider(&mut self, candidate: BodySourceCandidate) {
-        if candidate.location().kind == SourceLocationKind::MacroArgument {
+        if candidate.location().is_macro_argument() {
             self.consider_mapped(candidate);
         } else {
             self.consider_narrower(candidate);
@@ -320,7 +317,7 @@ impl BestCursorCandidate {
     /// Direct shorthand keeps its value or binding as the cursor target. Copied shorthand
     /// can expose both meanings of the same input.
     fn consider_record_field(&mut self, candidate: BodySourceCandidate) {
-        if candidate.location().kind == SourceLocationKind::MacroArgument
+        if candidate.location().is_macro_argument()
             || matches!(
                 candidate,
                 BodySourceCandidate::RecordFieldKey {

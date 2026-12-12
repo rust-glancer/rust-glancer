@@ -8,7 +8,7 @@ use std::cell::RefCell;
 
 use anyhow::{Context as _, Result};
 use rg_arena::Arena;
-use rg_ir_model::{CrateRef, FileId, Span};
+use rg_ir_model::{CrateRef, FileId, SourceLocationKind, Span};
 use rg_item_tree::{
     DeclarationSourceStore, ExpandedItemSyntax, ItemKind, ItemLowering, ItemMacroSpans, ItemNode,
     ItemTreeId, ItemTreeRef, LoweredItem, SourceRole, dollar_crate_from_span,
@@ -123,30 +123,28 @@ impl GeneratedSourceLowering<'_> {
         // an editable declaration name.
         let mut map = |range, role| match (role, span_map.span_for_range(range)) {
             (SourceRole::Syntax, Some(origin)) if is_argument_origin(fallback, origin) => {
-                GeneratedLocation {
-                    origin,
-                    editable: true,
-                    copy: if expansion_origin.is_from_proc_expander() {
-                        None
-                    } else {
-                        // Give a location a copy ID only if it identifies one whole copied
-                        // token with the same origin. Rename will look for that token's start
-                        // when it opens the full coverage for this expansion.
-                        let mut candidates =
-                            raw_spans.token_spans(range).filter_map(|(range, raw)| {
-                                Some((range, expansion_argument_origin(fallback, raw, forwarding)?))
-                            });
-                        let copy = candidates.next().filter(|(token, input)| {
-                            range.contains_range(*token) && *input == origin
-                        });
-                        copy.filter(|_| candidates.next().is_none())
-                            .map(|(token, _)| token.start().into())
-                    },
-                }
+                let (kind, copy) = if expansion_origin.is_from_proc_expander() {
+                    (SourceLocationKind::ProcMacroInput, None)
+                } else {
+                    // Give a location a copy ID only if it identifies one whole copied
+                    // token with the same origin. Rename will look for that token's start
+                    // when it opens the full coverage for this expansion.
+                    let mut candidates = raw_spans.token_spans(range).filter_map(|(range, raw)| {
+                        Some((range, expansion_argument_origin(fallback, raw, forwarding)?))
+                    });
+                    let copy = candidates
+                        .next()
+                        .filter(|(token, input)| range.contains_range(*token) && *input == origin);
+                    let token = copy
+                        .filter(|_| candidates.next().is_none())
+                        .map(|(token, _)| token.start().into());
+                    (SourceLocationKind::MacroArgument, token)
+                };
+                GeneratedLocation { origin, kind, copy }
             }
             _ => GeneratedLocation {
                 origin: fallback,
-                editable: false,
+                kind: SourceLocationKind::NavigationFallback,
                 copy: None,
             },
         };

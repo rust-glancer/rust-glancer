@@ -6,13 +6,10 @@ use rg_macro_runtime::{ExpansionParseKind, ExpansionSyntax};
 use rg_proc_macro_expander::{
     ExpanderInputRead, ExpanderInputReadKind, ExpanderNote, ExpanderOutput, ExpanderResult,
 };
-use rg_syntax::{
-    AstNode as _,
-    ast::{self, HasGenericArgs as _},
-};
+use rg_syntax::{AstNode as _, SourceFile, SyntaxNode, TextRange, ast};
 use rg_text::Name;
 use rg_tt::{
-    Span as TtSpan, TopSubtree,
+    Span as TtSpan,
     tt::{Leaf, LitKind},
 };
 
@@ -43,6 +40,7 @@ impl ItemMacroInputs {
         let resolver = InputReadResolver {
             module,
             file: FileId::from_raw(site.anchor.file_id.raw_file_id()),
+            generics: None,
             input_token: &|token| expansion_argument_origin(site, token, forwarding),
         };
         let mut inputs = Self::default();
@@ -68,6 +66,7 @@ impl ItemMacroInputs {
 pub(super) struct InputReadResolver<'a> {
     pub(super) module: ModuleRef,
     pub(super) file: FileId,
+    pub(super) generics: Option<ast::GenericParamList>,
     pub(super) input_token: &'a dyn Fn(TtSpan) -> Option<TtSpan>,
 }
 
@@ -96,21 +95,24 @@ impl InputReadResolver<'_> {
         match role.kind {
             // Only an attribute with a written function can resolve this read.
             ExpanderInputReadKind::Parameter => {}
-            ExpanderInputReadKind::Expr => {
-                self.syntax_paths(&role.tokens, ExpansionParseKind::Expr, reads)
+            ExpanderInputReadKind::Expr | ExpanderInputReadKind::Type => {
+                let kind = if role.kind == ExpanderInputReadKind::Expr {
+                    ExpansionParseKind::Expr
+                } else {
+                    ExpansionParseKind::Type
+                };
+                let (parse, spans) = ExpansionSyntax::parse_token_tree(&role.tokens, kind);
+                if parse.parse_errors().is_empty() {
+                    self.record_paths(&parse.syntax_node(), role.kind, reads, |range| {
+                        let token = spans.span_for_range(range)?;
+                        (self.input_token)(token).map(ExpanderOrigin::Token)
+                    });
+                }
             }
-            ExpanderInputReadKind::Type => {
-                self.syntax_paths(&role.tokens, ExpansionParseKind::Type, reads)
-            }
-            ExpanderInputReadKind::ModulePath => {
-                self.string_path(&role.tokens, ExpanderReadTarget::Module, reads)
-            }
-            ExpanderInputReadKind::TypePath => {
-                self.string_path(&role.tokens, ExpanderReadTarget::Type, reads)
-            }
-            ExpanderInputReadKind::ValuePath => {
-                self.string_path(&role.tokens, ExpanderReadTarget::Value, reads)
-            }
+            ExpanderInputReadKind::ModulePath
+            | ExpanderInputReadKind::TypePath
+            | ExpanderInputReadKind::ValuePath
+            | ExpanderInputReadKind::WherePredicates => self.string_paths(role, reads),
         }
     }
 
@@ -127,15 +129,10 @@ impl InputReadResolver<'_> {
         }
     }
 
-    /// For `#[serde(with = "crate::codec")]`, record each segment at its position inside
-    /// the quotes. The rule chooses the final segment's namespace.
-    fn string_path(
-        &self,
-        tokens: &TopSubtree,
-        target: fn(Path) -> ExpanderReadTarget<ExpanderOrigin>,
-        reads: &mut Vec<ExpanderRead<ExpanderOrigin>>,
-    ) {
-        let Ok(Leaf::Literal(literal)) = tokens.iter().expect_literal() else {
+    /// A helper can contain a path, a type or a list of where predicates.
+    /// Keep each name at its position inside the quotes, including nested types.
+    fn string_paths(&self, role: ExpanderInputRead, reads: &mut Vec<ExpanderRead<ExpanderOrigin>>) {
+        let Ok(Leaf::Literal(literal)) = role.tokens.iter().expect_literal() else {
             return;
         };
         let Some(origin) = (self.input_token)(literal.span) else {
@@ -152,69 +149,54 @@ impl InputReadResolver<'_> {
             return;
         }
 
+        // Give the Rust parser a complete declaration for fragments such as
+        // `"T: Into<Row>"`. The wrapper has no path of its own.
+        let edition = literal.span.ctx.edition();
+        let (root, prefix) = match role.kind {
+            ExpanderInputReadKind::WherePredicates | ExpanderInputReadKind::TypePath => {
+                let prefix = if role.kind == ExpanderInputReadKind::WherePredicates {
+                    "struct Input where "
+                } else {
+                    "type Input = "
+                };
+                let text = format!("{prefix}{};", literal.text());
+                let Ok(file) = SourceFile::parse(&text, edition).ok() else {
+                    return;
+                };
+                (file.syntax().clone(), prefix.len() as u32)
+            }
+            _ => {
+                let Ok(ast::Expr::PathExpr(expr)) = ast::Expr::parse(literal.text(), edition).ok()
+                else {
+                    return;
+                };
+                (expr.syntax().clone(), 0)
+            }
+        };
         let length = literal.to_string().len() as u32;
-        let Ok(ast::Expr::PathExpr(expr)) =
-            ast::Expr::parse(literal.text(), literal.span.ctx.edition()).ok()
-        else {
-            return;
-        };
-        let Some(path) = expr.path() else {
-            return;
-        };
-        let names: Option<Vec<_>> = path
-            .segments()
-            .map(|segment| {
-                if segment.generic_arg_list().is_some() {
-                    return None;
-                }
-                segment.name_ref()
-            })
-            .collect();
-        let Some(names) = names else { return };
-        let mut names = names.into_iter().peekable();
-        while let Some(name) = names.next() {
-            let segment = name.syntax().text_range();
-            let Some(prefix) = Path::from_text(&literal.text()[..usize::from(segment.end())], None)
-            else {
-                continue;
+        self.record_paths(&root, role.kind, reads, |range| {
+            let segment = Span {
+                start: quote_len + u32::from(range.start()).checked_sub(prefix)?,
+                end: quote_len + u32::from(range.end()).checked_sub(prefix)?,
             };
-            let span = ExpanderOrigin::StringSegment {
+            Some(ExpanderOrigin::StringSegment {
                 literal: origin,
                 length,
-                segment: Span {
-                    start: quote_len + u32::from(segment.start()),
-                    end: quote_len + u32::from(segment.end()),
-                },
-            };
-            // In a value path like `crate::Row::new`, the prefix can name a module
-            // or a type. Only the last segment names a value.
-            let target = match target(prefix) {
-                ExpanderReadTarget::Value(path) if names.peek().is_some() => {
-                    ExpanderReadTarget::Type(path)
-                }
-                target => target,
-            };
-            reads.push(self.read(span, target));
-        }
+                segment,
+            })
+        });
     }
 
     /// Item reads can resolve module paths. Skip paths inside a closure,
     /// block or match arm where a local binding could hide an outer name.
-    fn syntax_paths(
+    fn record_paths(
         &self,
-        tokens: &TopSubtree,
-        kind: ExpansionParseKind,
+        syntax: &SyntaxNode,
+        kind: ExpanderInputReadKind,
         reads: &mut Vec<ExpanderRead<ExpanderOrigin>>,
+        origin: impl Fn(TextRange) -> Option<ExpanderOrigin>,
     ) {
-        let (parse, spans) = ExpansionSyntax::parse_token_tree(tokens, kind);
-        if !parse.parse_errors().is_empty() {
-            return;
-        }
-        for path in parse
-            .syntax_node()
-            .descendants()
-            .filter_map(ast::Path::cast)
-        {
+        for path in syntax.descendants().filter_map(ast::Path::cast) {
             if path.syntax().ancestors().any(|node| {
                 ast::ClosureExpr::can_cast(node.kind())
                     || ast::BlockExpr::can_cast(node.kind())
@@ -225,10 +207,7 @@ impl InputReadResolver<'_> {
             let Some(name) = path.segment().and_then(|s| s.name_ref()) else {
                 continue;
             };
-            let Some(origin) = spans.span_for_range(name.syntax().text_range()) else {
-                continue;
-            };
-            let Some(span) = (self.input_token)(origin) else {
+            let Some(span) = origin(name.syntax().text_range()) else {
                 continue;
             };
             let absolute = path
@@ -246,9 +225,23 @@ impl InputReadResolver<'_> {
             else {
                 continue;
             };
+            // In #[serde(bound = "T: Into<crate::T>")] on Wrapper<T>, only
+            // crate::T can name a module item. The first T is a parameter.
+            if written.root().is_relative()
+                && let Some(first) = written.segments().first()
+                && let Some(params) = &self.generics
+                && params
+                    .type_or_const_params()
+                    .filter_map(|p| p.name())
+                    .any(|name| name.text().trim_start_matches("r#") == first.as_str())
+            {
+                continue;
+            }
             // Prefixes such as `Policies` in `Policies::choose` can be types or modules.
             // In `Row { value: 1 }`, the record name also lives in the type namespace.
-            let target = if path.syntax().parent().is_some_and(|parent| {
+            let target = if kind == ExpanderInputReadKind::ModulePath {
+                ExpanderReadTarget::Module(written)
+            } else if path.syntax().parent().is_some_and(|parent| {
                 ast::Path::can_cast(parent.kind())
                     || ast::PathType::can_cast(parent.kind())
                     || ast::RecordExpr::can_cast(parent.kind())
@@ -257,7 +250,7 @@ impl InputReadResolver<'_> {
             } else {
                 ExpanderReadTarget::Value(written)
             };
-            reads.push(self.read(ExpanderOrigin::Token(span), target));
+            reads.push(self.read(span, target));
         }
     }
 }

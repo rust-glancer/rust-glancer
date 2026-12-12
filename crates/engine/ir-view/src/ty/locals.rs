@@ -11,7 +11,7 @@ use rg_def_map::ItemSourceKind;
 use rg_ir_model::{
     BindingId, BodyBindingRef, BodyRef, BodySource, CrateRef, DefMapRef, ExprId, FileId,
     FunctionRef, GenericDefRef, ModuleId, ModuleRef, ScopeId, SemanticItemKind, SemanticItemRef,
-    SourceLocationKind, Span,
+    Span,
     identity::{DeclarationRef, ExprRef, LexicalScopeRef},
 };
 use rg_semantic_ir::{ItemStoreQuery, SourceSelection};
@@ -557,10 +557,7 @@ impl<'a, 'db> BodyView<'a, 'db> {
                 start: offset,
                 end: offset,
             },
-            |source| {
-                source.location().kind == SourceLocationKind::MacroArgument
-                    && source.span.touches(offset)
-            },
+            |source| source.location().is_macro_argument() && source.span.touches(offset),
             |_, function, ty| Some(Self::call_target(function, ty)),
         )
     }

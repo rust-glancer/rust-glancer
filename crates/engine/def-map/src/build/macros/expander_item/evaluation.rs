@@ -29,7 +29,6 @@ pub(crate) struct ExpanderEvaluation {
     pub(crate) additions: Vec<Contribution>,
     pub(crate) replacement: Option<Contribution>,
     inputs: AnnotatedItemInputs,
-    rename_protected_span: Option<TtSpan>,
     /// A missing name may resolve on retry. Other macros may still contribute usable output.
     pub(crate) has_unresolved_names: bool,
 }
@@ -143,10 +142,6 @@ impl ExpanderEvaluation {
             else {
                 continue;
             };
-            // The real macro can use input spellings that the rule omits. On a function,
-            // protect the signature for rename while leaving body locals editable.
-            result.rename_protected_span = Some(owner.signature_site());
-
             let range = attribute.meta.syntax().text_range();
             let call = ResolvedCall {
                 definition,
@@ -213,10 +208,6 @@ impl ExpanderEvaluation {
             let Some(ExpanderResult::Rust(syntax)) = expansion.output else {
                 return;
             };
-            // A rule can copy a field into a getter while omitting other uses of the field.
-            // Protect the full item when the rule emits generated declarations.
-            self.rename_protected_span =
-                Some(owner.invocation_site(owner.item.syntax().text_range()));
             let replaces_item = call.rule.kind == ProcMacroKind::Attribute;
             let contribution = Contribution {
                 syntax,
@@ -251,12 +242,6 @@ impl ExpanderEvaluation {
             store
                 .expander_expressions
                 .extend(self.inputs.expressions.drain(..).map(|expr| (source, expr)));
-        }
-        if let Some(site) = self.rename_protected_span {
-            store.record_unverified_call(site);
-            store
-                .expander_inputs
-                .record_rename_protection(source.file_id, site);
         }
         mem::take(&mut self.inputs.written).record_into(&mut store.expander_inputs);
     }

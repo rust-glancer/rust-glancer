@@ -32,6 +32,13 @@ impl SourceLocation {
         }
     }
 
+    pub fn is_macro_argument(self) -> bool {
+        matches!(
+            self.kind,
+            SourceLocationKind::MacroArgument | SourceLocationKind::ProcMacroInput
+        )
+    }
+
     pub fn is_exact(self) -> bool {
         self.kind != SourceLocationKind::NavigationFallback
     }
@@ -43,6 +50,8 @@ pub enum SourceLocationKind {
     Direct,
     /// Exact written range of syntax copied into a macro expansion.
     MacroArgument,
+    /// An exact input range from an approximate expansion. The rule may omit other uses.
+    ProcMacroInput,
     /// The invocation, used as a navigation destination for generated syntax.
     NavigationFallback,
 }

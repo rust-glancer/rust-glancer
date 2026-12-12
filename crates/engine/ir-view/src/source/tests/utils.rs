@@ -154,6 +154,8 @@ fn render_occurrence(
     };
     match provenance {
         IndexedSourceProvenance::Direct => surface,
-        IndexedSourceProvenance::MacroArgument { .. } => format!("macro_argument {surface}"),
+        IndexedSourceProvenance::ProcMacroInput | IndexedSourceProvenance::MacroArgument { .. } => {
+            format!("macro_argument {surface}")
+        }
     }
 }

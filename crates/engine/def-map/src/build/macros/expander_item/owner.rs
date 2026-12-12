@@ -215,18 +215,6 @@ impl OwnerSyntax {
         }
     }
 
-    /// The declaration's input span, including attributes. For a function, stop before its body.
-    pub(super) fn signature_site(&self) -> TtSpan {
-        let range = self.item.syntax().text_range();
-        let end = match &self.item {
-            ast::Item::Fn(function) => function
-                .body()
-                .map(|body| body.syntax().text_range().start()),
-            _ => None,
-        };
-        self.invocation_site(TextRange::new(range.start(), end.unwrap_or(range.end())))
-    }
-
     /// The input to `#[observe]` is empty. For `#[observe(request)]` it contains
     /// the argument tokens with the same spans as the annotated item.
     pub(super) fn attribute_arguments(&self, meta: &ast::Meta, site: TtSpan) -> Option<TopSubtree> {

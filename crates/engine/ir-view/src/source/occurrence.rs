@@ -13,11 +13,12 @@ use rg_body_ir::ExprKind;
 use rg_def_map::{ExpanderRead, MacroCopyRef, SourceOccurrenceLocation};
 use rg_ir_model::{
     BodyBindingRef, BodyKey, CrateRef, FieldKey, FileId, GenericDefRef, ModuleRef, Path,
-    SourceLocation, SourceLocationKind, Span,
+    SemanticItemRef, SourceLocation, SourceLocationKind, Span,
     identity::{DeclarationRef, ExprRef, FunctionBodyRef, LexicalScopeRef},
 };
 use rg_item_tree::TypeRef;
 use rg_semantic_ir::{SourceSelection, TypePathContext};
+use rg_std::UniqueVec;
 
 use super::scan::{
     AttributeSourceScanner, BindingSurface, BodyCursorScanner, BodySourceCandidate,
@@ -27,6 +28,7 @@ use super::scan::{
 use crate::{
     IndexedViewDb,
     item::declaration::DeclarationView,
+    lookup::resolution::ResolutionView,
     source::{ReferenceMacroTargets, ReferenceSourceSelection},
 };
 
@@ -49,6 +51,8 @@ pub enum IndexedSourceRole {
 pub enum IndexedSourceProvenance {
     /// A direct source occurrence, including the written macro invocation used for navigation.
     Direct,
+    /// A token the expander reads or copies. Only written names can be edited.
+    ProcMacroInput,
     /// A copied input token. Several semantic occurrences can occupy the same written span.
     MacroArgument {
         /// Parser recovery and unsupported expansions can leave an exact navigation range
@@ -63,10 +67,11 @@ impl IndexedSourceProvenance {
             source.location.is_exact(),
             "indexed occurrences have exact locations"
         );
-        if source.location.kind == SourceLocationKind::MacroArgument {
-            Self::MacroArgument { copy: source.copy }
-        } else {
-            Self::Direct
+        match source.location.kind {
+            SourceLocationKind::Direct => Self::Direct,
+            SourceLocationKind::MacroArgument => Self::MacroArgument { copy: source.copy },
+            SourceLocationKind::ProcMacroInput => Self::ProcMacroInput,
+            SourceLocationKind::NavigationFallback => unreachable!("indexed locations are exact"),
         }
     }
 }
@@ -142,7 +147,7 @@ impl IndexedSourceOccurrence {
             span: read.span,
             role: IndexedSourceRole::Reference,
             surface: IndexedSourceSurface::Plain,
-            provenance: IndexedSourceProvenance::MacroArgument { copy: None },
+            provenance: IndexedSourceProvenance::ProcMacroInput,
             fact: IndexedSourceFact::Declaration(target),
         }
     }
@@ -448,6 +453,47 @@ impl<'a, 'db> SourceOccurrenceView<'a, 'db> {
         Ok(occurrences)
     }
 
+    /// Find declarations generated from the written name of a type, variant
+    /// or field. For example, a derive can use the name of a field for a setter.
+    /// Only declaration sources are needed, even when the request started in a body.
+    pub fn generated_declarations(
+        &self,
+        original: DeclarationRef,
+    ) -> anyhow::Result<Vec<DeclarationRef>> {
+        if !matches!(
+            original,
+            DeclarationRef::Item(SemanticItemRef::TypeDef(_))
+                | DeclarationRef::EnumVariant(_)
+                | DeclarationRef::Field(_)
+        ) || !self.db.has_expanders(original.origin().origin_crate())?
+        {
+            return Ok(Vec::new());
+        }
+        let Some(data) = DeclarationView::new(self.db).declaration(original)? else {
+            return Ok(Vec::new());
+        };
+        let Some(SourceLocation {
+            span,
+            kind: SourceLocationKind::Direct,
+        }) = data.exact_name_location()
+        else {
+            return Ok(Vec::new());
+        };
+        let selection = SourceSelection::at(data.file_id(), span.start);
+        let resolution = ResolutionView::new(self.db);
+        let mut related = UniqueVec::new();
+        for occurrence in self.declaration_occurrences(data.crate_ref(), selection)? {
+            if occurrence.span == span
+                && occurrence.role == IndexedSourceRole::Declaration
+                && occurrence.provenance == IndexedSourceProvenance::ProcMacroInput
+                && let IndexedSourceFact::Declaration(id) = occurrence.fact
+            {
+                related.push(resolution.canonical_declaration(id)?);
+            }
+        }
+        Ok(related.into_vec())
+    }
+
     /// Return declaration occurrences using the active declaration source indexes.
     ///
     /// With no offset, collect the whole file for consumers that associate several declarations.
@@ -665,7 +711,7 @@ impl<'a, 'db> SourceOccurrenceView<'a, 'db> {
         let source_id = candidate.source_id();
         let body_sources = match source_id {
             Some((body, _))
-                if location.kind == SourceLocationKind::MacroArgument
+                if location.is_macro_argument()
                     || matches!(candidate, BodySourceCandidate::Expr { .. }) =>
             {
                 self.db.body_ir.body_sources(body)?

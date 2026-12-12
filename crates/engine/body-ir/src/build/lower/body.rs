@@ -158,7 +158,7 @@ impl BodyLowering<'_> {
                 .expanded
                 .source_for_exact_syntax(context.source, syntax)
             {
-                return BodySource::macro_argument(context.source.file_id, span);
+                return context.argument_source(span);
             }
             return BodySource::macro_generated(context.source.file_id, context.source.span);
         }
@@ -171,7 +171,7 @@ impl BodyLowering<'_> {
         if let Some(context) = &self.generated_context
             && let Some(span) = context.fragments.span(syntax)
         {
-            return BodySource::macro_argument(context.source.file_id, span);
+            return context.argument_source(span);
         }
         self.source(syntax)
     }
@@ -206,10 +206,7 @@ impl BodyLowering<'_> {
                         expansion,
                         token: token.start().into(),
                     });
-                    return (
-                        BodySource::macro_argument(context.source.file_id, span),
-                        copy,
-                    );
+                    return (context.argument_source(span), copy);
                 }
                 (
                     BodySource::macro_generated(context.source.file_id, context.source.span),
@@ -508,4 +505,14 @@ struct GeneratedBodyMacroContext {
     expanded: ExpandedBodyMacro<SyntaxNode>,
     invocation: Option<MacroExpansionRef>,
     fragments: CopiedArgumentFragments,
+}
+
+impl GeneratedBodyMacroContext {
+    fn argument_source(&self, span: Span) -> BodySource {
+        BodySource::macro_argument(
+            self.source.file_id,
+            span,
+            self.expanded.expansion_origin().is_from_proc_expander(),
+        )
+    }
 }

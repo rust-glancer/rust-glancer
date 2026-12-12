@@ -9,7 +9,9 @@ use rg_ir_model::{
     BodyRef, DefId, FieldKey, LocalDefRef, ModuleRef, Path, ScopeId,
     identity::{DeclarationRef, ExprRef},
 };
-use rg_semantic_ir::{AssociatedItemFilter, ItemStoreQuery, TypePathContext, TypePathResolution};
+use rg_semantic_ir::{
+    AssociatedItemFilter, GenericsQuery, ItemStoreQuery, TypePathContext, TypePathResolution,
+};
 use rg_std::ExpectedUnique;
 use rg_ty::lookup::ItemPathQuery;
 
@@ -50,6 +52,18 @@ impl<'a, 'db> ResolutionView<'a, 'db> {
     ) -> anyhow::Result<Vec<DeclarationRef>> {
         match scope {
             IndexedTypePathScope::Signature(scope) => {
+                // A parameter in `struct Wrapper<T> { item: T }` hides any
+                // module item named T. Parameters have no DeclarationRef.
+                if path.root().is_relative()
+                    && let Some(name) = path.segments().first()
+                    && name.as_str() != "Self"
+                    && GenericsQuery::new(self.0)
+                        .generics(scope.generic_owner())?
+                        .param_by_name(name.as_str())
+                        .is_some()
+                {
+                    return Ok(Vec::new());
+                }
                 let context = scope.context();
                 let declarations = self.declarations_for_semantic_type_path(context, path)?;
                 if declarations.is_empty() {

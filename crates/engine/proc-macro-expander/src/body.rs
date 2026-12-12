@@ -129,6 +129,7 @@ impl ExpanderBodySyntax {
             // These reads require a declaration or a path inside a literal. Neither
             // has a body expression to lower.
             ExpanderInputReadKind::Parameter
+            | ExpanderInputReadKind::WherePredicates
             | ExpanderInputReadKind::ModulePath
             | ExpanderInputReadKind::TypePath
             | ExpanderInputReadKind::ValuePath => return None,
