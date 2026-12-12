@@ -22,7 +22,7 @@ pub use self::{
     captured::CapturedSource,
     entry::{SourceEntry, read_source_text},
     error::SourceError,
-    inputs::SourceInput,
+    inputs::{SourceInput, SourcePathObserver},
     read_error::ReadError,
     revision::SourceRevision,
 };

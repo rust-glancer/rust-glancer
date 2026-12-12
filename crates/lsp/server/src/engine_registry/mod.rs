@@ -3,8 +3,8 @@
 //! The registry is where a raw editor path is associated with one engine process. Opening a
 //! document freezes that engine and its project-source identity in `OpenDocumentRoute`; later
 //! requests reuse the session route instead of rediscovering ownership from the filesystem.
-//! Native filesystem batches take the other path: they are grouped by already-known engine roots,
-//! captured once, and forwarded as saved-project mutations.
+//! Filesystem changes go to the engine that owns the Cargo root or to the engines
+//! that observed an additional file while running analysis.
 
 use std::{
     collections::BTreeMap,
@@ -14,9 +14,9 @@ use std::{
 };
 
 use anyhow::Context as _;
-use rg_lsp_proto::{CapturedSourceInput, EngineConfig, SavedProjectChanges};
+use rg_lsp_proto::{CapturedSourceInput, EngineConfig, SavedProjectChanges, is_rust_or_cargo_file};
 use rg_std::{NormalizedPathBuf, UniqueVec};
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, mpsc};
 use tower_lsp_server::{Client as LspClient, gen_lsp_types::MessageType};
 
 use crate::{
@@ -25,6 +25,8 @@ use crate::{
     engine_client::{EngineClient, EngineProjectStatus, EngineProjectUpdate},
     engine_process::{EngineProcess, EngineProcessExit, EngineProcessExitMonitor},
     ingress::EditorStateHandle,
+    notifications::NotificationsPublisher,
+    project_watcher::FileDependencies,
 };
 
 mod document_owner;
@@ -48,6 +50,7 @@ pub(crate) struct EngineRegistry {
     lsp_client: LspClient,
     client_status: ClientStatusPublisher,
     editor: EditorStateHandle,
+    pub(crate) dependencies: FileDependencies,
     inner: Arc<Mutex<EngineRegistryInner>>,
 }
 
@@ -85,6 +88,7 @@ impl EngineRegistry {
             lsp_client,
             client_status,
             editor,
+            dependencies: FileDependencies::new(&workspace_folders),
             inner: Arc::new(Mutex::new(EngineRegistryInner::new(
                 workspace_folders,
                 config,
@@ -238,27 +242,27 @@ impl EngineRegistry {
             let mut grouped =
                 BTreeMap::<EngineId, (EngineClient, UniqueVec<NormalizedPathBuf>)>::new();
 
-            for path in paths {
-                let Some(id) = inner.routing.engine_id_for_known_root_path(&path) else {
-                    tracing::trace!(
-                        path = %path.display(),
-                        "external project path skipped without known engine root"
-                    );
-                    continue;
-                };
+            let mut route = |id, path| {
                 let Some(EngineSlot::Ready(engine)) = inner.engine(id) else {
-                    tracing::trace!(
-                        path = %path.display(),
-                        engine_id = id.index(),
-                        "external project path skipped because engine is not ready"
-                    );
-                    continue;
+                    return;
                 };
-
                 let (_, paths) = grouped
                     .entry(id)
                     .or_insert_with(|| (engine.process.engine_client().clone(), UniqueVec::new()));
                 paths.push(path);
+            };
+            for path in paths {
+                if is_rust_or_cargo_file(path.as_path()) {
+                    if let Some(id) = inner.routing.engine_id_for_known_root_path(&path) {
+                        route(id, path);
+                    }
+                } else {
+                    // A file can be shared by several Cargo projects or live outside the
+                    // Cargo root that read it. Route the change to the actual readers.
+                    for id in self.dependencies.owners(path.as_path()) {
+                        route(id, path.clone());
+                    }
+                }
             }
 
             grouped
@@ -276,43 +280,52 @@ impl EngineRegistry {
                 .remove(&id)
                 .unwrap_or_else(|| engine_client.begin_project_update());
 
-            // Existing Rust sources become immutable request values here. The engine rebuilds from
-            // these exact bytes, then independently validates them against disk immediately before
-            // publication. Missing sources remain path-shaped because deletion and discovery need
-            // the project layer to interpret the filesystem transition.
-            let request = match Self::capture_external_project_changes(paths).await {
-                Ok(request) => request,
-                Err(error) => {
-                    update.fail(&error);
-                    tracing::warn!(
-                        engine_id = id.index(),
-                        error = %format!("{error:#}"),
-                        "failed to capture external project changes"
-                    );
-                    continue;
-                }
-            };
-            let result = engine_client
-                .call_with_project_update(
-                    update,
-                    "external_project_changes",
-                    |engine_client, request_context| async move {
-                        engine_client
-                            .external_project_changes(request_context, request)
-                            .await
-                    },
-                )
-                .await;
-            if let Err(error) = result {
-                tracing::warn!(
-                    engine_id = id.index(),
-                    error = %format!("{error:#}"),
-                    "failed to apply external project changes"
-                );
-            }
+            Self::send_external_changes(id, &engine_client, update, paths).await;
         }
         // Remaining guards belong to paths that were filtered out or lost their ready engine. Their
         // `Drop` implementation cancels the update without treating it as a successful retry.
+    }
+
+    async fn send_external_changes(
+        id: EngineId,
+        engine_client: &EngineClient,
+        update: EngineProjectUpdate,
+        paths: Vec<NormalizedPathBuf>,
+    ) {
+        // Existing Rust sources become immutable request values here. The engine rebuilds from
+        // these exact bytes, then independently validates them against disk immediately before
+        // publication. Missing sources remain path-shaped because deletion and discovery need
+        // the project layer to interpret the filesystem transition.
+        let request = match Self::capture_external_project_changes(paths).await {
+            Ok(request) => request,
+            Err(error) => {
+                update.fail(&error);
+                tracing::warn!(
+                    engine_id = id.index(),
+                    error = %format!("{error:#}"),
+                    "failed to capture external project changes"
+                );
+                return;
+            }
+        };
+        let result = engine_client
+            .call_with_project_update(
+                update,
+                "external_project_changes",
+                |engine_client, request_context| async move {
+                    engine_client
+                        .external_project_changes(request_context, request)
+                        .await
+                },
+            )
+            .await;
+        if let Err(error) = result {
+            tracing::warn!(
+                engine_id = id.index(),
+                error = %format!("{error:#}"),
+                "failed to apply external project changes"
+            );
+        }
     }
 
     async fn engine_for_document_owner(
@@ -357,7 +370,10 @@ impl EngineRegistry {
         start: ReservedEngineStart,
     ) -> anyhow::Result<EngineClient> {
         self.client_status.workspace_indexing(&start.root).await;
-        let spawned = self.spawn_engine(start.root.clone(), start.config).await;
+        let (sender, mut observed_files) = mpsc::unbounded_channel();
+        let publisher =
+            NotificationsPublisher::new(self.lsp_client.clone(), self.editor.clone(), sender);
+        let spawned = Self::spawn_engine(start.root.clone(), start.config, publisher).await;
         let (engine, exit_monitor) = match spawned {
             Ok(engine) => engine,
             Err(error) => {
@@ -386,10 +402,30 @@ impl EngineRegistry {
 
         self.mark_ready(start.id, start.root.clone(), engine).await;
 
+        // Notifications can arrive during initialization. Wait until this engine can
+        // accept a catch-up update before installing its subscriptions.
+        let dependencies = self.dependencies.clone();
+        let client = engine_client.clone();
+        let id = start.id;
+        tokio::spawn(async move {
+            while let Some(files) = observed_files.recv().await {
+                let changed = dependencies.register(id, files);
+                if !changed.is_empty() {
+                    Self::send_external_changes(
+                        id,
+                        &client,
+                        client.begin_project_update(),
+                        changed,
+                    )
+                    .await;
+                }
+            }
+            dependencies.remove_engine(id);
+        });
+
         let inner = Arc::downgrade(&self.inner);
         let lsp_client = self.lsp_client.clone();
         let client_status = self.client_status.clone();
-        let id = start.id;
         let root = start.root;
         // This is deliberately supervision, not recovery. An engine panic is a bug that should stay
         // visible enough to report and fix, while automatic replacement would risk hiding the real
@@ -572,17 +608,12 @@ impl EngineRegistry {
 
     /// Spawns the engine subprocess and sends its protocol initialize request.
     async fn spawn_engine(
-        &self,
         root: PathBuf,
         config: EngineConfig,
+        publisher: NotificationsPublisher,
     ) -> anyhow::Result<(EngineProcess, EngineProcessExitMonitor)> {
-        let (engine, exit_monitor) = EngineProcess::spawn(
-            self.lsp_client.clone(),
-            self.editor.clone(),
-            &root,
-            Self::engine_id(&root),
-        )
-        .await?;
+        let (engine, exit_monitor) =
+            EngineProcess::spawn(publisher, &root, Self::engine_id(&root)).await?;
         let engine_client = engine.engine_client().clone();
         let initialize_root = root.clone();
         engine_client

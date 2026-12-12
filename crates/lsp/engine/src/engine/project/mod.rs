@@ -18,7 +18,7 @@ use std::{
 };
 
 use anyhow::Context as _;
-use rg_lsp_proto::{OpenDocumentsRevision, ProjectInitialization};
+use rg_lsp_proto::{ObservedFile, OpenDocumentsRevision, ProjectInitialization};
 use rg_project::{AnalysisChangeSummary, Project, ProjectMemoryHooks, SavedFileChange};
 use rg_workspace::{CargoMetadataTarget, SysrootSources, WorkspaceMetadata};
 
@@ -28,10 +28,11 @@ use crate::{
 };
 
 mod config;
+mod observed_files;
 mod state;
 
 pub(crate) use self::config::ProjectConfiguration;
-use self::state::ProjectState;
+use self::{observed_files::ObservedFiles, state::ProjectState};
 
 // A watcher batch can become stale again while its replacement project is being built. Waiting
 // for one more quiet window avoids rebuilding in a tight loop while a checkout or agent edit is
@@ -59,6 +60,7 @@ pub(super) struct ProjectCoordinator {
     stale_source: Option<PathBuf>,
     editor_revision: OpenDocumentsRevision,
     memory_hooks: Arc<dyn ProjectMemoryHooks>,
+    observed_files: Arc<ObservedFiles>,
 }
 
 impl ProjectCoordinator {
@@ -73,7 +75,12 @@ impl ProjectCoordinator {
             stale_source: None,
             editor_revision: OpenDocumentsRevision::new(0),
             memory_hooks,
+            observed_files: Arc::default(),
         }
+    }
+
+    pub(super) fn take_observed_files(&self) -> Vec<ObservedFile> {
+        self.observed_files.take_pending()
     }
 
     /// Async request submission can overtake a close. Keep a watermark so an older request cannot
@@ -186,6 +193,7 @@ impl ProjectCoordinator {
                 .cargo_metadata_config(configuration.cargo_metadata_config.clone())
                 .reuse_cache(configuration.reuse_cache)
                 .memory_hooks(Arc::clone(&self.memory_hooks))
+                .path_observer(self.observed_files.clone())
                 .build();
             match result {
                 Ok(project) => break project,

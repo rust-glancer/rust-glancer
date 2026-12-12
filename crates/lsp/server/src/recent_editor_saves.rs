@@ -9,9 +9,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+use rg_lsp_proto::FileIdentity;
 use rg_std::NormalizedPathBuf;
-
-use crate::file_identity::FileIdentity;
 
 const RECENT_EDITOR_SAVE_TTL: Duration = Duration::from_secs(2);
 const MAX_RECENT_EDITOR_SAVES: usize = 128;
@@ -78,7 +77,7 @@ impl RecentEditorSavesInner {
 
     fn is_save_echo_at(&mut self, path: &NormalizedPathBuf, now: Instant) -> bool {
         self.prune_expired(now);
-        let Some(identity) = FileIdentity::read_normalized(path) else {
+        let Some(identity) = FileIdentity::read(path.as_path()) else {
             return false;
         };
 
@@ -105,7 +104,8 @@ struct RecentEditorSave {
 
 impl RecentEditorSave {
     fn from_path(path: &Path, recorded_at: Instant) -> Option<Self> {
-        let (path, identity) = FileIdentity::read(path)?;
+        let path = NormalizedPathBuf::from_absolute(path).ok()?;
+        let identity = FileIdentity::read(path.as_path())?;
         Some(Self {
             path,
             identity,

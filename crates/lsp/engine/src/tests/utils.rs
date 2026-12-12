@@ -414,6 +414,13 @@ impl LspEngineFixture {
         let mut rendered_inlay_hint_refresh = false;
         for notification in self.notifications.snapshot() {
             match notification {
+                ServiceNotification::WatchFiles(files) => {
+                    for file in files {
+                        rendered_any_notification = true;
+                        writeln!(rendered, "watch {}", self.render_path(&file.path))
+                            .expect("snapshot should be writable");
+                    }
+                }
                 ServiceNotification::PublishDiagnostics {
                     path,
                     diagnostics,

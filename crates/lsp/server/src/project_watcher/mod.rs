@@ -12,7 +12,6 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
-    ffi::OsStr,
     path::{Component, Path},
     time::{Duration, Instant},
 };
@@ -26,15 +25,15 @@ use notify_debouncer_full::{
         event::{AccessKind, AccessMode},
     },
 };
+use rg_lsp_proto::{FileIdentity, is_rust_or_cargo_file};
 use rg_std::NormalizedPathBuf;
 use tokio::{sync::mpsc, task::JoinHandle};
 
-use crate::{
-    engine_registry::EngineRegistry, file_identity::FileIdentity,
-    recent_editor_saves::RecentEditorSaves,
-};
+use crate::{engine_registry::EngineRegistry, recent_editor_saves::RecentEditorSaves};
 
-mod extensions;
+mod dependencies;
+
+pub(crate) use self::dependencies::FileDependencies;
 
 const WATCH_DEBOUNCE: Duration = Duration::from_millis(300);
 // The notify debouncer expires paths independently, so a large checkout can produce a stream of
@@ -108,9 +107,10 @@ impl WorkspaceWatcher {
     ) -> anyhow::Result<Self> {
         let (sender, mut receiver) = mpsc::unbounded_channel::<DebounceEventResult>();
         let callback_root = root.clone();
+        let dependencies = registry.dependencies.clone();
 
         let debouncer = Self::watch(&root, move |result| {
-            let Some(result) = Self::project_result(&callback_root, result) else {
+            let Some(result) = Self::project_result(&callback_root, &dependencies, result) else {
                 return;
             };
             if sender.send(result).is_err() {
@@ -184,6 +184,7 @@ impl WorkspaceWatcher {
 
     fn project_result(
         root: &NormalizedPathBuf,
+        dependencies: &FileDependencies,
         result: DebounceEventResult,
     ) -> Option<DebounceEventResult> {
         match result {
@@ -208,7 +209,9 @@ impl WorkspaceWatcher {
                     };
                     may_change_saved_input
                         && event.event.paths.iter().any(|path| {
-                            WatchedProjectPath::classify(root.as_path(), path).is_some()
+                            Self::included_path(root.as_path(), path)
+                                && (is_rust_or_cargo_file(path)
+                                    || dependencies.contains_or_parent(path))
                         })
                 });
                 (!events.is_empty()).then_some(Ok(events))
@@ -247,7 +250,8 @@ impl WorkspaceWatcher {
         results: Vec<DebounceEventResult>,
         changes: crate::engine_registry::ExternalProjectChanges,
     ) {
-        let paths = Self::changed_paths_for_results(snapshot, root, results);
+        let paths =
+            Self::changed_paths_for_results(snapshot, root, &registry.dependencies, results);
         let path_count_before_save_filter = paths.len();
         let paths = recent_editor_saves.saves_to_process(paths);
 
@@ -273,6 +277,7 @@ impl WorkspaceWatcher {
     fn changed_paths_for_results(
         snapshot: &mut ProjectPathSnapshot,
         root: &NormalizedPathBuf,
+        dependencies: &FileDependencies,
         results: Vec<DebounceEventResult>,
     ) -> Vec<NormalizedPathBuf> {
         let batch_count = results.len();
@@ -309,7 +314,8 @@ impl WorkspaceWatcher {
                 );
             }
 
-            let paths = snapshot.changed_paths_after_rescan(root);
+            let mut paths = snapshot.changed_paths_after_rescan(root);
+            dependencies.refresh(root.as_path(), &mut paths);
             tracing::debug!(
                 root = %root.display(),
                 batches = batch_count,
@@ -320,82 +326,45 @@ impl WorkspaceWatcher {
                 need_rescan = true,
                 "processed settled project watcher results"
             );
-            return paths;
+            return paths.into_iter().collect();
         }
 
-        let mut ignored_paths = 0usize;
-        let mut unchanged_paths = 0usize;
-        let paths = events
-            .iter()
-            .flat_map(|event| event.event.paths.iter())
-            .filter_map(|path| {
-                let Some(project_path) = WatchedProjectPath::new(root, path) else {
-                    ignored_paths += 1;
-                    return None;
-                };
-                if snapshot.refresh_path(&project_path) {
-                    Some(project_path.path)
-                } else {
-                    unchanged_paths += 1;
-                    None
+        let mut paths = BTreeSet::new();
+        for path in events.iter().flat_map(|event| &event.event.paths) {
+            // Rename events can contain a second path outside the workspace.
+            if !Self::included_path(root.as_path(), path) {
+                continue;
+            }
+            if is_rust_or_cargo_file(path) {
+                if let Ok(path) = NormalizedPathBuf::from_absolute(path)
+                    && Self::included_path(root.as_path(), path.as_path())
+                    && snapshot.refresh_path(&path)
+                {
+                    paths.insert(path);
                 }
-            })
-            .collect::<BTreeSet<_>>()
-            .into_iter()
-            .collect::<Vec<_>>();
+            } else {
+                dependencies.refresh(path, &mut paths);
+            }
+        }
         tracing::debug!(
             root = %root.display(),
             batches = batch_count,
             events = event_count,
             raw_paths = raw_path_count,
-            ignored_paths,
-            unchanged_paths,
             relevant_paths = paths.len(),
             need_rescan = false,
             "processed settled project watcher results"
         );
-        paths
-    }
-}
-
-struct WatchedProjectPath {
-    path: NormalizedPathBuf,
-    input: WatchedInput,
-}
-
-#[derive(PartialEq, Eq)]
-enum WatchedInput {
-    /// Track the file by its identity and report removal if it was in the snapshot.
-    File,
-    /// Use the file identity when available. A directory event or removal of a
-    /// file skipped by the snapshot can still change observed project inputs.
-    ChangeHint,
-}
-
-impl WatchedProjectPath {
-    fn new(root: &NormalizedPathBuf, path: &Path) -> Option<Self> {
-        let path = NormalizedPathBuf::from_absolute(path).ok()?;
-        let input = Self::classify(root.as_path(), path.as_path())?;
-        Some(Self { path, input })
+        paths.into_iter().collect()
     }
 
-    fn classify(root: &Path, path: &Path) -> Option<WatchedInput> {
-        let path = Self::included_path(root, path)?;
-        let file_name = path.file_name().and_then(OsStr::to_str);
-        if path.extension() == Some(OsStr::new("rs"))
-            || matches!(file_name, Some("Cargo.toml" | "Cargo.lock"))
-        {
-            Some(WatchedInput::File)
-        } else {
-            extensions::classify(path)
-        }
-    }
-
-    fn included_path<'path>(root: &Path, path: &'path Path) -> Option<&'path Path> {
+    fn included_path(root: &Path, path: &Path) -> bool {
         // Ignore directory names only inside the watched workspace. The workspace itself may live
         // below an unrelated `target`, `.git`, or dependency directory on the host filesystem.
-        let relative = path.strip_prefix(root).ok()?;
-        let ignored = relative.components().any(|component| {
+        let Ok(relative) = path.strip_prefix(root) else {
+            return false;
+        };
+        !relative.components().any(|component| {
             let Component::Normal(name) = component else {
                 return false;
             };
@@ -403,8 +372,7 @@ impl WatchedProjectPath {
                 name.to_str(),
                 Some(".git" | "target" | "node_modules" | ".direnv")
             )
-        });
-        (!ignored).then_some(relative)
+        })
     }
 }
 
@@ -430,9 +398,7 @@ impl ProjectPathSnapshot {
             .git_ignore(true)
             .git_global(true)
             .git_exclude(true)
-            .filter_entry(move |entry| {
-                WatchedProjectPath::included_path(&filter_root, entry.path()).is_some()
-            });
+            .filter_entry(move |entry| WorkspaceWatcher::included_path(&filter_root, entry.path()));
 
         for entry in builder.build() {
             let entry = match entry {
@@ -455,13 +421,16 @@ impl ProjectPathSnapshot {
             }
             files_seen += 1;
 
-            let Some(watched) = WatchedProjectPath::new(root, path) else {
+            if !is_rust_or_cargo_file(path) {
+                continue;
+            }
+            let Ok(path) = NormalizedPathBuf::from_absolute(path) else {
                 continue;
             };
-            let Some(identity) = FileIdentity::read_normalized(&watched.path) else {
+            let Some(identity) = FileIdentity::read(path.as_path()) else {
                 continue;
             };
-            identities.insert(watched.path, identity);
+            identities.insert(path, identity);
         }
 
         tracing::debug!(
@@ -473,7 +442,10 @@ impl ProjectPathSnapshot {
         Self { identities }
     }
 
-    fn changed_paths_after_rescan(&mut self, root: &NormalizedPathBuf) -> Vec<NormalizedPathBuf> {
+    fn changed_paths_after_rescan(
+        &mut self,
+        root: &NormalizedPathBuf,
+    ) -> BTreeSet<NormalizedPathBuf> {
         let next = Self::scan(root);
         let mut changed = BTreeSet::new();
 
@@ -489,20 +461,17 @@ impl ProjectPathSnapshot {
         }
 
         self.identities = next.identities;
-        changed.into_iter().collect()
+        changed
     }
 
-    fn refresh_path(&mut self, watched: &WatchedProjectPath) -> bool {
-        let path = &watched.path;
-        match FileIdentity::read_normalized(path) {
+    fn refresh_path(&mut self, path: &NormalizedPathBuf) -> bool {
+        match FileIdentity::read(path.as_path()) {
             Some(identity) => {
                 let changed = self.identities.get(path) != Some(&identity);
                 self.identities.insert(path.clone(), identity);
                 changed
             }
-            None => {
-                self.identities.remove(path).is_some() || watched.input == WatchedInput::ChangeHint
-            }
+            None => self.identities.remove(path).is_some(),
         }
     }
 }
@@ -515,12 +484,14 @@ mod tests {
         DebouncedEvent,
         notify::{
             Event, EventKind,
-            event::{AccessKind, AccessMode, DataChange, ModifyKind},
+            event::{AccessKind, AccessMode, DataChange, Flag, ModifyKind},
         },
     };
+    use rg_lsp_proto::ObservedFile;
     use test_fixture::fixture_crate;
 
     use super::*;
+    use crate::engine_registry::routing::{EngineId, EngineRouting, WorkspaceEngineRoute};
 
     #[cfg(target_os = "linux")]
     #[test]
@@ -620,6 +591,7 @@ mod tests {
         assert!(
             WorkspaceWatcher::project_result(
                 &root,
+                &FileDependencies::default(),
                 Ok(vec![
                     changed_event(target_source.clone()),
                     changed_event(notes),
@@ -632,6 +604,7 @@ mod tests {
         let project_source = root.as_path().join("src/lib.rs");
         let Some(Ok(events)) = WorkspaceWatcher::project_result(
             &root,
+            &FileDependencies::default(),
             Ok(vec![
                 changed_event(target_source),
                 changed_event(project_source.clone()),
@@ -664,6 +637,7 @@ mod tests {
             assert!(
                 WorkspaceWatcher::project_result(
                     &root,
+                    &FileDependencies::default(),
                     Ok(vec![watcher_event(source.clone(), kind,)]),
                 )
                 .is_none(),
@@ -678,6 +652,7 @@ mod tests {
             assert!(
                 WorkspaceWatcher::project_result(
                     &root,
+                    &FileDependencies::default(),
                     Ok(vec![watcher_event(source.clone(), kind,)]),
                 )
                 .is_some(),
@@ -686,87 +661,156 @@ mod tests {
         }
     }
 
+    struct WatcherFixture {
+        root: NormalizedPathBuf,
+        routing: EngineRouting,
+        dependencies: FileDependencies,
+        snapshot: ProjectPathSnapshot,
+    }
+
+    impl WatcherFixture {
+        fn new(root: PathBuf) -> Self {
+            let root = NormalizedPathBuf::from_absolute(root).unwrap();
+            let mut routing = EngineRouting::default();
+            routing.set_workspace_folders([root.clone()]);
+            Self {
+                dependencies: FileDependencies::new(std::slice::from_ref(&root)),
+                snapshot: ProjectPathSnapshot::scan(&root),
+                routing,
+                root,
+            }
+        }
+
+        fn path(&self, relative: &str) -> NormalizedPathBuf {
+            NormalizedPathBuf::resolve_from(&self.root, relative).unwrap()
+        }
+
+        fn add_engine(&mut self, dir: &str) -> EngineId {
+            let Some(WorkspaceEngineRoute::Spawn { new_id, .. }) =
+                self.routing.route_workspace_root(self.path(dir))
+            else {
+                panic!("new engine root");
+            };
+            new_id
+        }
+
+        fn accepts(&self, path: &NormalizedPathBuf) -> bool {
+            WorkspaceWatcher::project_result(
+                &self.root,
+                &self.dependencies,
+                Ok(vec![changed_event(path.to_path_buf())]),
+            )
+            .is_some()
+        }
+
+        fn changed(&mut self, events: Vec<DebouncedEvent>) -> Vec<NormalizedPathBuf> {
+            let result =
+                WorkspaceWatcher::project_result(&self.root, &self.dependencies, Ok(events))
+                    .expect("observed input changed");
+            WorkspaceWatcher::changed_paths_for_results(
+                &mut self.snapshot,
+                &self.root,
+                &self.dependencies,
+                vec![result],
+            )
+        }
+    }
+
     #[test]
-    fn watcher_forwards_sqlx_cache_and_query_file_changes() {
+    fn watcher_tracks_only_the_files_an_engine_observed() {
+        let fixture = fixture_crate(
+            r#"
+            //- /src/syntax.txt
+            word = { ANY }
+            "#,
+        );
+        let mut watcher = WatcherFixture::new(fixture.path(""));
+        let grammar = watcher.path("src/syntax.txt");
+        let preferred = watcher.path("syntax.txt");
+        assert!(!watcher.accepts(&grammar));
+
+        // A higher-priority file appeared while the first engine was indexing.
+        let first = watcher.add_engine("first");
+        let files = vec![
+            ObservedFile::capture(preferred.as_path()),
+            ObservedFile::capture(grammar.as_path()),
+            ObservedFile::capture(watcher.path("target/out.txt").as_path()),
+        ];
+        std::fs::write(&preferred, "name = { ANY }").unwrap();
+        let changes = watcher.dependencies.register(first, files);
+        assert_eq!(changes, std::slice::from_ref(&preferred));
+        let second = watcher.add_engine("second");
+        watcher
+            .dependencies
+            .register(second, vec![ObservedFile::capture(grammar.as_path())]);
+        assert_eq!(
+            watcher.dependencies.owners(grammar.as_path()),
+            [first, second]
+        );
+        for unrelated in ["src/other.txt", "other.pest", "query.sql", "target/out.txt"] {
+            assert!(!watcher.accepts(&watcher.path(unrelated)), "{unrelated}");
+        }
+
+        std::fs::remove_file(&preferred).unwrap();
+        std::fs::write(&grammar, "word = { ASCII_DIGIT }").unwrap();
+        let paths = watcher.changed(vec![
+            changed_event(grammar.to_path_buf()),
+            changed_event(preferred.to_path_buf()),
+        ]);
+        assert_eq!(paths, [grammar.clone(), preferred]);
+
+        watcher.dependencies.remove_engine(first);
+        assert_eq!(watcher.dependencies.owners(grammar.as_path()), [second]);
+        assert!(watcher.accepts(&grammar));
+        watcher.dependencies.remove_engine(second);
+        assert!(!watcher.accepts(&grammar));
+    }
+
+    #[test]
+    fn watcher_follows_ignored_cache_entries_across_directory_replacement_and_rescan() {
         let fixture = fixture_crate(
             r#"
             //- /.ignore
             .sqlx/
             //- /.sqlx/query-example.json
             {}
-            //- /queries/account.sql
+            //- /queries/account
             SELECT id FROM account
             "#,
         );
-        let root = NormalizedPathBuf::from_absolute(fixture.path("")).unwrap();
-        let path = |relative| root.as_path().join(relative);
-        let cache = path(".sqlx/query-example.json");
-        let sql = path("queries/account.sql");
-        let mut snapshot = ProjectPathSnapshot::scan(&root);
+        let mut watcher = WatcherFixture::new(fixture.path(""));
+        let cache = watcher.path(".sqlx/query-example.json");
+        let sql = watcher.path("queries/account");
+        let member_cache = watcher.path("member/.sqlx/query-example.json");
+        let engine = watcher.add_engine("");
+        watcher.dependencies.register(
+            engine,
+            vec![
+                ObservedFile::capture(cache.as_path()),
+                ObservedFile::capture(sql.as_path()),
+                ObservedFile::capture(member_cache.as_path()),
+            ],
+        );
 
-        // Cargo may replace the whole directory, and a cache entry that was
-        // ignored during startup can disappear before its first file event.
-        std::fs::remove_file(&cache).unwrap();
+        std::fs::rename(watcher.path(".sqlx"), watcher.path("old-cache")).unwrap();
+        std::fs::create_dir_all(watcher.path("member/.sqlx")).unwrap();
+        std::fs::write(&member_cache, "{}").unwrap();
         std::fs::write(&sql, "SELECT id, name FROM account").unwrap();
-        let result = WorkspaceWatcher::project_result(
-            &root,
-            Ok(vec![
-                changed_event(cache.clone()),
-                changed_event(sql.clone()),
-                changed_event(path(".sqlx/schema.json")),
-                changed_event(path("target/.sqlx/query-generated.json")),
-            ]),
-        )
-        .expect("query inputs are relevant");
-        let paths = WorkspaceWatcher::changed_paths_for_results(&mut snapshot, &root, vec![result]);
-        let normalized = |path: PathBuf| NormalizedPathBuf::from_absolute(path).unwrap();
-        assert_eq!(paths, [normalized(cache), normalized(sql)]);
-
-        let directory = path(".sqlx");
-        std::fs::remove_dir(&directory).unwrap();
-        let member_cache = path("member/.sqlx");
-        std::fs::create_dir_all(&member_cache).unwrap();
-        let new_entry = member_cache.join("query-new.json");
-        std::fs::write(&new_entry, "{}").unwrap();
-
-        let result = WorkspaceWatcher::project_result(
-            &root,
-            Ok(vec![
-                changed_event(directory.clone()),
-                changed_event(member_cache.clone()),
-                changed_event(new_entry.clone()),
-            ]),
-        )
-        .expect("cache directories can appear or disappear after startup");
-        let paths = WorkspaceWatcher::changed_paths_for_results(&mut snapshot, &root, vec![result]);
         assert_eq!(
-            paths,
-            [
-                normalized(directory),
-                normalized(member_cache),
-                normalized(new_entry),
-            ]
+            watcher.changed(vec![
+                changed_event(watcher.path(".sqlx").into_path_buf()),
+                changed_event(watcher.path("member/.sqlx").into_path_buf()),
+                changed_event(sql.to_path_buf()),
+            ]),
+            [cache, member_cache.clone(), sql]
         );
-    }
 
-    #[test]
-    fn watcher_forwards_removal_of_a_pest_grammar() {
-        let fixture = fixture_crate(
-            r#"
-            //- /src/parser.pest
-            word = { ANY }
-            "#,
+        std::fs::remove_file(&member_cache).unwrap();
+        let rescan = DebouncedEvent::new(
+            Event::new(EventKind::Other).set_flag(Flag::Rescan),
+            Instant::now(),
         );
-        let root = NormalizedPathBuf::from_absolute(fixture.path("")).unwrap();
-        let grammar = root.as_path().join("src/parser.pest");
-        let mut snapshot = ProjectPathSnapshot::scan(&root);
-
-        std::fs::remove_file(&grammar).unwrap();
-        let result =
-            WorkspaceWatcher::project_result(&root, Ok(vec![changed_event(grammar.clone())]))
-                .expect("grammar removal is a project change");
-        let paths = WorkspaceWatcher::changed_paths_for_results(&mut snapshot, &root, vec![result]);
-        assert_eq!(paths, [NormalizedPathBuf::from_absolute(grammar).unwrap()]);
+        assert_eq!(watcher.changed(vec![rescan]), [member_cache]);
     }
 
     #[tokio::test]
@@ -810,7 +854,12 @@ mod tests {
             .await
             .expect("first watcher result should be available");
         let results = WorkspaceWatcher::collect_settled_results(first, &mut receiver).await;
-        let paths = WorkspaceWatcher::changed_paths_for_results(&mut snapshot, &root, results);
+        let paths = WorkspaceWatcher::changed_paths_for_results(
+            &mut snapshot,
+            &root,
+            &FileDependencies::default(),
+            results,
+        );
         let account =
             NormalizedPathBuf::from_absolute(account).expect("account fixture should normalize");
         let user = NormalizedPathBuf::from_absolute(user).expect("user fixture should normalize");

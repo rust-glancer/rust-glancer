@@ -1,12 +1,13 @@
 //! Owns query storage and retained saved/editor inputs across operation boundaries.
 
-use std::{collections::BTreeMap, ffi::OsStr, path::PathBuf, time::Duration};
+use std::{collections::BTreeMap, ffi::OsStr, path::PathBuf, sync::Arc, time::Duration};
 
 use ajika::{Compression, DatabaseOptions};
 use rg_ir_model::FileId;
 use rg_semantic_ir::TargetDeclarationReader;
 use rg_source::{
-    CapturedSource, QueryDatabase, QueryServices, ReadError, SourceInput, SourceRevision,
+    CapturedSource, QueryDatabase, QueryServices, ReadError, SourceInput, SourcePathObserver,
+    SourceRevision,
 };
 use rg_std::{CancellationToken, MemoryRecorder, MemorySize};
 use rg_workspace::WorkspaceMetadata;
@@ -194,9 +195,13 @@ impl ProjectQueries {
         self.database.statistics()
     }
 
-    pub(crate) fn open(workspace: &WorkspaceMetadata, reuse_cache: bool) -> anyhow::Result<Self> {
+    pub(crate) fn open(
+        workspace: &WorkspaceMetadata,
+        reuse_cache: bool,
+        observer: Option<Arc<dyn SourcePathObserver>>,
+    ) -> anyhow::Result<Self> {
         tracing::debug!(storage = ?STORAGE, reuse_cache, "opening project query storage");
-        let inputs = SourceInput::snapshot(workspace.source_durability_roots());
+        let inputs = SourceInput::snapshot(workspace.source_durability_roots(), observer);
         let database = match STORAGE {
             QueryStorage::Memory => QueryDatabase::memory(
                 inputs,

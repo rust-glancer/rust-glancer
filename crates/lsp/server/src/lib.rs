@@ -13,7 +13,6 @@ mod config;
 mod engine_client;
 mod engine_process;
 mod engine_registry;
-mod file_identity;
 mod ingress;
 mod inlay_refresher;
 mod methods;

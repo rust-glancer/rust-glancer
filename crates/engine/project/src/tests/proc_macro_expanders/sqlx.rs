@@ -1,10 +1,10 @@
-use std::fs;
+use std::{fs, sync::Arc};
 
 use rg_ir_model::{PrimitiveTy, SignedIntTy};
 use rg_profile::test_support::ProfileTest;
 use test_fixture::fixture_crate_with_markers;
 
-use super::utils::project_with_bundled_expander;
+use super::utils::{ObservedPaths, builder_with_bundled_expander};
 use crate::{Project, SavedFileChange, profile_descriptors};
 
 #[test]
@@ -22,7 +22,7 @@ sqlx-macros = { path = "sqlx-macros", features = ["macros"] }
 
 //- /src/lib.rs
 pub fn field() {
-    let row = sqlx_macros::expand_query!(source_file = "queries/value.sql").fetch();
+    let row = sqlx_macros::expand_query!(source_file = "queries/value").fetch();
     let val$column$ue = row.value;
 }
 
@@ -67,7 +67,11 @@ impl<O> Map<O> {
     );
     let fixture = fixture.with_fake_sysroot();
     let profile = ProfileTest::start(profile_descriptors(), "def_map.expanders");
-    let mut project = project_with_bundled_expander(&fixture, "sqlx-macros");
+    let observed = Arc::new(ObservedPaths::default());
+    let mut project = builder_with_bundled_expander(&fixture, "sqlx-macros")
+        .path_observer(observed.clone())
+        .build()
+        .unwrap();
 
     let position = markers.position("column");
     let field_type = |project: &Project| {
@@ -87,7 +91,7 @@ impl<O> Map<O> {
     let sql = "SELECT 1 AS value";
     let hash = "b8ccac726e885e4bae2a0596e87cc88c5113c16e87c3bdec2ffb0e09e49cb29e";
     fs::create_dir(fixture.path("queries")).unwrap();
-    let query_file = fixture.path("queries/value.sql");
+    let query_file = fixture.path("queries/value");
     fs::write(&query_file, sql).unwrap();
     let cache_dir = fixture.path(".sqlx");
     fs::create_dir(&cache_dir).unwrap();
@@ -107,6 +111,8 @@ impl<O> Map<O> {
     };
 
     assert_eq!(field_type(&project), None);
+    assert!(observed.contains(&query_file));
+    assert!(observed.contains(&cache));
     let profile = profile.finish();
     profile.assert_counter_path("def_map.expanders.unknown", 1);
     profile.assert_counter_path("def_map.expanders.builtin.missing_input", 1);

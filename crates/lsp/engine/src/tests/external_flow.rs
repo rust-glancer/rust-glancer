@@ -3,6 +3,41 @@ use expect_test::expect;
 use super::utils::{LspEngineFixture, LspQuery};
 
 #[tokio::test]
+async fn engine_reports_dependencies_discovered_in_saved_and_edited_sources() {
+    let fixture = LspEngineFixture::initialized(
+        r#"
+        //- /Cargo.toml
+        [package]
+        name = "file_dependencies"
+        version = "0.1.0"
+        edition = "2024"
+
+        //- /src/lib.rs
+        #[path = "saved.txt"]
+        mod data;
+
+        //- /src/saved.txt
+        pub struct Saved;
+
+        //- /src/draft.txt
+        pub struct Draft;
+        "#,
+    )
+    .await;
+
+    fixture
+        .did_open_dirty("src/lib.rs", 1, r#"#[path = "draft.txt"] mod data;"#)
+        .await;
+    fixture.check_workspace_symbols("Draft", &["Draft"]).await;
+    fixture.shutdown().await;
+    fixture.check_notification_effects(expect![[r#"
+        // notifications
+        watch /src/saved.txt
+        watch /src/draft.txt
+    "#]]);
+}
+
+#[tokio::test]
 async fn external_source_change_refreshes_saved_project() {
     let fixture = LspEngineFixture::initialized(
         r#"

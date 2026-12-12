@@ -19,6 +19,7 @@ mod semantic_tokens;
 mod service;
 mod signature_help;
 mod snapshot;
+mod watched_files;
 
 pub use self::{
     client_capabilities::ClientCapabilities,
@@ -52,4 +53,5 @@ pub use self::{
         EditorDocumentSnapshot, EditorSnapshot, OpenDocumentSession, OpenDocumentsRevision,
         TargetDocumentRevision,
     },
+    watched_files::{FileIdentity, ObservedFile, is_rust_or_cargo_file},
 };

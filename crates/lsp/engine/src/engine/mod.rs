@@ -51,7 +51,8 @@ impl EngineHandle {
         let (sender, receiver) = mpsc::channel();
         thread::spawn({
             let sender = sender.clone();
-            move || EngineDispatcher::new(sender, memory_control).run(receiver)
+            let notifications = notifications.clone();
+            move || EngineDispatcher::new(sender, memory_control).run(receiver, notifications)
         });
 
         Self {

@@ -1,33 +1,39 @@
-//! Publication of engine-originated side effects to the concrete LSP client.
+//! Handles engine notifications for one connection. File registrations go to the server
+//! watcher. The other notifications are forwarded to the LSP client.
 //!
 //! Progress, refreshes, and logs are direct presentation operations. Saved-source diagnostics need
 //! one extra boundary check: the server compares the reported saved text with its authoritative
 //! open editor value and keeps prior diagnostics visible when the two revisions differ.
 
 use rg_lsp_proto::{
-    EngineError, EngineResult, NotificationsService, ServiceLogLevel, ServiceNotification,
-    path_to_file_uri,
+    EngineError, EngineResult, NotificationsService, ObservedFile, ServiceLogLevel,
+    ServiceNotification, path_to_file_uri,
 };
 use rg_std::NormalizedPathBuf;
 use tarpc::context;
+use tokio::sync::mpsc::UnboundedSender;
 use tower_lsp_server::{Client as LspClient, gen_lsp_types::MessageType};
 
 use crate::{client_status::work_done_progress, ingress::EditorStateHandle};
 
-/// Publishes service side effects to the real LSP client.
-///
-/// The worker process deliberately only sends protocol-level notifications. This service is the
-/// orchestration boundary where those notifications become LSP progress, diagnostics, refreshes, or
-/// log messages.
 #[derive(Clone, Debug)]
 pub(crate) struct NotificationsPublisher {
     lsp_client: LspClient,
     editor: EditorStateHandle,
+    observed_files: UnboundedSender<Vec<ObservedFile>>,
 }
 
 impl NotificationsPublisher {
-    pub(crate) fn new(lsp_client: LspClient, editor: EditorStateHandle) -> Self {
-        Self { lsp_client, editor }
+    pub(crate) fn new(
+        lsp_client: LspClient,
+        editor: EditorStateHandle,
+        observed_files: UnboundedSender<Vec<ObservedFile>>,
+    ) -> Self {
+        Self {
+            lsp_client,
+            editor,
+            observed_files,
+        }
     }
 
     async fn publish_service_notification(
@@ -35,6 +41,9 @@ impl NotificationsPublisher {
         notification: ServiceNotification,
     ) -> anyhow::Result<()> {
         match notification {
+            ServiceNotification::WatchFiles(files) => {
+                let _ = self.observed_files.send(files);
+            }
             ServiceNotification::PublishDiagnostics {
                 path,
                 diagnostics,

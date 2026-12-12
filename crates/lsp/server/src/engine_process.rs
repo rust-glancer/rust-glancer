@@ -28,11 +28,8 @@ use tokio::{
     process::Child,
     sync::Mutex,
 };
-use tower_lsp_server::Client as LspClient;
 
-use crate::{
-    engine_client::EngineClient, ingress::EditorStateHandle, notifications::NotificationsPublisher,
-};
+use crate::{engine_client::EngineClient, notifications::NotificationsPublisher};
 
 const ENGINE_CONNECTION_TIMEOUT: Duration = Duration::from_secs(10);
 const ENGINE_ID_ENV: &str = "RUST_GLANCER_ENGINE_ID";
@@ -49,8 +46,7 @@ pub(crate) struct EngineProcess {
 
 impl EngineProcess {
     pub(crate) async fn spawn(
-        lsp_client: LspClient,
-        editor: EditorStateHandle,
+        publisher: NotificationsPublisher,
         workspace_root: &Path,
         engine_id: String,
     ) -> anyhow::Result<(Self, EngineProcessExitMonitor)> {
@@ -91,7 +87,6 @@ impl EngineProcess {
         {
             // Accept the notification connection in the background. The main initialization path
             // only needs the engine client below; callback delivery can become ready independently.
-            let publisher = NotificationsPublisher::new(lsp_client, editor);
             tokio::spawn(async move {
                 let accept =
                     tokio::time::timeout(ENGINE_CONNECTION_TIMEOUT, notifications_listener.next())

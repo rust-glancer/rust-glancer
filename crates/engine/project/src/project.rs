@@ -7,7 +7,7 @@ use std::{
 };
 
 use rg_ir_model::FileId;
-use rg_source::{CapturedSource, SourceError};
+use rg_source::{CapturedSource, SourceError, SourcePathObserver};
 use rg_std::{CancellationToken, MemoryRecorder, MemorySize};
 use rg_text::RustEdition;
 use rg_workspace::{CargoMetadataConfig, WorkspaceLoweringConfig, WorkspaceMetadata};
@@ -28,6 +28,8 @@ pub struct Project {
     pub(crate) cargo_metadata_config: CargoMetadataConfig,
     #[memsize(skip)]
     pub(crate) memory_hooks: Arc<dyn ProjectMemoryHooks>,
+    #[memsize(skip)]
+    pub(crate) path_observer: Option<Arc<dyn SourcePathObserver>>,
 }
 
 impl Project {

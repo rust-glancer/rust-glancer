@@ -26,7 +26,7 @@ mod inline {
 
 mod file {
     #[derive(grammar_derive::Parser)]
-    #[grammar = "parser.pest"]
+    #[grammar = "syntax.txt"]
     pub struct FromFile;
 
     fn first() {

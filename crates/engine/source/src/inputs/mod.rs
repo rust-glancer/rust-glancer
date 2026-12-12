@@ -11,11 +11,14 @@ use std::{
 use rg_ir_model::FileId;
 use rg_std::{MemoryRecorder, MemorySize as _, NativeOsString};
 
-use self::observation::{FileCapture, PathObservation, SourceOrigin, SourceRoots};
+use self::observation::{FileCapture, PathObservation, SourceInputState, SourceOrigin};
 use crate::{CapturedSource, QueryContext, SourceEntry, SourceError, read_source_text};
 
-/// Source contents and path observations for a saved or editor input view.
-pub struct SourceInput;
+/// A host can follow file lookups as they happen, including lookups in editor views.
+/// The same path can be acquired again in a different view.
+pub trait SourcePathObserver: Send + Sync {
+    fn observe(&self, path: &Path);
+}
 
 #[ajika::input(key = FileId)]
 struct SourceFile {
@@ -28,13 +31,17 @@ struct SourceFile {
     capture: FileCapture,
 }
 
+/// Source contents and path observations for a saved or editor input view.
+pub struct SourceInput;
+
 impl SourceInput {
     /// Start a fresh input view for a workspace graph. Lazy reads and explicit saves classify
     /// their paths against the same roots, including reads made through an editor overlay.
     pub fn snapshot<'a>(
         roots: impl IntoIterator<Item = (&'a Path, ajika::Durability)>,
+        observer: Option<Arc<dyn SourcePathObserver>>,
     ) -> ajika::Inputs {
-        ajika::Inputs::with_state(SourceRoots::new(roots))
+        ajika::Inputs::with_state(SourceInputState::new(roots, observer))
     }
 
     /// Resolve a path spelling in this input view, including an observed absence. File identity
@@ -62,7 +69,7 @@ impl SourceInput {
         source: &CapturedSource,
     ) -> ajika::Result<()> {
         let file = FileId::for_path(interner, source.path())?;
-        let origin = update.state::<SourceRoots>()?.origin(source.path());
+        let origin = update.state::<SourceInputState>()?.origin(source.path());
         SourceFile::at(file).set_capture(update, FileCapture::from_document(source, origin))
     }
 

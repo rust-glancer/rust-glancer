@@ -1,16 +1,24 @@
-use std::fs;
+use std::{fs, sync::Arc};
 
 use rg_analysis::CompletionQuery;
 use test_fixture::fixture_crate_with_markers;
 
-use super::utils::project_with_bundled_expander;
+use super::utils::{ObservedPaths, builder_with_bundled_expander};
 use crate::{Project, ProjectSnapshot, SavedFileChange};
 
 #[test]
 fn pest_rule_completions_follow_the_saved_grammar() {
     let (fixture, markers) = fixture_crate_with_markers(include_str!("pest.fixture"));
     let fixture = fixture.with_fake_sysroot();
-    let mut project = project_with_bundled_expander(&fixture, "pest_derive");
+    let observed = Arc::new(ObservedPaths::default());
+    let mut project = builder_with_bundled_expander(&fixture, "pest_derive")
+        .path_observer(observed.clone())
+        .build()
+        .unwrap();
+    let preferred = fixture.path("app/syntax.txt");
+    let grammar = fixture.path("app/src/syntax.txt");
+    assert!(observed.contains(&preferred));
+    assert!(observed.contains(&grammar));
 
     let position = |snapshot: &ProjectSnapshot<'_>, label| {
         let marker = markers.position(label);
@@ -55,7 +63,6 @@ fn pest_rule_completions_follow_the_saved_grammar() {
         );
     });
 
-    let grammar = fixture.path("app/src/parser.pest");
     for (text, expected) in [
         ("entry_old = { ANY }", "entry_old"),
         ("entry_new = { ASCII_DIGIT }", "entry_new"),
@@ -66,6 +73,18 @@ fn pest_rule_completions_follow_the_saved_grammar() {
             .unwrap();
         assert_eq!(rule_completions(&project, "file"), [expected]);
     }
+
+    // Creating the missing package-level file takes precedence over the src/ fallback.
+    fs::write(&preferred, "entry_root = { ANY }").unwrap();
+    project
+        .apply_changes([SavedFileChange::fs_path(&preferred)])
+        .unwrap();
+    assert_eq!(rule_completions(&project, "file"), ["entry_root"]);
+    fs::remove_file(&preferred).unwrap();
+    project
+        .apply_changes([SavedFileChange::fs_path(&preferred)])
+        .unwrap();
+    assert_eq!(rule_completions(&project, "file"), ["entry_new"]);
 
     fs::remove_file(&grammar).unwrap();
     project
