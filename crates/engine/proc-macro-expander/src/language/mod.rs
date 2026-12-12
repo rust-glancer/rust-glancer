@@ -83,8 +83,9 @@ impl Arm {
             "expected macro_rules! {}",
             definition.export
         );
-        // Apply the token count limit to the whole rule before compiling individual arms.
-        tokens::token_tree(source.mac.tokens.clone(), span)?;
+        // Check the whole rule before compiling individual arms. The parser and
+        // the flat lexer can disagree about which delimiters belong to literals.
+        tokens::check_limits(source.mac.tokens.clone())?;
         let arms = (|input: ParseStream| {
             let mut arms = Vec::new();
             while !input.is_empty() {

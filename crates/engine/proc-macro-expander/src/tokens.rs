@@ -29,6 +29,26 @@ pub(crate) fn template_span(edition: RustEdition) -> Span {
     span
 }
 
+/// Count groups and their contents without building a tree for the whole file.
+pub(crate) fn check_limits(stream: TokenStream) -> Result<()> {
+    fn count(stream: TokenStream, depth: usize, remaining: &mut usize) -> Result<()> {
+        anyhow::ensure!(
+            depth <= MAX_DEPTH,
+            "expander token nesting exceeds {MAX_DEPTH}"
+        );
+        for token in stream {
+            anyhow::ensure!(*remaining > 0, "expander token limit exceeded");
+            *remaining -= 1;
+            if let TokenTree::Group(group) = token {
+                count(group.stream(), depth + 1, remaining)?;
+            }
+        }
+        Ok(())
+    }
+    let mut remaining = MAX_TOKENS;
+    count(stream, 0, &mut remaining)
+}
+
 pub(crate) fn token_tree(stream: TokenStream, span: Span) -> Result<TopSubtree> {
     fn append(
         builder: &mut TopSubtreeBuilder,

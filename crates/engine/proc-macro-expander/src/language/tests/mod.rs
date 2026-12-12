@@ -1,5 +1,6 @@
 use expect_test::expect;
 use rg_ir_model::ProcMacroKind;
+use rg_macro_expand::expander_limits::MAX_TOKENS;
 
 use self::utils::{ExpanderFixture, Invocation};
 
@@ -129,6 +130,23 @@ macro_rules! example {
             read ModulePath: "codec" at item 57..64
             note codec at item 57..64 -> crate :: codec
         "#]],
+    );
+}
+
+#[test]
+fn the_token_limit_applies_across_arms() {
+    // Each arm also has two groups, two punctuation tokens in `=>` and a semicolon.
+    let body = "x ".repeat(MAX_TOKENS / 2 - 5);
+    let compile = |extra: &str| {
+        let rules =
+            format!("macro_rules! example {{ () => {{ {body} }}; () => {{ {body}{extra} }}; }}");
+        ExpanderFixture::compile(ProcMacroKind::FunctionLike, &rules, &[])
+    };
+    compile("").unwrap();
+    let error = compile("x").unwrap_err();
+    assert!(
+        error.to_string().contains("expander token limit exceeded"),
+        "{error:#}"
     );
 }
 

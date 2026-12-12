@@ -6,6 +6,7 @@ use std::{
 };
 
 use anyhow::{Context as _, Result};
+use rayon::iter::{IntoParallelRefIterator as _, ParallelIterator as _};
 use rg_ir_model::ProcMacroKind;
 use rg_text::Name;
 use toml_edit::{Document, Item};
@@ -68,14 +69,30 @@ impl Snapshot {
             Files::Directory(path) => Some(path.as_path()),
             _ => None,
         };
-        for (package, dirs) in &self.index {
-            if !paths.is_empty() && !dirs.iter().any(|dir| paths.contains(dir.as_str())) {
-                continue;
-            }
-            let mut claims = PackageClaims::default();
-            for dir in dirs {
-                let bundle = CheckedBundle::load(&self.files, dir, package)
-                    .with_context(|| format!("check bundle {dir}"))?;
+        let bundles: Vec<_> = self
+            .index
+            .iter()
+            .filter(|(_, dirs)| {
+                paths.is_empty() || dirs.iter().any(|dir| paths.contains(dir.as_str()))
+            })
+            .flat_map(|(package, dirs)| dirs.iter().map(move |dir| (package, dir)))
+            .collect();
+
+        // Compile in batches so we only keep a few dozen compiled bundles in memory.
+        // Process results in index order so the first error is independent of scheduling.
+        let mut current_package = None;
+        let mut claims = PackageClaims::default();
+        for batch in bundles.chunks(64) {
+            let checked: Vec<_> = batch
+                .par_iter()
+                .map(|&(package, dir)| CheckedBundle::load(&self.files, dir, package))
+                .collect();
+            for (&(package, dir), result) in batch.iter().zip(checked) {
+                let bundle = result.with_context(|| format!("check bundle {dir}"))?;
+                if current_package != Some(package) {
+                    current_package = Some(package);
+                    claims = PackageClaims::default();
+                }
                 claims.record(dir, &bundle, checkout)?;
                 for (name, contents) in &bundle.files {
                     size += contents.len();

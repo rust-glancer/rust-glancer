@@ -13,6 +13,7 @@ cargo_metadata.workspace = true
 hex.workspace = true
 miniz_oxide = { workspace = true, features = ["std"] }
 proc-macro2.workspace = true
+rayon.workspace = true
 rg_arena.workspace = true
 rg_builtin_proc_macros.workspace = true
 rg_cfg_eval.workspace = true

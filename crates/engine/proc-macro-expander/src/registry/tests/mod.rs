@@ -1,6 +1,6 @@
 mod utils;
 
-use std::{fmt::Write as _, fs};
+use std::{fmt::Write as _, fs, thread};
 
 use rg_builtin_proc_macros::BuiltinProcMacro;
 
@@ -492,7 +492,7 @@ fn a_targeted_check_skips_unrelated_bundles() {
 format = 1
 [packages]
 provider = ["good"]
-unrelated = ["broken"]
+unrelated = ["broken", "missing"]
 
 //- /good/test_cases.toml
 version = "1.2.0"
@@ -512,6 +512,8 @@ contains = ["structMade;"]
         ProcExpanderRegistry::check(&root, &["good".into()]).unwrap(),
         1
     );
+    // Both full checks should report the first broken rule, even if a worker
+    // notices the missing directory first.
     for error in [
         ProcExpanderRegistry::check(&root, &[]).unwrap_err(),
         ProcExpanderRegistry::pack(&root, &fixture.path("registry.rgpack")).unwrap_err(),
@@ -524,7 +526,16 @@ contains = ["structMade;"]
 fn every_bundled_expander_compiles() {
     let workspace = tempfile::tempdir().unwrap();
     let registry = ProcExpanderRegistry::load(workspace.path(), Default::default()).unwrap();
-    for snapshot in &registry.registries {
-        snapshot.visit_checked_bundles(&[], |_, _| Ok(())).unwrap();
-    }
+    // Nextest runs other tests alongside this one. Leave them CPU time even on
+    // machines where Rayon could finish this test faster with more workers.
+    let workers = thread::available_parallelism().unwrap().get().min(4);
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(workers)
+        .build()
+        .unwrap();
+    pool.install(|| {
+        for snapshot in &registry.registries {
+            snapshot.visit_checked_bundles(&[], |_, _| Ok(())).unwrap();
+        }
+    });
 }

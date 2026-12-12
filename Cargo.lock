@@ -2283,6 +2283,7 @@ dependencies = [
  "miniz_oxide",
  "proc-macro2",
  "quote",
+ "rayon",
  "rg_arena",
  "rg_builtin_proc_macros",
  "rg_cfg_eval",
