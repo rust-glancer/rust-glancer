@@ -1,4 +1,4 @@
 # Source: https://github.com/rust-glancer/proc-macro-registry
-# This snapshot includes the language migration on top of the recorded revision.
-revision = "06fc4b25d2921f2d5bf207a6526744b272755e2e"
-sha256 = "2f7a0a552b86f932632e3efaa517f48a99411de1da962c89617a30caae0dd8b0"
+# This snapshot includes uncommitted expander updates on top of the recorded revision.
+revision = "f45d3bc8399448614f9701c0312a799bfb2dc118"
+sha256 = "262b9886982de34b58e544514c7393239e25d73d2e462c14666818212572a03f"
