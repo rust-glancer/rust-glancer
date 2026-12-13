@@ -34,9 +34,9 @@ jobs:
           dependency-key: ${{ hashFiles('Cargo.lock', 'Cargo.toml', 'crates/**/Cargo.toml', 'rust-toolchain.toml') }}
 
       - name: Install cargo-codspeed
-        uses: taiki-e/install-action@16b05812d776ae1dfaabc8277e421fb6d2506419 # v2.82.7
+        uses: taiki-e/install-action@b4a0145386adfac90a0e85917a881f5755a52721 # v2.90.15
         with:
-          tool: cargo-codspeed@4.6.0
+          tool: cargo-codspeed@4.7.0
 
       - name: Build benchmark targets
         run: cargo codspeed build -p rg_project --bench analysis_pipeline
@@ -65,9 +65,9 @@ jobs:
           dependency-key: ${{ hashFiles('Cargo.lock', 'Cargo.toml', 'crates/**/Cargo.toml', 'rust-toolchain.toml') }}
 
       - name: Install cargo-codspeed
-        uses: taiki-e/install-action@16b05812d776ae1dfaabc8277e421fb6d2506419 # v2.82.7
+        uses: taiki-e/install-action@b4a0145386adfac90a0e85917a881f5755a52721 # v2.90.15
         with:
-          tool: cargo-codspeed@4.6.0
+          tool: cargo-codspeed@4.7.0
 
       - name: Build query benchmark
         run: cargo codspeed build -p rg_lsp_engine --bench query_latency
