@@ -1,11 +1,13 @@
 //! The paths a structured rule uses to get from a capture to part of its input.
 
+use std::collections::BTreeMap;
+
 use anyhow::{Context as _, Result};
 use proc_macro2::{Delimiter as ProcDelimiter, TokenStream};
 use quote::quote;
 use rg_macro_expand::ExpanderRule;
 use rg_syntax::ast;
-use rg_tt::{Span, TopSubtree};
+use rg_tt::{Span, TopSubtree, tt::TokenTreesView};
 use syn::{
     Ident, Token,
     parse::{ParseStream, Parser as _},
@@ -13,21 +15,21 @@ use syn::{
 };
 
 use super::{
-    Bindings, CapturePattern, Captures, Document, Selection, Value,
+    Bindings, CapturePattern, Captures, Document, RenderMode, Selection, Template, Value,
     entries::EntrySelector,
     scope::{Fields, Record, Scope, Shape},
     view::{NodeKind, Property},
 };
 use crate::{
-    language::{RuleLocation, group, word},
+    language::{RuleContext, RuleLocation, group, word},
     tokens,
 };
 
 #[derive(Debug)]
 enum Step {
     Entries(EntrySelector),
-    Field(String, RuleLocation),
-    Property(Property),
+    Field(String, RuleLocation, Option<Template>),
+    Property(Property, Option<Template>),
     Attributes(AttributeSelector),
 }
 
@@ -50,24 +52,27 @@ impl Projection {
         }
     }
 
-    pub(super) fn parse_stream(tokens: TokenStream, span: Span) -> Result<Self> {
-        Ok((|input: ParseStream| Self::parse(input, span)).parse2(tokens)?)
+    pub(super) fn parse_stream(tokens: TokenStream, context: RuleContext<'_>) -> Result<Self> {
+        Ok((|input: ParseStream| Self::parse(input, context)).parse2(tokens)?)
     }
 
-    pub(super) fn parse(input: ParseStream<'_>, span: Span) -> syn::Result<Self> {
+    pub(super) fn parse(input: ParseStream<'_>, context: RuleContext<'_>) -> syn::Result<Self> {
+        let span = context.span;
         let mut projection = Self::binding(input.call(syn::ext::IdentExt::parse_any)?);
         while input.peek(Token![.]) {
             input.parse::<Token![.]>()?;
-            let location = RuleLocation::new(input.span());
+            let selector = input.span();
+            let location = RuleLocation::new(selector);
             let name = word(input)?;
             let step = if input.peek(Paren) {
                 let args = group(input, ProcDelimiter::Parenthesis)?;
                 match name.as_str() {
                     "entries" | "entry" => Step::Entries(
-                        EntrySelector::parse(args, name == "entry", span)
+                        EntrySelector::parse(context.pattern(args)?, name == "entry", span)
                             .map_err(|e| input.error(e))?,
                     ),
                     "attrs" => {
+                        let args = context.pattern(args)?;
                         if let Ok(name) = word.parse2(args.clone()) {
                             Step::Attributes(AttributeSelector::Named(name))
                         } else {
@@ -77,12 +82,22 @@ impl Projection {
                         }
                     }
                     "options" => Step::Attributes(AttributeSelector::Options(
-                        OptionSelector::parse(args, span).map_err(|e| input.error(e))?,
+                        OptionSelector::parse(context.pattern(args)?, span).map_err(|e| {
+                            e.downcast::<syn::Error>()
+                                .unwrap_or_else(|e| syn::Error::new(selector, e))
+                        })?,
                     )),
-                    _ => return Err(input.error("unknown expander selector")),
+                    _ => Step::Field(
+                        name,
+                        location,
+                        Some(
+                            Template::compile(args, context)
+                                .map_err(|e| syn::Error::new(selector, e))?,
+                        ),
+                    ),
                 }
             } else {
-                Step::Field(name, location)
+                Step::Field(name, location, None)
             };
             projection.steps.push(step);
         }
@@ -90,7 +105,7 @@ impl Projection {
     }
 
     pub(super) fn narrow(&self, scope: &mut Scope, pattern: &CapturePattern) {
-        if let [Step::Field(key, _)] = self.steps.as_slice()
+        if let [Step::Field(key, _, None)] = self.steps.as_slice()
             && key == "head"
             && let Some(literal) = &pattern.literal
         {
@@ -102,18 +117,23 @@ impl Projection {
         let mut shape = scope.resolve(&self.root, None).context(self.location)?;
         for step in &mut self.steps {
             shape = match step {
-                Step::Field(key, location) => {
+                Step::Field(key, location, additions) => {
                     if let Shape::Record(fields) = &shape {
+                        anyhow::ensure!(additions.is_none(), "{location}: unknown selector {key}");
                         scope.field(&self.root, key, fields).context(*location)?;
                         Shape::Tokens
                     } else {
                         let (property, result) =
-                            Property::resolve(&shape, key).context(*location)?;
-                        *step = Step::Property(property);
+                            Property::resolve(&shape, key, additions.is_some())
+                                .context(*location)?;
+                        if let Some(template) = additions {
+                            template.check(scope)?;
+                        }
+                        *step = Step::Property(property, additions.take());
                         result
                     }
                 }
-                Step::Property(_) => unreachable!("projection checked twice"),
+                Step::Property(..) => unreachable!("projection checked twice"),
                 Step::Entries(selector) => {
                     shape.require_tokens()?;
                     selector.shape()?
@@ -129,7 +149,7 @@ impl Projection {
                     let fields = match selector {
                         AttributeSelector::Named(_) => Fields::new(),
                         AttributeSelector::Matching(pattern) => pattern.fields(),
-                        AttributeSelector::Options(selector) => selector.pattern.fields(),
+                        AttributeSelector::Options(selector) => selector.common_fields(),
                     };
                     Shape::List(Box::new(Shape::Record(vec![Record { head: None, fields }])))
                 }
@@ -150,8 +170,17 @@ impl Projection {
                 break;
             }
             value = match step {
-                Step::Property(property) => property.get(doc, &value)?,
-                Step::Field(key, at) => {
+                Step::Property(property, additions) => match additions {
+                    None => property.get(doc, &value, TokenTreesView::empty())?,
+                    Some(template) => {
+                        let Some(extra) = template.render(doc, bindings, RenderMode::Tokens)?
+                        else {
+                            return Ok(Value::Unknown);
+                        };
+                        property.get(doc, &value, extra.view().token_trees())?
+                    }
+                },
+                Step::Field(key, at, _) => {
                     let Value::Record(record) = value else {
                         anyhow::bail!("expected selector record")
                     };
@@ -225,12 +254,52 @@ struct OptionSelector {
     attribute: String,
     children: Vec<CapturePattern>,
     split: ExpanderRule,
-    pattern: CapturePattern,
+    patterns: Vec<CapturePattern>,
 }
 
 impl OptionSelector {
+    // A guard can accept (default) and (default = $value:expr). A loop over
+    // the same rows can read a capture only if every alternative binds it.
+    fn common_fields(&self) -> Fields {
+        let mut fields = self.patterns[0].fields();
+        for pattern in &self.patterns[1..] {
+            let other = pattern.fields();
+            // Each pattern numbers its own repetitions. An unrelated loop can
+            // move $name from group 0 to group 1. Give each pair one ID so
+            // two captures advance together only if they do in both patterns.
+            let mut groups = BTreeMap::new();
+            fields.retain(|key, path| {
+                let Some(next) = other.get(key) else {
+                    return false;
+                };
+                if path.len() != next.len() {
+                    return false;
+                }
+                for (left, right) in path.iter_mut().zip(next) {
+                    if left.op != right.op {
+                        return false;
+                    }
+                    let id = groups.len();
+                    left.id = *groups.entry((left.id, right.id)).or_insert(id);
+                }
+                true
+            });
+        }
+        fields
+    }
+
     fn parse(stream: TokenStream, span: Span) -> Result<Self> {
-        let (attribute, children, pattern) = (|args: ParseStream| {
+        let (attribute, children, patterns) = (|args: ParseStream| {
+            if args.peek(Token![$]) {
+                args.parse::<Token![$]>()?;
+                let name: Ident = args.call(syn::ext::IdentExt::parse_any)?;
+                return Err(syn::Error::new(
+                    name.span(),
+                    format!(
+                        "options needs a literal attribute or an export parameter, found ${name}"
+                    ),
+                ));
+            }
             let attribute = word(args)?;
             args.parse::<Token![,]>()?;
             let mut children = Vec::new();
@@ -242,14 +311,21 @@ impl OptionSelector {
                 );
                 args.parse::<Token![,]>()?;
             }
-            Ok((
-                attribute,
-                children,
-                group(args, ProcDelimiter::Parenthesis)?,
-            ))
+            let mut patterns = Vec::new();
+            loop {
+                let tokens = group(args, ProcDelimiter::Parenthesis)?;
+                patterns.push(CapturePattern::compile(tokens, span).map_err(|e| args.error(e))?);
+                if args.is_empty() {
+                    break;
+                }
+                args.parse::<Token![,]>()?;
+                if args.is_empty() {
+                    break;
+                }
+            }
+            Ok((attribute, children, patterns))
         })
         .parse2(stream)?;
-        let pattern = CapturePattern::compile(pattern, span)?;
         let split = ExpanderRule::compile(
             &tokens::token_tree(quote!($($entry:meta),* $(,)?), span)?,
             &tokens::token_tree(quote!($({$entry})*), span)?,
@@ -258,7 +334,7 @@ impl OptionSelector {
             attribute,
             children,
             split,
-            pattern,
+            patterns,
         })
     }
 
@@ -288,8 +364,11 @@ impl OptionSelector {
             lists = nested;
         }
         complete &= self.for_each_entry(doc, lists, |entry| {
-            if let Some(row) = self.pattern.captures(&entry, doc)? {
-                matches.push(Value::Record(row.into()));
+            for pattern in &self.patterns {
+                if let Some(row) = pattern.captures(&entry, doc)? {
+                    matches.push(Value::Record(row.into()));
+                    break;
+                }
             }
             Ok(())
         })?;

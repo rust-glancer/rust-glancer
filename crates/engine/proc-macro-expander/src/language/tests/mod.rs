@@ -154,6 +154,16 @@ fn the_token_limit_applies_across_arms() {
 fn invalid_rule_headers_are_rejected() {
     for (kind, rule, diagnostic) in [
         (
+            ProcMacroKind::Derive,
+            "macro_rules! example { derive() ($s:struct_or_enum) => { ${s.where_clause($missing: Copy)} }; }",
+            "unknown expander binding missing",
+        ),
+        (
+            ProcMacroKind::Derive,
+            "macro_rules! example { derive() ($s:struct_or_enum) => { ${for o in s.options(key, (a), (b = $v:expr)) { ${o.v} }} }; }",
+            "unknown match capture o.v",
+        ),
+        (
             ProcMacroKind::FunctionLike,
             "macro_rules! other { () => { 1 }; }",
             "expected macro_rules! example",

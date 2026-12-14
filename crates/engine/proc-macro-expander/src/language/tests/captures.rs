@@ -176,6 +176,15 @@ fn invalid_uses_are_diagnosed_before_an_arm_runs() {
             "incompatible entry field",
         ),
         (
+            ProcMacroKind::Derive,
+            "derive() ($s:struct_or_enum) => {
+                ${for o in s.options(build, (pairs($($x:ident $y:ident),*)), (lists([$($x:ident),*] [$($y:ident),*]))) {
+                    $(${o.x} ${o.y})*
+                }}
+            };",
+            "different matcher repetition",
+        ),
+        (
             ProcMacroKind::FunctionLike,
             "($s:literal) => unknown reads { path_in_string($s, what); };",
             "unknown string path namespace",

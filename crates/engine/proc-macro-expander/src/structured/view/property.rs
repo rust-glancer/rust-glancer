@@ -4,8 +4,9 @@
 
 use anyhow::{Context as _, Result};
 use rg_syntax::{AstNode as _, SyntaxKind as K, SyntaxNode, TextRange, ast};
+use rg_tt::tt::TokenTreesView;
 
-use super::{Document, Value};
+use super::{Document, Value, generics::Header};
 use crate::structured::{OwnerShape, scope::Shape};
 
 const GENERIC: &[K] = &[K::STRUCT, K::ENUM, K::FN, K::IMPL, K::TRAIT, K::TYPE_ALIAS];
@@ -23,6 +24,14 @@ pub(crate) enum NodeKind {
 }
 
 impl NodeKind {
+    fn accepts(self, inputs: &[K]) -> bool {
+        match self {
+            Self::Syntax(kinds) => kinds.iter().any(|kind| inputs.contains(kind)),
+            Self::Struct { .. } => inputs.contains(&K::STRUCT),
+            Self::Type => inputs.is_empty(),
+        }
+    }
+
     pub(crate) fn owner(shape: OwnerShape) -> Self {
         Self::Syntax(match shape {
             OwnerShape::Function => &[K::FN],
@@ -48,13 +57,19 @@ impl NodeKind {
 }
 
 #[derive(Debug)]
+enum Extract {
+    Plain(fn(&Document<'_>, &SyntaxNode) -> Result<Value>),
+    Header(Header),
+}
+
+#[derive(Debug)]
 pub(crate) struct Property {
     inputs: &'static [K],
-    extract: fn(&Document<'_>, &SyntaxNode) -> Result<Value>,
+    extract: Extract,
 }
 
 impl Property {
-    pub(crate) fn resolve(source: &Shape, key: &str) -> Result<(Self, Shape)> {
+    pub(crate) fn resolve(source: &Shape, key: &str, with_args: bool) -> Result<(Self, Shape)> {
         let node = |kinds| Shape::Node(NodeKind::Syntax(kinds));
         let list = |kinds| Shape::List(Box::new(node(kinds)));
         let ty = Shape::Node(NodeKind::Type);
@@ -66,9 +81,28 @@ impl Property {
             |inputs: &'static [K],
              result,
              extract: fn(&Document<'_>, &SyntaxNode) -> Result<Value>| {
-                (Self { inputs, extract }, result)
+                (
+                    Self {
+                        inputs,
+                        extract: Extract::Plain(extract),
+                    },
+                    result,
+                )
             };
+        let header = |kind| {
+            (
+                Self {
+                    inputs: GENERIC,
+                    extract: Extract::Header(kind),
+                },
+                Shape::Tokens,
+            )
+        };
         let (property, result) = match key {
+            "impl_generics" => header(Header::Impl),
+            "type_generics" => header(Header::Type),
+            "where_clause" => header(Header::Where),
+            _ if with_args => anyhow::bail!("unknown expander selector {key}"),
             "outer_attrs" => property(
                 &[
                     K::STRUCT,
@@ -148,6 +182,13 @@ impl Property {
                     TextRange::new(eq.text_range().start(), n.text_range().end()),
                 )
             }),
+            "ty" if matches!(source, Shape::Node(kind) if kind.accepts(&[K::STRUCT, K::ENUM])) => (
+                Self {
+                    inputs: &[K::STRUCT, K::ENUM],
+                    extract: Extract::Header(Header::Owner),
+                },
+                Shape::Tokens,
+            ),
             "ty" => property(
                 &[
                     K::RECORD_FIELD,
@@ -177,11 +218,6 @@ impl Property {
                         .and_then(|p| p.path())
                         .and_then(|p| p.segment()),
                 ))
-            }),
-            "impl_generics" => property(GENERIC, Shape::Tokens, |d, n| d.generics(n, false)),
-            "type_generics" => property(GENERIC, Shape::Tokens, |d, n| d.generics(n, true)),
-            "where_clause" => property(GENERIC, Shape::Tokens, |d, n| {
-                Ok(d.optional(n.children().find_map(ast::WhereClause::cast)))
             }),
             "generics" => property(GENERIC, Shape::Generics, |_, n| Ok(Value::Node(n.clone()))),
             "tokens" if matches!(source, Shape::Generics) => {
@@ -279,11 +315,7 @@ impl Property {
             _ => anyhow::bail!("unknown projection {key}"),
         };
         let possible = match source {
-            Shape::Node(NodeKind::Syntax(kinds)) => {
-                kinds.iter().any(|kind| property.inputs.contains(kind))
-            }
-            Shape::Node(NodeKind::Struct { .. }) => property.inputs.contains(&K::STRUCT),
-            Shape::Node(NodeKind::Type) => key == "last_segment",
+            Shape::Node(kind) => kind.accepts(property.inputs),
             Shape::Generics => matches!(key, "tokens" | "params" | "predicates"),
             _ => false,
         };
@@ -291,7 +323,12 @@ impl Property {
         Ok((property, result))
     }
 
-    pub(crate) fn get(&self, doc: &Document<'_>, value: &Value) -> Result<Value> {
+    pub(crate) fn get(
+        &self,
+        doc: &Document<'_>,
+        value: &Value,
+        extra: TokenTreesView<'_>,
+    ) -> Result<Value> {
         let Value::Node(node) = value else {
             anyhow::bail!("expected a written declaration or type")
         };
@@ -300,6 +337,9 @@ impl Property {
             "property unavailable on {:?}",
             node.kind()
         );
-        (self.extract)(doc, node)
+        match self.extract {
+            Extract::Plain(extract) => extract(doc, node),
+            Extract::Header(kind) => doc.header(node, kind, extra),
+        }
     }
 }
