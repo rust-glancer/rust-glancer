@@ -1,6 +1,6 @@
 //! Load rule text for workspace selection or compile a checked bundle for registry tools.
 
-use std::{collections::BTreeMap, mem};
+use std::{collections::BTreeMap, mem, sync::Arc};
 
 use anyhow::{Context as _, Result};
 
@@ -8,7 +8,7 @@ use super::{
     files::Files,
     manifest::{BundleManifest, BundleManifestHeader, BundlePackage, MacroEntry},
 };
-use crate::{ExpanderDefinition, ProcExpander};
+use crate::{ExpanderDefinition, ProcExpander, language::RuleFile};
 
 /// One checked export, ready to run all of its test cases.
 pub(super) struct CheckedRule {
@@ -38,22 +38,39 @@ impl CheckedBundle {
         let mut contents = BTreeMap::from([("bundle.toml".to_owned(), document.raw().to_owned())]);
         let mut bytes = 0;
         let mut rules = Vec::new();
+        // Validate every row, including exports disabled by this machine's cfg.
+        let mut by_file = BTreeMap::<_, Vec<_>>::new();
         for entry in mem::take(&mut manifest.macros) {
-            if !contents.contains_key(&entry.rule_path) {
-                let text = entry.read_rule(&bundle)?;
-                bytes += text.len();
-                anyhow::ensure!(bytes <= 4 * 1024 * 1024, "bundle is too large");
-                contents.insert(entry.rule_path.clone(), text);
-            }
-            let definition = manifest.definition(&entry, contents[&entry.rule_path].clone());
-            let expander = ProcExpander::compile(&definition).with_context(|| {
-                format!("invalid expander {} in {}", entry.export, entry.rule_path)
+            by_file
+                .entry(entry.rule_path.clone())
+                .or_default()
+                .push(entry);
+        }
+        for (path, entries) in by_file {
+            let text = bundle.read_rule(&path)?;
+            bytes += text.len();
+            anyhow::ensure!(bytes <= 4 * 1024 * 1024, "bundle is too large");
+            let file = RuleFile::parse(&text, manifest.edition).with_context(|| {
+                if let [entry] = entries.as_slice() {
+                    format!("invalid expander {} in {path}", entry.export)
+                } else {
+                    format!("invalid shared expander file {path}")
+                }
             })?;
-            rules.push(CheckedRule {
-                entry,
-                definition,
-                expander,
-            });
+            file.check_exports(entries.iter().map(|entry| entry.export.as_str()))
+                .with_context(|| format!("invalid exports in {path}"))?;
+            let source = Arc::new(text);
+            for entry in entries {
+                let definition = manifest.definition(&entry, Arc::clone(&source));
+                let expander = ProcExpander::from_file(&definition, &file)
+                    .with_context(|| format!("invalid expander {} in {path}", entry.export))?;
+                rules.push(CheckedRule {
+                    entry,
+                    definition,
+                    expander,
+                });
+            }
+            contents.insert(path, source.as_ref().clone());
         }
         Ok(Self {
             package: manifest.package,

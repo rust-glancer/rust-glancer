@@ -3,7 +3,6 @@
 
 use anyhow::Result;
 use proc_macro2::Delimiter;
-use rg_tt::Span;
 use syn::{
     Token,
     parse::{ParseStream, Parser as _},
@@ -17,7 +16,7 @@ use super::{
     scope::{Scope, Shape},
     template::{RenderMode, Template},
 };
-use crate::language::{group, word};
+use crate::language::{RuleContext, group, word};
 
 mod kw {
     syn::custom_keyword!(when);
@@ -43,7 +42,7 @@ pub(super) struct Guard {
 }
 
 impl Guard {
-    pub(super) fn parse(input: ParseStream<'_>, span: Span) -> syn::Result<Self> {
+    pub(super) fn parse(input: ParseStream<'_>, context: RuleContext<'_>) -> syn::Result<Self> {
         input.parse::<kw::when>()?;
         let quantifier = match word(input)?.as_str() {
             "any" => Quantifier::Any,
@@ -51,11 +50,11 @@ impl Guard {
             _ => return Err(input.error("expected any or none")),
         };
         let source = if input.peek(Brace) {
-            let clauses = (|i: ParseStream| Clauses::parse_selection(i, span))
+            let clauses = (|i: ParseStream| Clauses::parse_selection(i, context))
                 .parse2(group(input, Delimiter::Brace)?)?;
             GuardSource::Clauses(clauses)
         } else {
-            GuardSource::Projection(Projection::parse(input, span)?)
+            GuardSource::Projection(Projection::parse(input, context)?)
         };
         Ok(Self { quantifier, source })
     }
@@ -99,15 +98,15 @@ enum BindingSource {
 }
 
 impl BindingSource {
-    fn parse(input: ParseStream<'_>, span: Span) -> syn::Result<Self> {
+    fn parse(input: ParseStream<'_>, context: RuleContext<'_>) -> syn::Result<Self> {
         if !input.peek(kw::select) || !input.peek2(Brace) {
-            return Projection::parse(input, span).map(Self::Projection);
+            return Projection::parse(input, context).map(Self::Projection);
         }
         input.parse::<kw::select>()?;
         (|body: ParseStream| {
-            let clauses = Clauses::parse_selection(body, span)?;
+            let clauses = Clauses::parse_selection(body, context)?;
             body.parse::<Token![yield]>()?;
-            let value = Projection::parse(body, span)?;
+            let value = Projection::parse(body, context)?;
             Ok(Self::Select { clauses, value })
         })
         .parse2(group(input, Delimiter::Brace)?)
@@ -166,34 +165,34 @@ pub(super) struct Clauses(Vec<Clause>);
 impl Clauses {
     // A template can start directly with a match. A selection needs at
     // least one clause to say which values or conditions it considers.
-    fn parse_selection(input: ParseStream<'_>, span: Span) -> syn::Result<Self> {
-        let clauses = Self::parse(input, span)?;
+    fn parse_selection(input: ParseStream<'_>, context: RuleContext<'_>) -> syn::Result<Self> {
+        let clauses = Self::parse(input, context)?;
         if clauses.0.is_empty() {
             return Err(input.error("empty selection"));
         }
         Ok(clauses)
     }
 
-    pub(super) fn parse(input: ParseStream<'_>, span: Span) -> syn::Result<Self> {
+    pub(super) fn parse(input: ParseStream<'_>, context: RuleContext<'_>) -> syn::Result<Self> {
         let mut clauses = Vec::new();
         while input.peek(Token![for]) || input.peek(Token![let]) || input.peek(kw::when) {
             if input.peek(kw::when) {
-                clauses.push(Clause::When(Guard::parse(input, span)?));
+                clauses.push(Clause::When(Guard::parse(input, context)?));
                 continue;
             }
             if input.peek(Token![for]) {
                 input.parse::<Token![for]>()?;
-                let name = word(input)?;
+                let name = context.binding(input)?;
                 input.parse::<Token![in]>()?;
-                clauses.push(Clause::For(name, Projection::parse(input, span)?));
+                clauses.push(Clause::For(name, Projection::parse(input, context)?));
                 continue;
             }
 
             input.parse::<Token![let]>()?;
             let clause = if input.peek(Paren) {
-                let pattern = CapturePattern::parse(input, span)?;
+                let pattern = CapturePattern::parse(input, context)?;
                 input.parse::<Token![=]>()?;
-                Clause::Pattern(pattern, Projection::parse(input, span)?)
+                Clause::Pattern(pattern, Projection::parse(input, context)?)
             } else if input.peek(Bracket) {
                 let names = (|list: ParseStream| {
                     let mut names = Vec::new();
@@ -202,7 +201,7 @@ impl Clauses {
                             list.parse::<Token![_]>()?;
                             "_".into()
                         } else {
-                            word(list)?
+                            context.binding(list)?
                         });
                         if !list.is_empty() {
                             list.parse::<Token![,]>()?;
@@ -212,14 +211,14 @@ impl Clauses {
                 })
                 .parse2(group(input, Delimiter::Bracket)?)?;
                 input.parse::<Token![=]>()?;
-                Clause::List(names, BindingSource::parse(input, span)?)
+                Clause::List(names, BindingSource::parse(input, context)?)
             } else {
-                let name = word(input)?;
+                let name = context.binding(input)?;
                 input.parse::<Token![=]>()?;
                 if input.peek(Brace) || input.peek(Token![match]) {
-                    Clause::Render(name, Choice::template(input, span, None)?)
+                    Clause::Render(name, Choice::template(input, context, None)?)
                 } else {
-                    Clause::Bind(name, BindingSource::parse(input, span)?)
+                    Clause::Bind(name, BindingSource::parse(input, context)?)
                 }
             };
             clauses.push(clause);

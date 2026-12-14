@@ -2,7 +2,7 @@
 
 use anyhow::Result;
 use proc_macro2::{Delimiter as ProcDelimiter, TokenStream};
-use rg_tt::{Span, TopSubtree, tt::TopSubtreeBuilder};
+use rg_tt::{TopSubtree, tt::TopSubtreeBuilder};
 use syn::parse::{ParseStream, Parser as _};
 
 use super::{
@@ -13,7 +13,11 @@ use super::{
     template::{RenderMode, Template},
     view::Document,
 };
-use crate::{descriptions::DescriptionNames, language::group, tokens};
+use crate::{
+    descriptions::DescriptionNames,
+    language::{RuleContext, group},
+    tokens,
+};
 
 mod kw {
     syn::custom_keyword!(sep);
@@ -32,19 +36,20 @@ pub(super) struct Block {
 impl Block {
     pub(super) fn parse(
         tokens: TokenStream,
-        span: Span,
+        context: RuleContext<'_>,
         reads: Option<&DescriptionNames>,
     ) -> Result<Self> {
         Ok((|input: ParseStream| {
-            let clauses = Clauses::parse(input, span)?;
+            let clauses = Clauses::parse(input, context)?;
             let separator = if input.peek(kw::sep) {
                 input.parse::<kw::sep>()?;
                 group(input, ProcDelimiter::Parenthesis)?
             } else {
                 TokenStream::new()
             };
-            let body = Choice::template(input, span, reads)?;
-            let separator = tokens::token_tree(separator, span).map_err(|e| input.error(e))?;
+            let body = Choice::template(input, context, reads)?;
+            let separator =
+                tokens::token_tree(separator, context.span).map_err(|e| input.error(e))?;
             Ok(Self {
                 clauses,
                 separator,

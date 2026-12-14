@@ -1,9 +1,9 @@
 # Procedural macros
 
 Rust Glancer analyzes procedural macros without running the macro crate. Instead, an
-**expander** describes what the editor can learn from a call. A `.rge` file contains the
-rule for one export. A bundle groups the rules for a Cargo package, and a registry
-indexes the bundles. Rust Glancer ships with a registry that works offline.
+**expander** describes what the editor can learn from a call. Several exports can share
+the same rule in a `.rge` file. A bundle groups the rules for a Cargo package, and a
+registry indexes the bundles. Rust Glancer ships with a registry that works offline.
 
 ## What the editor can see
 

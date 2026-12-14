@@ -4,7 +4,7 @@
 
 use anyhow::Result;
 use proc_macro2::Delimiter;
-use rg_tt::{Span, TopSubtree};
+use rg_tt::TopSubtree;
 use syn::{
     Token,
     parse::{ParseStream, Parser as _},
@@ -18,7 +18,10 @@ use super::{
     scope::Scope,
     template::{RenderMode, Template},
 };
-use crate::{descriptions::DescriptionNames, language::group};
+use crate::{
+    descriptions::DescriptionNames,
+    language::{RuleContext, group},
+};
 
 #[derive(Debug)]
 pub(super) enum Choice<T> {
@@ -37,7 +40,7 @@ pub(super) enum Choice<T> {
 impl<T> Choice<T> {
     pub(super) fn parse(
         input: ParseStream<'_>,
-        span: Span,
+        context: RuleContext<'_>,
         value: impl Fn(ParseStream<'_>) -> syn::Result<T>,
     ) -> syn::Result<Self> {
         if !input.peek(Token![match]) {
@@ -45,11 +48,11 @@ impl<T> Choice<T> {
         }
         input.parse::<Token![match]>()?;
         if input.peek(Brace) {
-            let (arms, fallback) = Self::arms(input, |i| Guard::parse(i, span), value)?;
+            let (arms, fallback) = Self::arms(input, |i| Guard::parse(i, context), value)?;
             Ok(Self::Guards { arms, fallback })
         } else {
-            let subject = Projection::parse(input, span)?;
-            let (arms, fallback) = Self::arms(input, |i| CapturePattern::parse(i, span), value)?;
+            let subject = Projection::parse(input, context)?;
+            let (arms, fallback) = Self::arms(input, |i| CapturePattern::parse(i, context), value)?;
             Ok(Self::Patterns {
                 subject,
                 arms,
@@ -165,11 +168,11 @@ impl<T> Choice<T> {
 impl Choice<Template> {
     pub(super) fn template(
         input: ParseStream<'_>,
-        span: Span,
+        context: RuleContext<'_>,
         reads: Option<&DescriptionNames>,
     ) -> syn::Result<Self> {
-        Self::parse(input, span, |input| {
-            Template::parse(group(input, Delimiter::Brace)?, span, reads)
+        Self::parse(input, context, |input| {
+            Template::parse(group(input, Delimiter::Brace)?, context, reads)
                 .map_err(|e| input.error(e))
         })
     }

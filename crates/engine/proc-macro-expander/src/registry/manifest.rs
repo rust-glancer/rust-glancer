@@ -74,16 +74,6 @@ pub(super) struct MacroEntry {
     pub(super) requirements: Requirements,
 }
 
-impl MacroEntry {
-    pub(super) fn read_rule(&self, files: &BundleFiles<'_>) -> Result<String> {
-        anyhow::ensure!(
-            self.rule_path.ends_with(".rge"),
-            "rule file needs the .rge extension"
-        );
-        files.get(&self.rule_path, MAX_BYTES)
-    }
-}
-
 pub(super) struct BundleManifest {
     pub(super) package: BundlePackage,
     language: String,
@@ -94,7 +84,7 @@ pub(super) struct BundleManifest {
 }
 
 impl BundleManifest {
-    pub(super) fn definition(&self, entry: &MacroEntry, rules: String) -> ExpanderDefinition {
+    pub(super) fn definition(&self, entry: &MacroEntry, rules: Arc<String>) -> ExpanderDefinition {
         ExpanderDefinition {
             description_names: Arc::clone(&self.description_names),
             export: entry.export.clone(),

@@ -5,8 +5,11 @@ use std::{fmt::Write as _, fs, thread};
 use rg_builtin_proc_macros::BuiltinProcMacro;
 
 use self::utils::{RegistryFixture, export_names, select};
-use crate::registry::{
-    DisabledExpander, ProcExpanderRegistry, ProcExpanderRegistryOptions, SelectedExpander,
+use crate::{
+    ProcExpander,
+    registry::{
+        DisabledExpander, ProcExpanderRegistry, ProcExpanderRegistryOptions, SelectedExpander,
+    },
 };
 
 #[test]
@@ -538,4 +541,80 @@ fn every_bundled_expander_compiles() {
             snapshot.visit_checked_bundles(&[], |_, _| Ok(())).unwrap();
         }
     });
+}
+
+#[test]
+fn shared_rules_specialize_patterns_and_output_for_each_enabled_export() {
+    let fixture = RegistryFixture::new(
+        r##"
+//- /index.toml
+format = 1
+[packages]
+provider = ["ops"]
+//- /ops/bundle.toml
+format = 1
+edition = "2024"
+[applies]
+package = "provider"
+source = "crates-io"
+version = ">=1"
+[[macros]]
+kind = "derive"
+export = "Read"
+rules = "ops.rge"
+[[macros]]
+kind = "derive"
+export = "Write"
+features = ["write"]
+rules = "ops.rge"
+//- /ops/ops.rge
+macro_rules! {
+    exports $Trait($op) { Read(read), Write(write) }
+    derive() ($s:struct_or_enum) => {
+        ${when any s.options($op, (enabled)) {
+            impl $Trait for ${s.ty} { fn $op($op: u8) {} }
+        }}
+    };
+}
+//- /ops/test_cases.toml
+version = "1.0.0"
+editor_only_reason = "Test provider"
+[[case]]
+export = "Read"
+input = "#[read(enabled)] struct A;"
+contains = ["implReadforA{fnread(read:u8)"]
+[[case]]
+export = "Write"
+features = ["write"]
+input = "#[write(enabled)] struct B;"
+contains = ["implWriteforB{fnwrite(write:u8)"]
+"##,
+    )
+    .with_sources(&[], &[""]);
+    let root = fixture.path("");
+    assert_eq!(ProcExpanderRegistry::check(&root, &[]).unwrap(), 2);
+    let registry = fixture.load([]);
+    let selected = select(&registry, "provider", "1.0.0", "crates-io", &[]).unwrap();
+    assert_eq!(export_names(&selected), ["Read"]);
+    ProcExpander::compile(&selected[0].definition).unwrap();
+
+    let source = fixture.read("ops/ops.rge");
+    for (table, message) in [
+        ("Read(read)", "missing export Write"),
+        (
+            "Read(read), Write(write), Copy(copy)",
+            "no manifest entry uses Copy",
+        ),
+    ] {
+        fixture.write(
+            "ops/ops.rge",
+            source.replace("Read(read), Write(write)", table),
+        );
+        let err = ProcExpanderRegistry::check(&root, &[]).unwrap_err();
+        let error = format!("{err:#}");
+        assert!(
+            error.contains("ops.rge") && error.contains(message),
+            "{error}"
+        );
+    }
 }

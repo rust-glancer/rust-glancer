@@ -33,7 +33,7 @@ impl ExpanderFixture {
             export: "example".into(),
             kind,
             edition: RustEdition::Edition2024,
-            rules: rules.into(),
+            rules: Arc::new(rules.to_owned()),
             description_names: Arc::new(DescriptionNames::from_vec(
                 descriptions.iter().map(|name| (*name).to_owned()).collect(),
             )),

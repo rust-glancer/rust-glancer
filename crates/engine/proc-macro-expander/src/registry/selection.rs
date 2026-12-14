@@ -1,6 +1,9 @@
 //! Workspace overrides and selection within one source.
 
-use std::{collections::BTreeMap, sync::Arc};
+use std::{
+    collections::{BTreeMap, btree_map::Entry},
+    sync::Arc,
+};
 
 use anyhow::{Context as _, Result};
 use cargo_metadata::semver::VersionReq;
@@ -114,6 +117,7 @@ impl ProcExpanderRegistry {
             }
             let manifest = BundleManifest::parse(&header.document, header.package)
                 .with_context(|| format!("parse bundle {}", bundle_path()))?;
+            let mut sources = BTreeMap::new();
             for entry in &manifest.macros {
                 let key = (entry.kind, entry.export.clone());
                 if selected.contains_key(&key)
@@ -134,17 +138,25 @@ impl ProcExpanderRegistry {
                         bundle_path()
                     );
                 }
-                let text = manifest
-                    .check_language()
-                    .and_then(|()| entry.read_rule(&bundle))
-                    .with_context(|| {
-                        format!(
-                            "read expander {}::{} in {}",
-                            package.name,
-                            entry.export,
-                            bundle_path()
-                        )
-                    })?;
+                // Load a shared file only once, and only if at least one of its
+                // exports is enabled for this package.
+                let text = match sources.entry(&entry.rule_path) {
+                    Entry::Occupied(source) => Arc::clone(source.get()),
+                    Entry::Vacant(slot) => {
+                        let text = manifest
+                            .check_language()
+                            .and_then(|()| bundle.read_rule(&entry.rule_path))
+                            .with_context(|| {
+                                format!(
+                                    "read expander {}::{} in {}",
+                                    package.name,
+                                    entry.export,
+                                    bundle_path()
+                                )
+                            })?;
+                        Arc::clone(slot.insert(Arc::new(text)))
+                    }
+                };
                 // A built-in belongs to the bundled rule for a crates.io
                 // export. A workspace override takes precedence over both.
                 let builtin =

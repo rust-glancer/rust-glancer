@@ -14,7 +14,7 @@ use super::{
     scope::{Fields, MatcherGroup, Scope},
 };
 use crate::{
-    language::{RuleLocation, group},
+    language::{RuleContext, RuleLocation, group},
     tokens,
 };
 
@@ -197,8 +197,12 @@ pub(super) struct CapturePattern {
 }
 
 impl CapturePattern {
-    pub(super) fn parse(input: ParseStream<'_>, span: Span) -> syn::Result<Self> {
-        Self::compile(group(input, Delimiter::Parenthesis)?, span).map_err(|e| input.error(e))
+    pub(super) fn parse(input: ParseStream<'_>, context: RuleContext<'_>) -> syn::Result<Self> {
+        Self::compile(
+            context.pattern(group(input, Delimiter::Parenthesis)?)?,
+            context.span,
+        )
+        .map_err(|e| input.error(e))
     }
 
     pub(super) fn bind(&self, scope: &mut Scope) {

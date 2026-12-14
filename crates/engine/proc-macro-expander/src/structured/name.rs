@@ -20,7 +20,7 @@ use super::{
     scope::Scope,
     template::{RenderMode, Template},
 };
-use crate::language::word;
+use crate::language::{RuleContext, word};
 
 #[derive(Debug)]
 pub(super) enum Name {
@@ -30,13 +30,13 @@ pub(super) enum Name {
 }
 
 impl Name {
-    pub(super) fn parse(stream: TokenStream, span: Span) -> Result<Self> {
+    pub(super) fn parse(stream: TokenStream, context: RuleContext<'_>) -> Result<Self> {
         Ok((|input: ParseStream| {
             let op = word(input)?;
             let args;
             syn::parenthesized!(args in input);
             if op != "concat" {
-                let path = Projection::parse(&args, span)?;
+                let path = Projection::parse(&args, context)?;
                 if !args.is_empty() {
                     return Err(args.error("expected one identifier path"));
                 }
@@ -55,7 +55,7 @@ impl Name {
                 if part.is_empty() {
                     return Err(args.error("expected a concat argument"));
                 }
-                pieces.push(Template::compile(part, span).map_err(|e| args.error(e))?);
+                pieces.push(Template::compile(part, context).map_err(|e| args.error(e))?);
                 if !args.is_empty() {
                     args.parse::<Token![,]>()?;
                 }

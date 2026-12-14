@@ -1,4 +1,3 @@
 # Source: https://github.com/rust-glancer/proc-macro-registry
-# This snapshot includes uncommitted expander updates on top of the recorded revision.
-revision = "f45d3bc8399448614f9701c0312a799bfb2dc118"
-sha256 = "262b9886982de34b58e544514c7393239e25d73d2e462c14666818212572a03f"
+revision = "fdbd529accbe2bb4ddadf62ad85f3d56a1181d31"
+sha256 = "b0b762895ffaa79189848180dbc86dc1f81e68312f9a2e779a1f1bbecbf0b29a"

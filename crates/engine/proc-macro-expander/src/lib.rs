@@ -2,8 +2,8 @@
 //! running the macros. A rule can describe the Rust a call generates, the type it
 //! produces, or the input it uses.
 //!
-//! A proc-macro crate can export several macros. A `.rge` file describes one of
-//! them, such as the `instrument` attribute. During workspace loading,
+//! A proc-macro crate can export several macros. A `.rge` file can describe one
+//! export or a family with the same behavior. During workspace loading,
 //! [`registry::ProcExpanderRegistry`] selects an [`ExpanderDefinition`] for
 //! each supported export. Once a call resolves to that macro, [`ProcExpander`]
 //! matches its input against the selected rule.
@@ -71,7 +71,7 @@ pub struct ExpanderDefinition {
     pub kind: ProcMacroKind,
     /// Rust edition used to read tokens written in the rule file.
     pub edition: RustEdition,
-    pub rules: String,
+    pub rules: Arc<String>,
     /// Names from the bundle's `[descriptions]` table. A `note` resolves the name in
     /// the rule and keeps its ID in the expansion result.
     description_names: Arc<DescriptionNames>,

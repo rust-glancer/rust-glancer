@@ -9,6 +9,7 @@ use std::{
 };
 
 use anyhow::{Context as _, Result};
+use rg_macro_expand::expander_limits::MAX_BYTES;
 use rg_std::io::read_to_string_limited;
 use sha2::{Digest as _, Sha256};
 use tempfile::NamedTempFile;
@@ -129,6 +130,11 @@ pub(super) enum BundleFiles<'a> {
 }
 
 impl BundleFiles<'_> {
+    pub(super) fn read_rule(&self, path: &str) -> Result<String> {
+        anyhow::ensure!(path.ends_with(".rge"), "rule file needs the .rge extension");
+        self.get(path, MAX_BYTES)
+    }
+
     pub(super) fn get(&self, name: &str, limit: usize) -> Result<String> {
         Files::check_relative_path(name)?;
         anyhow::ensure!(!name.is_empty(), "empty registry filename");
