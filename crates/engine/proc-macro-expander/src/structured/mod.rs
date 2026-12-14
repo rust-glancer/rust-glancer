@@ -11,7 +11,7 @@ use anyhow::Result;
 use proc_macro2::TokenStream;
 use rg_macro_expand::ExpanderRule;
 use rg_syntax::{AstNode as _, ast};
-use rg_tt::{Span, TopSubtree};
+use rg_tt::TopSubtree;
 use syn::parse::ParseStream;
 
 pub(crate) use self::view::Document;
@@ -26,7 +26,7 @@ use self::{
 use crate::{
     AttributeEffect, ExpanderInput,
     descriptions::DescriptionNames,
-    language::{Arm, ArmOutputKind},
+    language::{Arm, ArmOutputKind, RuleContext},
     tokens,
 };
 
@@ -168,22 +168,28 @@ pub(crate) struct StructuredOutput {
 }
 
 impl StructuredOutput {
-    pub(crate) fn compile(kind: ArmOutputKind, output: TokenStream, span: Span) -> Result<Self> {
-        let template = Template::compile(output.clone(), span)?;
+    pub(crate) fn compile(
+        kind: ArmOutputKind,
+        output: TokenStream,
+        context: RuleContext<'_>,
+    ) -> Result<Self> {
+        let template = Template::compile(output.clone(), context)?;
         Ok(Self {
             choice: Choice::One((kind, template)),
-            direct: Some(output),
+            // The original tokens still contain names like $op. Only the
+            // compiled template has substituted the export's identifiers.
+            direct: (!context.has_parameters()).then_some(output),
         })
     }
 
     pub(crate) fn parse(
         input: ParseStream<'_>,
-        span: Span,
+        context: RuleContext<'_>,
         result: impl Fn(ParseStream<'_>) -> syn::Result<(AttributeEffect, TokenStream)>,
     ) -> syn::Result<Self> {
-        let choice = Choice::parse(input, span, |branch| {
+        let choice = Choice::parse(input, context, |branch| {
             let (effect, tokens) = result(branch)?;
-            let template = Template::compile(tokens, span).map_err(|e| branch.error(e))?;
+            let template = Template::compile(tokens, context).map_err(|e| branch.error(e))?;
             Ok((ArmOutputKind::Attribute(effect), template))
         })?;
         Ok(Self {
@@ -216,9 +222,10 @@ impl StructuredArm {
         pattern: Option<TokenStream>,
         mut output: StructuredOutput,
         reads: TokenStream,
-        span: Span,
+        context: RuleContext<'_>,
         descriptions: &DescriptionNames,
     ) -> Result<Arm> {
+        let span = context.span;
         let mut scope = Scope::default();
         let pattern = pattern.map(Matcher::parse).transpose()?;
         if let Some(pattern) = &pattern {
@@ -237,7 +244,7 @@ impl StructuredArm {
         output
             .choice
             .check(&mut scope, |(_, template), scope| template.check(scope))?;
-        let mut read_template = Template::parse(reads.clone(), span, Some(descriptions))?;
+        let mut read_template = Template::parse(reads.clone(), context, Some(descriptions))?;
         read_template.check(&mut scope)?;
 
         // Both templates have been checked against the same pattern. Only

@@ -3,7 +3,6 @@
 
 use proc_macro2::{Delimiter, TokenStream, TokenTree};
 use rg_ir_model::ProcMacroKind;
-use rg_tt::Span;
 use syn::{
     Ident, Token,
     ext::IdentExt as _,
@@ -11,7 +10,7 @@ use syn::{
     token::{Brace, Paren},
 };
 
-use super::ArmOutputKind;
+use super::{ArmOutputKind, RuleContext};
 use crate::{AttributeEffect, structured::StructuredOutput};
 
 mod kw {
@@ -38,7 +37,7 @@ pub(super) struct ParsedArm {
 }
 
 impl ParsedArm {
-    pub(super) fn parse(input: ParseStream<'_>, span: Span) -> syn::Result<Self> {
+    pub(super) fn parse(input: ParseStream<'_>, context: RuleContext<'_>) -> syn::Result<Self> {
         let lookahead = input.lookahead1();
         let style = if lookahead.peek(Paren) {
             ProcMacroKind::FunctionLike
@@ -52,15 +51,21 @@ impl ParsedArm {
             return Err(lookahead.error());
         };
 
-        let first = group(input, Delimiter::Parenthesis)?;
+        let first = context.pattern(group(input, Delimiter::Parenthesis)?)?;
         let (arguments, pattern) = match style {
             ProcMacroKind::FunctionLike => (None, first),
-            ProcMacroKind::Attribute => (Some(first), group(input, Delimiter::Parenthesis)?),
+            ProcMacroKind::Attribute => (
+                Some(first),
+                context.pattern(group(input, Delimiter::Parenthesis)?)?,
+            ),
             ProcMacroKind::Derive => {
                 if !first.is_empty() {
                     return Err(input.error("derive takes no arguments"));
                 }
-                (None, group(input, Delimiter::Parenthesis)?)
+                (
+                    None,
+                    context.pattern(group(input, Delimiter::Parenthesis)?)?,
+                )
             }
         };
 
@@ -68,7 +73,7 @@ impl ParsedArm {
         let output = if style == ProcMacroKind::Attribute && input.peek(Token![match]) {
             ParsedOutput::Conditional(StructuredOutput::parse(
                 input,
-                span,
+                context,
                 Self::attribute_output,
             )?)
         } else if style == ProcMacroKind::Attribute {

@@ -26,7 +26,7 @@ use super::{
 };
 use crate::{
     descriptions::DescriptionNames,
-    language::{RuleLocation, word},
+    language::{RuleContext, RuleLocation, word},
     reads::ParsedReads,
     tokens,
 };
@@ -45,9 +45,10 @@ impl Repeat {
     fn parse(
         body: TokenStream,
         input: &mut impl Iterator<Item = TokenTree>,
-        span: Span,
+        context: RuleContext<'_>,
         reads: Option<&DescriptionNames>,
     ) -> Result<Self> {
+        let span = context.span;
         let mut separator = Vec::new();
         let op = loop {
             let token = input.next().context("missing repetition operator")?;
@@ -76,7 +77,7 @@ impl Repeat {
             "optional repetition cannot have a separator"
         );
         Ok(Self {
-            body: Template::parse(body, span, reads)?,
+            body: Template::parse(body, context, reads)?,
             separator: tokens::token_tree(separator.into_iter().collect(), span)?,
             op,
             captures: Vec::new(),
@@ -154,18 +155,19 @@ enum Part {
 impl Part {
     fn substitution(
         stream: TokenStream,
-        span: Span,
+        context: RuleContext<'_>,
         reads: Option<&DescriptionNames>,
     ) -> Result<Self> {
+        let span = context.span;
         let mut tokens = stream.clone().into_iter();
         let first = tokens.next().context("empty substitution")?.to_string();
         let call = matches!(tokens.next(), Some(TokenTree::Group(_)));
         match first.as_str() {
             "for" | "let" | "when" | "match" => {
-                Ok(Self::Block(Box::new(Block::parse(stream, span, reads)?)))
+                Ok(Self::Block(Box::new(Block::parse(stream, context, reads)?)))
             }
             "concat" | "snake_case" | "upper_camel_case" if call => {
-                Ok(Self::Name(Box::new(Name::parse(stream, span)?), span))
+                Ok(Self::Name(Box::new(Name::parse(stream, context)?), span))
             }
             "ignore" | "index" | "count" if call => Ok((|input: ParseStream| {
                 let at = RuleLocation::new(input.span());
@@ -200,7 +202,7 @@ impl Part {
             })
             .parse2(stream)?),
             "len" if call => anyhow::bail!("use count on a repeated capture"),
-            _ => Ok(Self::Projection(Projection::parse_stream(stream, span)?)),
+            _ => Ok(Self::Projection(Projection::parse_stream(stream, context)?)),
         }
     }
 }
@@ -217,15 +219,16 @@ pub(super) enum RenderMode {
 pub(super) struct Template(Box<[Part]>);
 
 impl Template {
-    pub(super) fn compile(stream: TokenStream, span: Span) -> Result<Self> {
-        Self::parse(stream, span, None)
+    pub(super) fn compile(stream: TokenStream, context: RuleContext<'_>) -> Result<Self> {
+        Self::parse(stream, context, None)
     }
 
     pub(super) fn parse(
         stream: TokenStream,
-        span: Span,
+        context: RuleContext<'_>,
         reads: Option<&DescriptionNames>,
     ) -> Result<Self> {
+        let span = context.span;
         let mut parts = Vec::new();
         let mut literal = TokenStream::new();
         let mut input = stream.into_iter();
@@ -233,12 +236,18 @@ impl Template {
             let part = match token {
                 TokenTree::Punct(p) if p.as_char() == '$' => match input.next() {
                     Some(TokenTree::Ident(name)) if name == "crate" => Part::DollarCrate(span),
-                    Some(TokenTree::Ident(name)) => Part::Variable(Projection::binding(name)),
+                    Some(TokenTree::Ident(name)) => {
+                        if let Some(value) = context.parameter(&name) {
+                            literal.extend([TokenTree::Ident(value)]);
+                            continue;
+                        }
+                        Part::Variable(Projection::binding(name))
+                    }
                     Some(TokenTree::Group(g)) if g.delimiter() == ProcDelimiter::Brace => {
-                        Part::substitution(g.stream(), span, reads)?
+                        Part::substitution(g.stream(), context, reads)?
                     }
                     Some(TokenTree::Group(g)) if g.delimiter() == ProcDelimiter::Parenthesis => {
-                        Part::Repeat(Repeat::parse(g.stream(), &mut input, span, reads)?)
+                        Part::Repeat(Repeat::parse(g.stream(), &mut input, context, reads)?)
                     }
                     Some(TokenTree::Punct(dollar)) if dollar.as_char() == '$' => {
                         literal.extend([TokenTree::Punct(dollar)]);
@@ -260,16 +269,20 @@ impl Template {
                     }
                     ParsedReads::check(
                         &role.to_string(),
-                        group.stream(),
+                        context.read_arguments(group.stream())?,
                         reads.expect("read template"),
                         span,
                     )
                     .context(at)?;
-                    Part::Read(role.to_string(), Self::compile(group.stream(), span)?, span)
+                    Part::Read(
+                        role.to_string(),
+                        Self::compile(group.stream(), context)?,
+                        span,
+                    )
                 }
                 TokenTree::Group(g) => Part::Group(
                     tokens::delimiter_kind(g.delimiter()),
-                    Self::compile(g.stream(), span)?,
+                    Self::compile(g.stream(), context)?,
                     span,
                 ),
                 other => {

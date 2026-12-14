@@ -13,6 +13,7 @@ use rg_tt::{
 };
 
 use self::parser::MetaTemplate;
+pub(crate) use self::parser::MetaVarKind;
 pub use crate::mbe::macro_call_style::MacroCallStyle;
 
 pub(crate) mod expander;

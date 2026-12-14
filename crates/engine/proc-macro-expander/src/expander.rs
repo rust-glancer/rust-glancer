@@ -22,7 +22,7 @@ use rg_tt::{
 use crate::{
     ExpanderBodySyntax, ExpanderDefinition, ExpanderInputRead, ExpanderNote,
     descriptions::DescriptionNames,
-    language::{Arm, ArmOutputKind},
+    language::{Arm, ArmOutputKind, RuleFile},
     reads::ParsedReads,
     structured::{Document, Rendered},
     tokens,
@@ -253,9 +253,14 @@ pub struct ProcExpander {
 
 impl ProcExpander {
     pub fn compile(definition: &ExpanderDefinition) -> Result<Self> {
+        let file = RuleFile::parse(&definition.rules, definition.edition)?;
+        Self::from_file(definition, &file)
+    }
+
+    pub(crate) fn from_file(definition: &ExpanderDefinition, file: &RuleFile) -> Result<Self> {
         Ok(Self {
             kind: definition.kind,
-            arms: Arm::compile_all(definition)?,
+            arms: file.compile(definition)?,
             defining_crate: None,
             description_names: Arc::clone(&definition.description_names),
         })

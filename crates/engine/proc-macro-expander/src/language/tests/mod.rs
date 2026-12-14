@@ -77,6 +77,27 @@ macro_rules! example {
 }
 
 #[test]
+fn shared_identifiers_can_precede_a_literal_colon_in_the_input() {
+    let fixture = ExpanderFixture::compile(
+        ProcMacroKind::FunctionLike,
+        r#"
+macro_rules! {
+    exports $name($op) { example(read) }
+    ($op: u8) => { 1 };
+    ($op: $ty:ty) => { fn $op($op: $ty) {} };
+}
+"#,
+        &[],
+    )
+    .unwrap();
+    fixture.check(Invocation::Function("read: u8"), expect!["output: 1\n"]);
+    fixture.check(
+        Invocation::Function("read: u32"),
+        expect!["output: fn read (read : u32) {}\n"],
+    );
+}
+
+#[test]
 fn an_undeclared_note_fails_before_any_invocation() {
     let error = ExpanderFixture::compile(
         ProcMacroKind::FunctionLike,
@@ -153,6 +174,26 @@ fn the_token_limit_applies_across_arms() {
 #[test]
 fn invalid_rule_headers_are_rejected() {
     for (kind, rule, diagnostic) in [
+        (
+            ProcMacroKind::FunctionLike,
+            "macro_rules! { exports { example, example } () => { 1 }; }",
+            "duplicate export example",
+        ),
+        (
+            ProcMacroKind::Derive,
+            "macro_rules! { exports $Trait($op) { example } derive() ($s:struct_or_enum) => {}; }",
+            "wrong number of identifiers for example",
+        ),
+        (
+            ProcMacroKind::FunctionLike,
+            "macro_rules! { exports $name { example } ($name:ident) => { $name }; }",
+            "$name is reserved",
+        ),
+        (
+            ProcMacroKind::FunctionLike,
+            "macro_rules! { exports $name($help) { example(missing) } ($x:ident) => unknown reads { note($x, $help); }; }",
+            "unknown description missing",
+        ),
         (
             ProcMacroKind::Derive,
             "macro_rules! example { derive() ($s:struct_or_enum) => { ${s.where_clause($missing: Copy)} }; }",

@@ -62,6 +62,12 @@ impl ExpansionParseKind {
 pub struct ExpanderRule(Rule);
 
 impl ExpanderRule {
+    /// Recognize a Rust capture such as `$name:ident` before a rule substitutes
+    /// a literal identifier for `$name`.
+    pub fn is_fragment(name: &str, site: Span) -> bool {
+        mbe::MetaVarKind::parse(name, || site.ctx.edition()).is_some()
+    }
+
     pub fn bind_dollar_crate(&mut self, package: u32, target: u32) {
         self.0.bind_dollar_crate(package, target);
     }

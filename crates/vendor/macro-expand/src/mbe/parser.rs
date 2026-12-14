@@ -246,43 +246,14 @@ impl MetaTemplate {
             let ident = src
                 .expect_ident()
                 .map_err(|()| ParseError::unexpected("missing fragment specifier"))?;
-            let kind = match ident.sym.as_str() {
-                "path" => MetaVarKind::Path,
-                "ty" => MetaVarKind::Ty,
-                "pat" => {
-                    if edition(ident.span.ctx).at_least_2021() {
-                        MetaVarKind::Pat
-                    } else {
-                        MetaVarKind::PatParam
-                    }
-                }
-                "pat_param" => MetaVarKind::PatParam,
-                "stmt" => MetaVarKind::Stmt,
-                "block" => MetaVarKind::Block,
-                "meta" => MetaVarKind::Meta,
-                "item" => MetaVarKind::Item,
-                "vis" => MetaVarKind::Vis,
-                "expr" => {
-                    if edition(ident.span.ctx).at_least_2024() {
-                        MetaVarKind::Expr(ExprKind::Expr)
-                    } else {
-                        MetaVarKind::Expr(ExprKind::Expr2021)
-                    }
-                }
-                "expr_2021" => MetaVarKind::Expr(ExprKind::Expr2021),
-                "ident" => MetaVarKind::Ident,
-                "tt" => MetaVarKind::Tt,
-                "lifetime" => MetaVarKind::Lifetime,
-                "literal" => MetaVarKind::Literal,
-                _ if strict => {
-                    return Err(ParseError::unexpected(&format!(
-                        "unknown matcher fragment {}",
-                        ident.sym
-                    )));
-                }
-                _ => return Ok(None),
-            };
-            return Ok(Some(kind));
+            let kind = MetaVarKind::parse(ident.sym.as_str(), || edition(ident.span.ctx));
+            if strict && kind.is_none() {
+                return Err(ParseError::unexpected(&format!(
+                    "unknown matcher fragment {}",
+                    ident.sym
+                )));
+            }
+            return Ok(kind);
         };
         Ok(None)
     }
@@ -528,6 +499,41 @@ pub(crate) enum MetaVarKind {
     Tt,
     Lifetime,
     Literal,
+}
+
+impl MetaVarKind {
+    pub(crate) fn parse(name: &str, edition: impl FnOnce() -> Edition) -> Option<Self> {
+        Some(match name {
+            "path" => Self::Path,
+            "ty" => Self::Ty,
+            "pat" => {
+                if edition().at_least_2021() {
+                    Self::Pat
+                } else {
+                    Self::PatParam
+                }
+            }
+            "pat_param" => Self::PatParam,
+            "stmt" => Self::Stmt,
+            "block" => Self::Block,
+            "meta" => Self::Meta,
+            "item" => Self::Item,
+            "vis" => Self::Vis,
+            "expr" => {
+                if edition().at_least_2024() {
+                    Self::Expr(ExprKind::Expr)
+                } else {
+                    Self::Expr(ExprKind::Expr2021)
+                }
+            }
+            "expr_2021" => Self::Expr(ExprKind::Expr2021),
+            "ident" => Self::Ident,
+            "tt" => Self::Tt,
+            "lifetime" => Self::Lifetime,
+            "literal" => Self::Literal,
+            _ => return None,
+        })
+    }
 }
 
 #[derive(Clone, Debug, Eq)]
