@@ -168,3 +168,72 @@ macro_rules! example {
     "#]],
     );
 }
+
+#[test]
+fn added_generics_surround_the_written_parameters_and_keep_nested_commas() {
+    let rule = ExpanderFixture::compile(
+        ProcMacroKind::Derive,
+        r#"
+macro_rules! example {
+    derive() ($s:struct_or_enum) => {
+        impl ${s.impl_generics('view, V: Pair<A, B>, const M: usize)}
+            Trait for View${s.type_generics('view, V, M)}
+            ${s.where_clause(${s.ty}: Into<V>,)} {}
+    };
+}
+"#,
+        &[],
+    )
+    .unwrap();
+    rule.check(
+        Invocation::Derive("struct Wrap<'a, T: Clone = u8, const N: usize = 3>(&'a [T; N]) where T: Pair<A, B>, T: Send;"),
+        expect![[r#"
+            output: impl < 'view , 'a , T : Clone , const N : usize , V : Pair < A , B >, const M : usize > Trait for View < 'view , 'a , T , N , V , M > where Wrap < 'a , T , N > : Into < V >, T : Pair < A , B >, T : Send {}
+        "#]],
+    );
+    rule.check(Invocation::Derive("struct Empty;"), expect![[r#"
+        output: impl < 'view , V : Pair < A , B >, const M : usize > Trait for View < 'view , V , M > where Empty : Into < V >, {}
+    "#]]);
+}
+
+#[test]
+fn empty_and_incomplete_header_additions_have_different_effects() {
+    let rule = ExpanderFixture::compile(
+        ProcMacroKind::Derive,
+        r#"
+macro_rules! example {
+    derive() ($s:struct_or_enum) => {
+        ${let extra = { ${when any s.fields { U }} }
+          let bounds = s.where_clause(${for f in s.fields { ${f.ty}: Copy, }}) {
+            impl ${s.impl_generics($extra)} Trait for ${s.ty} $bounds {}
+        }}
+    };
+}
+"#,
+        &[],
+    )
+    .unwrap();
+    rule.check(
+        Invocation::Derive("struct Unit;"),
+        expect![[r#"
+        output: impl Trait for Unit {}
+    "#]],
+    );
+    rule.check(
+        Invocation::Derive("enum E<T> where T: Copy { A(T) }"),
+        expect![[r#"
+            output: impl < T > Trait for E < T > where T : Copy {}
+        "#]],
+    );
+    for input in [
+        "struct Broken { first: T, last: }",
+        "struct Broken<T>(T) where T: Pair<;",
+    ] {
+        rule.check(
+            Invocation::Derive(input),
+            expect![[r#"
+            empty output
+        "#]],
+        );
+    }
+}
