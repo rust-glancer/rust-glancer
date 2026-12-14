@@ -44,7 +44,7 @@ impl ExpanderBodySyntax {
         for tokens in expanded
             .reads
             .into_iter()
-            .filter_map(|role| Self::read_tokens(role, site))
+            .filter_map(|role| Self::read_tokens(role, site, false))
         {
             if let Some(syntax) =
                 ExpansionOrigin::ProcExpander.parse(tokens, ExpansionParseKind::Expr)
@@ -62,10 +62,10 @@ impl ExpanderBodySyntax {
         }
     }
 
-    /// Retry the match with a temporary name after one unfinished dot. If an
-    /// expression read captured that name, return the original expression with its
-    /// dot so the editor can offer members. The retry supplies only those reads.
-    pub(crate) fn recover_member(
+    /// Retry a call such as `uri!(show(settings::))` with a temporary name.
+    /// Only keep reads that captured it. Remove it again before lowering so
+    /// completion sees the caller's unfinished path or member access.
+    pub(crate) fn recover_reads(
         expander: &ProcExpander,
         input: &TopSubtree,
         site: Span,
@@ -79,7 +79,7 @@ impl ExpanderBodySyntax {
         {
             return Ok(Vec::new());
         }
-        let hole = MemberHole::new(site);
+        let hole = MissingName::new(site);
         let Some(repaired) = hole.insert(input)? else {
             return Ok(Vec::new());
         };
@@ -87,17 +87,18 @@ impl ExpanderBodySyntax {
             return Ok(Vec::new());
         };
         let mut reads = Vec::new();
-        for role in expanded
-            .reads
-            .into_iter()
-            .filter(|role| role.kind == ExpanderInputReadKind::Expr)
-        {
-            if let Some(original) = hole.remove(&role.tokens)?
-                && let Some(repaired) =
-                    ExpansionOrigin::ProcExpander.parse(role.tokens, ExpansionParseKind::Expr)
-                && repaired.parse.parse_errors().is_empty()
+        for mut role in expanded.reads {
+            let Some(original) = hole.remove(&role.tokens)? else {
+                continue;
+            };
+            // The missing name should be the only syntax error in this read.
+            if role.check_syntax().is_err() {
+                continue;
+            }
+            role.tokens = original;
+            if let Some(tokens) = Self::read_tokens(role, site, true)
                 && let Some(syntax) =
-                    ExpansionOrigin::ProcExpander.parse(original, ExpansionParseKind::Expr)
+                    ExpansionOrigin::ProcExpander.parse(tokens, ExpansionParseKind::Expr)
             {
                 reads.push(syntax);
             }
@@ -105,7 +106,7 @@ impl ExpanderBodySyntax {
         Ok(reads)
     }
 
-    fn read_tokens(role: ExpanderInputRead, site: Span) -> Option<TopSubtree> {
+    fn read_tokens(role: ExpanderInputRead, site: Span, recovering: bool) -> Option<TopSubtree> {
         Some(match role.kind {
             ExpanderInputReadKind::Expr => role.tokens,
             ExpanderInputReadKind::Type => {
@@ -124,7 +125,16 @@ impl ExpanderBodySyntax {
                 tree.push(Leaf::Ident(Ident::new("let", site)));
                 tree.push(Leaf::Ident(Ident::new("_", site)));
                 tree.push(punct(':'));
-                tree.extend_with_tt(role.tokens.view().token_trees());
+                let ty = role.tokens.view().token_trees();
+                if recovering {
+                    // The parser stops at `)` in `(model::)`, but would consume
+                    // the semicolon in `model::;` as part of the path.
+                    tree.open(DelimiterKind::Parenthesis, site);
+                    tree.extend_with_tt(ty);
+                    tree.close(site);
+                } else {
+                    tree.extend_with_tt(ty);
+                }
                 tree.push(punct(';'));
                 tree.close(site);
                 tree.build()
@@ -140,17 +150,17 @@ impl ExpanderBodySyntax {
     }
 }
 
-/// A temporary identifier for the missing member in `user.`. Its synthetic span
+/// A temporary identifier for `user.` or `settings::`. Its synthetic span
 /// lets us recognize it in a capture even if the caller used the same spelling.
-struct MemberHole {
+struct MissingName {
     marker: Ident,
 }
 
-impl MemberHole {
+impl MissingName {
     fn new(mut site: Span) -> Self {
         site.origins = TokenOrigins::synthetic(u32::MAX);
         Self {
-            marker: Ident::new("__rg_unfinished_member", site),
+            marker: Ident::new("__rg_unfinished_name", site),
         }
     }
 
@@ -164,7 +174,7 @@ impl MemberHole {
 
     fn rewrite(&self, input: &TopSubtree, inserting: bool) -> Result<Option<TopSubtree>> {
         fn visit(
-            hole: &MemberHole,
+            hole: &MissingName,
             mut input: TtIter<'_>,
             depth: usize,
             out: &mut TopSubtreeBuilder,
@@ -172,33 +182,44 @@ impl MemberHole {
             inserting: bool,
         ) -> Result<()> {
             anyhow::ensure!(depth <= MAX_DEPTH, ExpansionLimit::Input);
-            let mut follows_dot = false;
+            let mut previous_joint = None;
             while let Some(token) = input.next() {
                 match token {
                     TtElement::Leaf(Leaf::Ident(name)) if !inserting && name == hole.marker => {
                         *count += 1;
                     }
-                    TtElement::Leaf(leaf) => {
-                        let dot = matches!(&leaf, Leaf::Punct(p) if p.char == '.');
-                        out.push(leaf);
-                        if inserting
-                            && dot
-                            && !follows_dot
-                            && matches!(
-                                input.peek(),
-                                None | Some(TtElement::Leaf(Leaf::Punct(Punct { char: ',', .. })))
-                            )
-                        {
+                    TtElement::Leaf(Leaf::Punct(p)) => {
+                        // A range ends in `..`, and a single `:` can introduce a type.
+                        let needs_name = match p.char {
+                            '.' => previous_joint != Some('.'),
+                            ':' => previous_joint == Some(':'),
+                            _ => false,
+                        };
+                        // In `Vec<config::>` the closing `>` is punctuation,
+                        // so the iterator still has a token after the path.
+                        let at_end = match input.peek() {
+                            None => true,
+                            Some(TtElement::Leaf(Leaf::Punct(next))) => {
+                                next.char == ',' || (p.char == ':' && next.char == '>')
+                            }
+                            _ => false,
+                        };
+                        previous_joint = (p.spacing == Spacing::Joint).then_some(p.char);
+                        out.push(Leaf::Punct(p));
+                        if inserting && needs_name && at_end {
                             out.push(Leaf::Ident(hole.marker.clone()));
                             *count += 1;
                         }
-                        follows_dot = dot;
+                    }
+                    TtElement::Leaf(leaf) => {
+                        out.push(leaf);
+                        previous_joint = None;
                     }
                     TtElement::Subtree(subtree, children) => {
                         out.open(subtree.delimiter.kind, subtree.delimiter.open);
                         visit(hole, children, depth + 1, out, count, inserting)?;
                         out.close(subtree.delimiter.close);
-                        follows_dot = false;
+                        previous_joint = None;
                     }
                 }
             }

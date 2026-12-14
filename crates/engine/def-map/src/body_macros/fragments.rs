@@ -115,15 +115,20 @@ impl CopiedArgumentFragments {
         if !node.contains_range(first) || !node.contains_range(last) {
             return None;
         }
+        self.span_for_range(TextRange::new(first.start(), last.end()))
+    }
+
+    /// Both ends must be token boundaries in the same run of copied input.
+    pub fn span_for_range(&self, range: TextRange) -> Option<Span> {
         let first = &self.tokens[self
             .tokens
-            .binary_search_by_key(&first.start(), |token| token.output.start())
+            .binary_search_by_key(&range.start(), |token| token.output.start())
             .ok()?];
         let last = &self.tokens[self
             .tokens
-            .binary_search_by_key(&last.end(), |token| token.output.end())
+            .binary_search_by_key(&range.end(), |token| token.output.end())
             .ok()?];
-        (first.run == last.run).then_some(Span {
+        (!range.is_empty() && first.run == last.run).then_some(Span {
             start: first.source.start,
             end: last.source.end,
         })

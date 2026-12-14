@@ -366,9 +366,8 @@ impl ProcExpander {
         Ok(None)
     }
 
-    /// Prepare a function-like call for body lowering. For an unfinished expression
-    /// such as `query!("...", user.)`, completion can still use the receiver if the
-    /// rule identifies that argument as an expression.
+    /// Prepare a function-like call for body lowering. A rule can identify
+    /// a Rust argument even while the user is typing `user.` or `settings::`.
     pub fn body_syntax(
         &self,
         input: &TopSubtree,
@@ -383,9 +382,8 @@ impl ProcExpander {
         if !incomplete && syntax.as_ref().is_some_and(|s| s.output.is_ok()) {
             return Ok(syntax);
         }
-        // A repaired match only contributes the expression with the missing
-        // member. Keep the other arguments and the status of the original call.
-        let recovered = ExpanderBodySyntax::recover_member(self, input, site, cfg, position);
+        // Keep the other arguments and the status of the original call.
+        let recovered = ExpanderBodySyntax::recover_reads(self, input, site, cfg, position);
         if let Some(mut syntax) = syntax {
             if let Ok(reads) = recovered {
                 syntax.reads.extend(reads);

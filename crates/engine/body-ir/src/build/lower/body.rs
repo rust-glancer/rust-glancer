@@ -196,17 +196,23 @@ impl BodyLowering<'_> {
         let context = self.generated_context.as_ref();
         let map = |range, role| match context {
             Some(context) => {
-                if matches!(role, SourceRole::Syntax)
-                    && let Some((span, token)) =
+                if matches!(role, SourceRole::Syntax) {
+                    if let Some((span, token)) =
                         context.expanded.argument_source(context.source, range)
-                {
-                    // For `"{user}"`, the written range covers `user` and the copy ID
-                    // tracks the whole literal that carried it into this expansion.
-                    let copy = context.invocation.map(|expansion| MacroCopyRef {
-                        expansion,
-                        token: token.start().into(),
-                    });
-                    return (context.argument_source(span), copy);
+                    {
+                        // For `"{user}"`, the written range covers `user` and the copy ID
+                        // tracks the whole literal that carried it into this expansion.
+                        let copy = context.invocation.map(|expansion| MacroCopyRef {
+                            expansion,
+                            token: token.start().into(),
+                        });
+                        return (context.argument_source(span), copy);
+                    }
+                    // Completion after `settings::` needs the end of the path,
+                    // including its separator. No one token owns the whole range.
+                    if let Some(span) = context.fragments.span_for_range(range) {
+                        return (context.argument_source(span), None);
+                    }
                 }
                 (
                     BodySource::macro_generated(context.source.file_id, context.source.span),

@@ -137,7 +137,7 @@ impl<'txn, 'db> PathCompletionSiteScanner<'txn, 'db> {
         body: BodyView<'_>,
         best: &mut NarrowestSourceSite<PathCompletionSite>,
     ) {
-        let sites = BodyScanSites::written(body);
+        let sites = BodyScanSites::including_expansions(body);
         sites.walk_type_paths(Some(self.file_id), |site| {
             if let Some(completion_site) = self.site_for_type_path(
                 body_ref,
@@ -164,10 +164,9 @@ impl<'txn, 'db> PathCompletionSiteScanner<'txn, 'db> {
         best: &mut NarrowestSourceSite<PathCompletionSite>,
     ) {
         for expr_data in body.exprs() {
-            if !body
-                .source_at(expr_data.source)
-                .is_written_in_file(self.file_id)
-            {
+            // A macro can supply the surrounding expression. Check the
+            // segment being edited against the input inside `scan_body_path`.
+            if body.source_at(expr_data.source).file_id != self.file_id {
                 continue;
             }
             match &expr_data.kind {
@@ -306,8 +305,11 @@ impl<'txn, 'db> PathCompletionSiteScanner<'txn, 'db> {
         context: BodyQualifiedPathContext,
     ) -> Option<PathCompletionSite> {
         let last_segment_idx = path.segment_count().checked_sub(1)?;
-        let last_segment_span = path.last_segment_location().map(|id| sources.span(id))?;
-        let span = self.empty_member_span(sources.span(path.location), last_segment_span)?;
+        // With no name to replace, the separator itself must belong to the
+        // caller. A fallback span covering the invocation can't establish that.
+        let path_span = sources.editable_span(Some(path.location))?;
+        let last_segment_span = sources.editable_span(path.last_segment_location())?;
+        let span = self.empty_member_span(path_span, last_segment_span)?;
         let module_qualifier = path.prefix_through(last_segment_idx);
         let associated_qualifier = path.associated_prefix_through(last_segment_idx)?.into();
 
@@ -337,7 +339,7 @@ impl<'txn, 'db> PathCompletionSiteScanner<'txn, 'db> {
         best: &mut NarrowestSourceSite<PathCompletionSite>,
     ) {
         for idx in 1..path.segment_count() {
-            let Some(span) = path.segment_location(idx).map(|id| sources.span(id)) else {
+            let Some(span) = sources.editable_span(path.segment_location(idx)) else {
                 continue;
             };
             if !span.touches(self.offset) {

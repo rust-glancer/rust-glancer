@@ -1,6 +1,6 @@
 use std::fs;
 
-use rg_analysis::{CompletionQuery, HoverInfo, NavigationTarget, ReferenceQuery};
+use rg_analysis::{CompletionQuery, CompletionResult, HoverInfo, NavigationTarget, ReferenceQuery};
 use rg_ir_model::Span;
 use rg_profile::test_support::ProfileTest;
 use rg_source::CapturedSource;
@@ -100,15 +100,7 @@ fn resolved_expanders_contribute_declarations_and_consumed_references() {
         editor.check_notes();
         editor.check_rename_and_references();
 
-        let (context, offset) = editor.position("bare_dot");
-        let completion = snapshot
-            .analysis()
-            .completions_at(CompletionQuery::new(
-                context.crate_ref,
-                context.file,
-                offset,
-            ))
-            .unwrap();
+        let (_, completion) = editor.completions_at("bare_dot");
         assert!(
             completion.items.iter().any(|item| item.label == "getter"),
             "complete the receiver inside the bind expression: {completion:?}"
@@ -586,6 +578,20 @@ impl EditorQueries<'_, '_> {
             .unwrap()
     }
 
+    fn completions_at(&self, marker: &str) -> (u32, CompletionResult) {
+        let (context, offset) = self.position(marker);
+        let completion = self
+            .snapshot
+            .analysis()
+            .completions_at(CompletionQuery::new(
+                context.crate_ref,
+                context.file,
+                offset,
+            ))
+            .unwrap();
+        (offset, completion)
+    }
+
     #[track_caller]
     fn check_definitions(&self, cases: &[(&str, Option<&str>)]) {
         for &(marker, expected) in cases {
@@ -831,6 +837,61 @@ provider::bind!(decl help);
 }
 
 #[test]
+fn qualified_path_completion_in_macro_inputs_edits_only_the_written_prefix() {
+    let fixture = ProjectFixture::build(&function_fixture_spec(
+        r#"macro_rules! observe {
+            (show($($arg:expr),*)) => unknown reads { $(expr($arg);)* };
+            (row $ty:ty) => unknown reads { ty($ty); };
+            (ignore $($arg:tt)*) => { settings::MAX_SIZE };
+        }"#,
+        r#"
+mod settings {
+    pub const MAX_SIZE: u32 = 10;
+    pub struct Options;
+    impl Options { pub fn new() -> Self { Self } }
+}
+use settings as config;
+fn f() {
+    let _ = provider::observe!(show(config::MA$prefix$));
+    let _ = provider::observe!(show(1, config::$empty$));
+    let _ = provider::observe!(show(config::Options::$associated$, 1));
+    let _ = provider::observe!(row config::Op$type_prefix$);
+    let _ = provider::observe!(row config::$type_empty$);
+    let _ = provider::observe!(row Vec<config::$type_argument$>);
+    let _ = provider::observe!(ignore config::MA$ignored$);
+}
+"#,
+    ));
+    fixture.project().inspect(|snapshot| {
+        let editor = EditorQueries {
+            fixture: &fixture,
+            snapshot,
+        };
+        for (marker, label, prefix) in [
+            ("prefix", "MAX_SIZE", Some("MA")),
+            ("empty", "MAX_SIZE", Some("")),
+            ("associated", "new", Some("")),
+            ("type_prefix", "Options", Some("Op")),
+            ("type_empty", "Options", Some("")),
+            ("type_empty", "MAX_SIZE", None),
+            ("type_argument", "Options", Some("")),
+            ("ignored", "MAX_SIZE", None),
+        ] {
+            let (offset, completion) = editor.completions_at(marker);
+            let item = completion.items.iter().find(|item| item.label == label);
+            assert_eq!(
+                item.map(|item| item.edit.unwrap().replace),
+                prefix.map(|prefix| Span {
+                    start: offset - prefix.len() as u32,
+                    end: offset
+                }),
+                "{marker}: {label}"
+            );
+        }
+    });
+}
+
+#[test]
 fn member_completion_preserves_the_original_reads_notes_and_failure() {
     let profile = ProfileTest::start(profile_descriptors(), "def_map.expanders");
     let fixture = ProjectFixture::build(&function_fixture_spec(
@@ -859,15 +920,7 @@ fn f(user: User) {
             snapshot,
         };
         for marker in ["dot", "option_dot"] {
-            let (context, offset) = editor.position(marker);
-            let completion = snapshot
-                .analysis()
-                .completions_at(CompletionQuery::new(
-                    context.crate_ref,
-                    context.file,
-                    offset,
-                ))
-                .unwrap();
+            let (_, completion) = editor.completions_at(marker);
             assert!(
                 completion.items.iter().any(|item| item.label == "name"),
                 "{marker}"
