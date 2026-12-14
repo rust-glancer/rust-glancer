@@ -308,12 +308,10 @@ impl Clauses {
                         }
                     }
                     Clause::Pattern(pattern, subject) => {
-                        let value = subject.get(doc, &row)?;
-                        if matches!(value, Value::Unknown) {
+                        let Some(tokens) = subject.get(doc, &row)?.tokens(doc)? else {
                             rows.complete = false;
                             continue;
-                        }
-                        let tokens = value.tokens(doc)?;
+                        };
                         doc.call.spend(tokens.view().token_trees().len())?;
                         let Some(captures) = pattern.captures(&tokens, doc)? else {
                             continue;

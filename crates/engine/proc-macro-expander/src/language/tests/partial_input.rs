@@ -1,10 +1,11 @@
 use anyhow::Result;
+use expect_test::expect;
 use rg_ir_model::ProcMacroKind;
 use rg_macro_expand::ExpansionParseKind;
 use rg_syntax::{AstNode as _, ast, ast::HasName as _};
 
 use super::utils::{ExpanderFixture, Invocation};
-use crate::{ExpanderOutput, ExpanderResult};
+use crate::{AttributeEffect, ExpanderOutput, ExpanderResult};
 
 /// Apply the template to a fixed owner. These cases vary only the arguments
 /// that the selector can read.
@@ -126,4 +127,123 @@ fn an_undecidable_argument_skips_only_its_own_read() {
     .unwrap();
     let reads: Vec<_> = result.reads.iter().map(|r| r.tokens.to_string()).collect();
     assert_eq!(reads, ["before", "after"]);
+}
+
+#[test]
+fn an_unfinished_body_preserves_the_signature_and_attribute_arguments() {
+    let rule = ExpanderFixture::compile(
+        ProcMacroKind::Attribute,
+        r#"
+macro_rules! example {
+    attr(skip($arg:ident)) ($f:fn_item) => keep {
+        trait Handler { ${f.signature}; }
+    } reads {
+        parameter($arg);
+        ${for p in f.params { note(${p.pattern}, input); }}
+        expr(${f.body});
+    };
+}
+"#,
+        &["input"],
+    )
+    .unwrap();
+    let invoke = |owner| Invocation::Attribute {
+        arguments: "skip(request)",
+        owner,
+    };
+    rule.check(
+        invoke("fn handle(request: Request) -> Id { request. }"),
+        expect![[r#"
+            output: trait Handler {fn handle (request : Request) -> Id ;}
+            keeps written item
+            read Parameter: request at arguments 5..12
+            note input at item 10..17
+        "#]],
+    );
+    rule.check(
+        invoke("fn handle(request) { request. }"),
+        expect![[r#"
+            empty output
+            keeps written item
+            read Parameter: request at arguments 5..12
+            note input at item 10..17
+        "#]],
+    );
+}
+
+#[test]
+fn an_attribute_only_removes_an_item_when_the_required_parts_are_known() {
+    let rule = ExpanderFixture::compile(
+        ProcMacroKind::Attribute,
+        r#"
+macro_rules! example {
+    attr() ($f:fn_item) => match {
+        when any { let [_] = f.params let () = f.return_ty } => remove;
+        _ => keep;
+    };
+    attr() ($t:trait_item) => match {
+        when any t.members => remove;
+        _ => keep;
+    };
+    attr() ($s:named_struct) => match {
+        when any { for p in s.generics.params let () = p.default } => remove;
+        _ => keep;
+    };
+}
+"#,
+        &[],
+    )
+    .unwrap();
+    for (owner, expected) in [
+        ("fn f(a: A) { a. }", AttributeEffect::Remove),
+        ("fn f(a: A, ,) {}", AttributeEffect::Keep),
+        ("fn f(a: A, #[cfg(test)]) {}", AttributeEffect::Keep),
+        ("fn f(a: A) -> {}", AttributeEffect::Keep),
+        ("trait T { f }", AttributeEffect::Keep),
+        ("trait T { fn known(); f }", AttributeEffect::Remove),
+        ("struct S<T> { x: T }", AttributeEffect::Remove),
+        ("struct S<T = > { x: T }", AttributeEffect::Keep),
+    ] {
+        let expansion = rule
+            .expand(Invocation::Attribute {
+                arguments: "",
+                owner,
+            })
+            .unwrap()
+            .unwrap();
+        assert_eq!(expansion.attribute, Some(expected), "{owner}");
+    }
+}
+
+#[test]
+fn an_unfinished_field_type_does_not_hide_other_reads_or_shorten_generated_rust() {
+    let rule = ExpanderFixture::compile(
+        ProcMacroKind::Derive,
+        r#"
+macro_rules! example {
+    derive() ($s:named_struct) => {
+        struct Arguments(${for f in s.fields sep(,) { ${f.ty} }});
+    } reads {
+        ${for f in s.fields {
+            note(${f.name}, field);
+            ty(${f.ty});
+        }}
+    };
+}
+"#,
+        &["field"],
+    )
+    .unwrap();
+    for incomplete in ["last", "last:", "last: Vec<"] {
+        let owner = format!("struct Job {{ first: A, {incomplete} }}");
+        rule.check(
+            Invocation::Derive(&owner),
+            expect![[r#"
+                empty output
+                read Type: A at item 20..21
+                note field at item 13..18
+                note field at item 23..27
+            "#]],
+        );
+    }
 }

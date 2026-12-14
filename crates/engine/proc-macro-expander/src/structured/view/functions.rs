@@ -4,7 +4,7 @@
 use anyhow::{Context as _, Result};
 use rg_syntax::{AstNode as _, SyntaxNode, T, TextRange, ast};
 
-use super::{Document, Selection, Value};
+use super::{Document, Value};
 
 impl Document<'_> {
     pub(super) fn qualifiers(&self, node: &SyntaxNode) -> Result<Value> {
@@ -26,7 +26,7 @@ impl Document<'_> {
             .context("missing declaration")?
             .text_range()
             .start();
-        Ok(Value::from(self.range(node, TextRange::new(start, end))?))
+        self.project_range(node, TextRange::new(start, end))
     }
 
     pub(super) fn signature(&self, node: &SyntaxNode) -> Result<Value> {
@@ -36,22 +36,24 @@ impl Document<'_> {
             .context("missing function header")?
             .text_range()
             .start();
-        let end = node
+        let Some(end) = node
             .children_with_tokens()
             .find(|t| ast::BlockExpr::can_cast(t.kind()) || t.kind() == T![;])
-            .context("missing function body or semicolon")?
-            .text_range()
-            .start();
-        Ok(Value::from(self.range(node, TextRange::new(start, end))?))
+        else {
+            return Ok(Value::Unknown);
+        };
+        self.project_range(node, TextRange::new(start, end.text_range().start()))
     }
 
     pub(super) fn params(&self, node: &SyntaxNode) -> Result<Value> {
-        let list = node
-            .children()
-            .find_map(ast::ParamList::cast)
-            .context("missing parameter list")?;
-        let mut params = self.collect_enabled(list.self_param().into_iter())?;
-        params.extend(self.collect_enabled(list.params())?);
-        Ok(Value::from(Selection::complete(params)))
+        let Some(list) = node.children().find_map(ast::ParamList::cast) else {
+            return Ok(Value::Unknown);
+        };
+        let params = list
+            .self_param()
+            .into_iter()
+            .map(ast::AnyHasAttrs::from)
+            .chain(list.params().map(ast::AnyHasAttrs::from));
+        Ok(Value::from(self.collect_enabled(&list, params)?))
     }
 }

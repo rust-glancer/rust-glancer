@@ -5,11 +5,11 @@
 use anyhow::{Context as _, Result};
 use rg_syntax::{AstNode as _, SyntaxKind as K, SyntaxNode, TextRange, ast};
 
-use super::{Document, Selection, Value};
+use super::{Document, Value};
 use crate::structured::{OwnerShape, scope::Shape};
 
 const GENERIC: &[K] = &[K::STRUCT, K::ENUM, K::FN, K::IMPL, K::TRAIT, K::TYPE_ALIAS];
-const MEMBERS: &[K] = &[K::FN, K::CONST, K::TYPE_ALIAS, K::MACRO_CALL, K::ERROR];
+const MEMBERS: &[K] = &[K::FN, K::CONST, K::TYPE_ALIAS, K::MACRO_CALL];
 const PARAMS: &[K] = &[K::PARAM, K::SELF_PARAM];
 const GENERIC_PARAMS: &[K] = &[K::LIFETIME_PARAM, K::CONST_PARAM, K::TYPE_PARAM];
 const FIELDS: &[K] = &[K::RECORD_FIELD, K::TUPLE_FIELD];
@@ -101,13 +101,10 @@ impl Property {
                 ],
                 Shape::Tokens,
                 |_, n| {
-                    let name = n
-                        .children()
-                        .find(|c| {
-                            ast::Name::can_cast(c.kind()) || ast::Lifetime::can_cast(c.kind())
-                        })
-                        .context("missing name")?;
-                    Ok(Value::Node(name))
+                    let name = n.children().find(|c| {
+                        ast::Name::can_cast(c.kind()) || ast::Lifetime::can_cast(c.kind())
+                    });
+                    Ok(name.map_or(Value::Unknown, Value::Node))
                 },
             ),
             "vis" => property(
@@ -124,13 +121,11 @@ impl Property {
                 Shape::Tokens,
                 |d, n| Ok(d.optional(n.children().find_map(ast::Visibility::cast))),
             ),
-            "variants" => property(&[K::ENUM], list(&[K::VARIANT]), |d, n| {
-                Ok(Value::from(Selection::complete(d.variants(n)?)))
-            }),
+            "variants" => property(&[K::ENUM], list(&[K::VARIANT]), |d, n| d.variants(n)),
             "fields" => property(
                 &[K::STRUCT, K::ENUM, K::VARIANT],
                 list(field_kinds),
-                |d, n| Ok(Value::from(Selection::complete(d.fields(n)?))),
+                |d, n| Ok(Value::from(d.fields(n)?)),
             ),
             "all_fields" => property(&[K::STRUCT, K::ENUM], list(field_kinds), |d, n| {
                 d.all_fields(n)
@@ -148,10 +143,10 @@ impl Property {
                 let Some(eq) = variant.eq_token() else {
                     return Ok(Value::from(d.call.empty()));
                 };
-                Ok(Value::from(d.range(
+                d.project_range(
                     n,
                     TextRange::new(eq.text_range().start(), n.text_range().end()),
-                )?))
+                )
             }),
             "ty" => property(
                 &[
@@ -163,9 +158,20 @@ impl Property {
                     K::SELF_PARAM,
                 ],
                 ty,
-                |d, n| Ok(d.optional(n.children().find_map(ast::Type::cast))),
+                |d, n| {
+                    let ty = n.children().find_map(ast::Type::cast);
+                    // A receiver such as `&self` has no explicit type. A field
+                    // like `value:` is still waiting for one.
+                    if ty.is_none() && d.has_error(n.text_range()) {
+                        return Ok(Value::Unknown);
+                    }
+                    Ok(d.optional(ty))
+                },
             ),
             "last_segment" => property(&[], Shape::Tokens, |d, n| {
+                if d.has_error(n.text_range()) {
+                    return Ok(Value::Unknown);
+                }
                 Ok(d.optional(
                     ast::PathType::cast(n.clone())
                         .and_then(|p| p.path())
@@ -196,57 +202,63 @@ impl Property {
             ),
             "default" => property(GENERIC_PARAMS, Shape::Tokens, |d, n| {
                 Ok(if n.kind() == K::TYPE_PARAM {
-                    d.optional(ast::TypeParam::cast(n.clone()).and_then(|p| p.default_type()))
+                    d.assigned(n, n.children().find_map(ast::Type::cast))
                 } else {
-                    d.optional(n.children().find_map(ast::ConstArg::cast))
+                    d.assigned(n, n.children().find_map(ast::ConstArg::cast))
                 })
             }),
             "signature" => property(&[K::FN], Shape::Tokens, |d, n| d.signature(n)),
             "qualifiers" => property(&[K::FN, K::IMPL, K::TRAIT], Shape::Tokens, |d, n| {
                 d.qualifiers(n)
             }),
-            "params_tokens" => property(&[K::FN], Shape::Tokens, |d, n| {
-                Ok(d.optional(n.children().find_map(ast::ParamList::cast)))
+            "params_tokens" => property(&[K::FN], Shape::Tokens, |_, n| {
+                Ok(Document::required(
+                    n.children().find_map(ast::ParamList::cast),
+                ))
             }),
             "params" => property(&[K::FN], list(PARAMS), |d, n| d.params(n)),
             "receiver" => property(&[K::FN], Shape::Tokens, |d, n| {
-                Ok(d.optional(
-                    n.children()
-                        .find_map(ast::ParamList::cast)
-                        .and_then(|p| p.self_param()),
-                ))
+                let Some(params) = n.children().find_map(ast::ParamList::cast) else {
+                    return Ok(Value::Unknown);
+                };
+                Ok(d.optional(params.self_param()))
             }),
             "pattern" => property(PARAMS, Shape::Tokens, |d, n| {
                 Ok(d.optional(n.children().find_map(ast::Pat::cast)))
             }),
             "body" => property(&[K::FN], Shape::Tokens, |d, n| {
-                Ok(d.optional(n.children().find_map(ast::BlockExpr::cast)))
+                let function = ast::Fn::cast(n.clone()).expect("function");
+                if function.semicolon_token().is_some() {
+                    return Ok(Value::from(d.call.empty()));
+                }
+                Ok(Document::required(function.body()))
             }),
             "return_clause" => property(&[K::FN], Shape::Tokens, |d, n| {
                 Ok(d.optional(n.children().find_map(ast::RetType::cast)))
             }),
             "return_ty" => property(&[K::FN], ty, |d, n| {
-                Ok(d.optional(
-                    n.children()
-                        .find_map(ast::RetType::cast)
-                        .and_then(|r| r.ty()),
-                ))
+                let Some(ret) = n.children().find_map(ast::RetType::cast) else {
+                    return Ok(Value::from(d.call.empty()));
+                };
+                Ok(Document::required(ret.ty()))
             }),
             "members" => property(&[K::TRAIT, K::IMPL], list(MEMBERS), |d, n| d.members(n)),
             "supertraits" => property(&[K::TRAIT], Shape::Tokens, |d, n| {
                 Ok(d.optional(n.children().find_map(ast::TypeBoundList::cast)))
             }),
-            "self_ty" => property(&[K::IMPL], ty, |d, n| {
-                Ok(d.optional(ast::Impl::cast(n.clone()).and_then(|i| i.self_ty())))
+            "self_ty" => property(&[K::IMPL], ty, |_, n| {
+                Ok(Document::required(
+                    ast::Impl::cast(n.clone()).and_then(|i| i.self_ty()),
+                ))
             }),
             "trait_path" => property(&[K::IMPL], Shape::Tokens, |d, n| {
                 Ok(d.optional(ast::Impl::cast(n.clone()).and_then(|i| i.trait_())))
             }),
             "value" => property(&[K::TYPE_ALIAS, K::CONST], Shape::Tokens, |d, n| {
                 Ok(if n.kind() == K::CONST {
-                    d.optional(n.children().find_map(ast::Expr::cast))
+                    d.assigned(n, n.children().find_map(ast::Expr::cast))
                 } else {
-                    d.optional(n.children().find_map(ast::Type::cast))
+                    d.assigned(n, n.children().find_map(ast::Type::cast))
                 })
             }),
             "kind" => property(
@@ -260,7 +272,6 @@ impl Property {
                     K::CONST,
                     K::TYPE_ALIAS,
                     K::MACRO_CALL,
-                    K::ERROR,
                 ],
                 Shape::Tokens,
                 |d, n| d.kind(n),

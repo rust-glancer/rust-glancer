@@ -12,7 +12,7 @@ use syn::{
 };
 
 use super::{
-    Bindings, CapturePattern, Document, SelectionDecision, Value,
+    Bindings, CapturePattern, Document, SelectionDecision,
     clauses::Guard,
     projection::Projection,
     scope::Scope,
@@ -134,11 +134,9 @@ impl<T> Choice<T> {
                 arms,
                 fallback,
             } => {
-                let subject = subject.get(doc, bindings)?;
-                if matches!(subject, Value::Unknown) {
+                let Some(tokens) = subject.get(doc, bindings)?.tokens(doc)? else {
                     return Ok(None);
-                }
-                let tokens = subject.tokens(doc)?;
+                };
                 for (pattern, body) in arms {
                     doc.call.spend(tokens.view().token_trees().len() + 1)?;
                     if let Some(captures) = pattern.captures(&tokens, doc)? {

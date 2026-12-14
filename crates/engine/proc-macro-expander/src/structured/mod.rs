@@ -151,7 +151,9 @@ impl OwnerShape {
             (Self::TupleStruct, ast::Item::Struct(item)) => {
                 matches!(item.field_list(), Some(ast::FieldList::TupleFieldList(_)))
             }
-            (Self::UnitStruct, ast::Item::Struct(item)) => item.field_list().is_none(),
+            (Self::UnitStruct, ast::Item::Struct(item)) => {
+                item.field_list().is_none() && item.semicolon_token().is_some()
+            }
             _ => false,
         }
     }

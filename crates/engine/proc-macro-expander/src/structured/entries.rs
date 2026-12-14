@@ -71,7 +71,7 @@ impl EntryPattern {
                 unreachable!("entry matcher captures an optional tail");
             };
             let remaining = match tail.first() {
-                Some(tokens) => tokens.tokens(doc)?,
+                Some(tokens) => tokens.tokens(doc)?.expect("captured entry tail"),
                 None => doc.call.empty(),
             };
             anyhow::ensure!(

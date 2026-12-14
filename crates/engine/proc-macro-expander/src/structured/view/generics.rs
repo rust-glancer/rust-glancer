@@ -1,5 +1,5 @@
 //! Whole headers and individual parameters share the same written ranges.
-use anyhow::{Context as _, Result};
+use anyhow::Result;
 use rg_syntax::{
     AstNode as _, SyntaxNode, TextRange,
     ast::{self, HasName as _},
@@ -10,22 +10,24 @@ use super::{Document, Selection, Value};
 
 impl Document<'_> {
     pub(super) fn predicates(&self, node: &SyntaxNode) -> Result<Value> {
-        let mut rows = Vec::new();
+        let mut rows = Selection::complete(Vec::new());
         if let Some(clause) = node.children().find_map(ast::WhereClause::cast) {
+            rows.complete = self.list_complete(&clause, clause.predicates());
             for predicate in clause.predicates() {
                 self.call.spend(1)?;
-                rows.push(Value::Node(predicate.syntax().clone()));
+                rows.items.push(Value::Node(predicate.syntax().clone()));
             }
         }
-        Ok(Value::from(Selection::complete(rows)))
+        Ok(Value::from(rows))
     }
 
     pub(super) fn parameters(&self, node: &SyntaxNode) -> Result<Value> {
-        let list = node.children().find_map(ast::GenericParamList::cast);
-        let params = list.into_iter().flat_map(|list| list.generic_params());
-        Ok(Value::from(Selection::complete(
-            self.collect_enabled(params)?,
-        )))
+        let Some(list) = node.children().find_map(ast::GenericParamList::cast) else {
+            return Ok(Value::from(Selection::complete(Vec::new())));
+        };
+        Ok(Value::from(
+            self.collect_enabled(&list, list.generic_params())?,
+        ))
     }
 
     /// Given `struct Wrap<T: Clone = String>(T);`, a generated impl needs
@@ -35,6 +37,9 @@ impl Document<'_> {
         let Some(list) = item.children().find_map(ast::GenericParamList::cast) else {
             return Ok(Value::from(self.call.empty()));
         };
+        if self.has_error(list.syntax().text_range()) {
+            return Ok(Value::Unknown);
+        }
         let mut builder = TopSubtreeBuilder::new(Delimiter::invisible_spanned(self.call.site));
         let punct = |c| {
             Leaf::Punct(Punct {
@@ -66,7 +71,10 @@ impl Document<'_> {
             };
             let range = param.syntax().text_range();
             let selected = if arguments {
-                name.context("missing generic parameter name")?
+                let Some(name) = name else {
+                    return Ok(Value::Unknown);
+                };
+                name
             } else {
                 TextRange::new(
                     range.start(),

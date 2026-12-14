@@ -15,7 +15,7 @@ use syn::{
 };
 
 use super::{
-    Bindings, Document, Value,
+    Bindings, Document,
     projection::Projection,
     scope::Scope,
     template::{RenderMode, Template},
@@ -130,11 +130,9 @@ impl Name {
                 (name, origin)
             }
             Self::Snake(path) | Self::UpperCamel(path) => {
-                let value = path.get(doc, bindings)?;
-                if matches!(value, Value::Unknown) {
+                let Some(tokens) = path.get(doc, bindings)?.tokens(doc)? else {
                     return Ok(None);
-                }
-                let tokens = value.tokens(doc)?;
+                };
                 let mut it = tokens.iter();
                 let ident = it.expect_ident().ok().context("expected one identifier")?;
                 anyhow::ensure!(it.is_empty(), "expected one identifier");

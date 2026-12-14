@@ -11,7 +11,7 @@ use super::{Captures, Document, Selection};
 /// a record. Rendering turns the selected node or capture back into tokens.
 #[derive(Clone)]
 pub(crate) enum Value {
-    /// The requested first entry could be in the unread part of its option list.
+    /// An unfinished declaration or option prevented us from reading this value.
     Unknown,
     Node(SyntaxNode),
     Repeated(Rc<[Self]>),
@@ -35,13 +35,15 @@ impl From<TopSubtree> for Value {
 }
 
 impl Value {
-    pub(super) fn tokens(&self, doc: &Document<'_>) -> Result<TopSubtree> {
+    /// Keep a declaration available for further projections even if we can't
+    /// copy it as a whole. For example, `field:` still has a name.
+    pub(super) fn tokens(&self, doc: &Document<'_>) -> Result<Option<TopSubtree>> {
         match self {
-            Self::Node(node) => doc.range(node, node.text_range()),
-
+            Self::Unknown => Ok(None),
+            Self::Node(node) => doc.node_tokens(node),
             Self::Tokens(tokens) => {
                 doc.call.spend(tokens.view().token_trees().len())?;
-                Ok((**tokens).clone())
+                Ok(Some((**tokens).clone()))
             }
             _ => anyhow::bail!("expected Rust tokens"),
         }

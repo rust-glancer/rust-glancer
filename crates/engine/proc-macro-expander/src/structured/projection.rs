@@ -161,7 +161,10 @@ impl Projection {
                         .with_context(|| format!("missing match capture {key}"))
                         .context(*at)?
                 }
-                Step::Entries(selector) => selector.select(doc, value.tokens(doc)?)?,
+                Step::Entries(selector) => match value.tokens(doc)? {
+                    Some(tokens) => selector.select(doc, tokens)?,
+                    None => Value::Unknown,
+                },
                 Step::Attributes(selector) => selector.select(doc, &value)?,
             };
         }
@@ -184,8 +187,9 @@ impl AttributeSelector {
             anyhow::bail!("attribute selection needs a declaration")
         };
         let mut matches = Vec::new();
-        let mut complete = true;
-        for meta in doc.metas(node)? {
+        let metas = doc.metas(node)?;
+        let mut complete = metas.complete;
+        for meta in metas.items {
             match self {
                 Self::Named(key) if meta.simple_name().as_deref() == Some(key.as_str()) => {
                     matches.push(Value::Record(Captures::new().into()));
@@ -275,7 +279,8 @@ impl OptionSelector {
                     nested.push(
                         row.remove("contents")
                             .context("missing nested option contents")?
-                            .tokens(doc)?,
+                            .tokens(doc)?
+                            .expect("captured option contents"),
                     );
                 }
                 Ok(())

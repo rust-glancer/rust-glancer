@@ -1,28 +1,18 @@
 //! Preserve the order of methods, types, constants and unexpanded macros.
-use anyhow::{Context as _, Result};
+use anyhow::Result;
 use rg_syntax::{AstNode as _, SyntaxKind as K, SyntaxNode, ast};
 use rg_tt::tt::{Delimiter, Ident, Leaf, TopSubtreeBuilder};
 
-use super::{Document, Selection, Value};
+use super::{Document, Value};
 
 impl Document<'_> {
     pub(super) fn members(&self, node: &SyntaxNode) -> Result<Value> {
-        let list = node
-            .children()
-            .find_map(ast::AssocItemList::cast)
-            .context("missing associated items")?;
-        let mut items = Vec::new();
-        for child in list.syntax().children() {
-            if let Some(item) = ast::AssocItem::cast(child.clone()) {
-                if !self.enabled(&item)? {
-                    continue;
-                }
-            } else if ast::Attr::can_cast(child.kind()) {
-                continue;
-            }
-            items.push(Value::Node(child));
-        }
-        Ok(Value::from(Selection::complete(items)))
+        let Some(list) = node.children().find_map(ast::AssocItemList::cast) else {
+            return Ok(Value::Unknown);
+        };
+        Ok(Value::from(
+            self.collect_enabled(&list, list.assoc_items())?,
+        ))
     }
 
     pub(super) fn kind(&self, node: &SyntaxNode) -> Result<Value> {

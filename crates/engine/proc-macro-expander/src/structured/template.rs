@@ -358,11 +358,10 @@ impl Template {
             match part {
                 Part::Literal(tokens) => doc.call.append(output, tokens)?,
                 Part::Variable(path) | Part::Projection(path) => {
-                    let value = path.get(doc, bindings)?;
-                    if matches!(value, Value::Unknown) {
+                    let Some(tokens) = path.get(doc, bindings)?.tokens(doc)? else {
                         return Ok(false);
-                    }
-                    doc.call.append(output, &value.tokens(doc)?)?;
+                    };
+                    doc.call.append(output, &tokens)?;
                 }
                 Part::Group(kind, template, span) => {
                     output.open(*kind, *span);
