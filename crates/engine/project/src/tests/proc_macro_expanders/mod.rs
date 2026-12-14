@@ -135,6 +135,49 @@ pub mod Original {}
 }
 
 #[test]
+fn deferred_modules_stop_file_cycles_but_can_share_a_file() {
+    // Even an unrelated expander delays these modules until the attributes are resolved.
+    let fixture = HostFixture::build(&attribute_fixture_spec(
+        "macro_rules! observe { attr() ($m:item) => { pub struct Replacement; }; }",
+        r#"
+#[rustfmt::skip]
+#[path = "shared.rs"]
+pub mod left;
+#[rustfmt::skip]
+#[path = "shared.rs"]
+pub mod right;
+
+pub struct Root;
+pub fn check(_: left::Sha$left$red, _: right::Sha$right$red, _: right::again::Ro$cycle$ot) {}
+
+//- /src/shared.rs
+pub struct Shared;
+#[rustfmt::skip]
+#[path = "lib.rs"]
+pub mod again;
+"#,
+    ));
+
+    fixture.check(
+        &[
+            HostObservation::type_names_at("left", "consumer", "left"),
+            HostObservation::type_names_at("right", "consumer", "right"),
+            HostObservation::type_names_at("cycle", "consumer", "cycle"),
+        ],
+        expect![[r#"
+            type names at `left`
+            - Shared
+
+            type names at `right`
+            - Shared
+
+            type names at `cycle`
+            - <none>
+        "#]],
+    );
+}
+
+#[test]
 fn attribute_with_invalid_output_keeps_the_written_item() {
     let fixture = HostFixture::build(&attribute_fixture_spec(
         "macro_rules! observe { attr() ($m:item) => { pub struct Replacement; fn }; }",

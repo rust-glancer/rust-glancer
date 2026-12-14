@@ -351,6 +351,46 @@ pub struct DefinitionSite;
 }
 
 #[test]
+fn module_in_an_included_file_cannot_reopen_that_file() {
+    let fixture = HostFixture::build_with_fake_sysroot(
+        r#"
+//- /Cargo.toml
+[package]
+name = "included_cycle"
+version = "0.1.0"
+edition = "2024"
+
+//- /src/lib.rs
+include!("items.rs");
+pub fn check(_: It$direct$em, _: again::It$cycle$em) {}
+
+//- /src/items.rs
+pub struct Item;
+#[path = "items.rs"]
+pub mod again;
+"#,
+    );
+
+    fixture.check(
+        &[
+            HostObservation::workspace_symbols("again"),
+            HostObservation::type_names_at("direct", "included_cycle", "direct"),
+            HostObservation::type_names_at("cycle", "included_cycle", "cycle"),
+        ],
+        expect![[r#"
+            workspace symbols `again`
+            - module again @ included_cycle[lib] src/items.rs
+
+            type names at `direct`
+            - Item
+
+            type names at `cycle`
+            - <none>
+        "#]],
+    );
+}
+
+#[test]
 fn included_files_inherit_each_call_sites_module_context() {
     let fixture = HostFixture::build_with_fake_sysroot(
         r#"

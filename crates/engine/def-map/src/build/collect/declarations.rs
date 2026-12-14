@@ -12,7 +12,7 @@
 //! as separate inputs, so collecting `impl Bag { include!("methods.rs"); }` does not read that
 //! include file. A later query for this impl's members performs that work.
 
-use std::{borrow::Cow, collections::HashSet, sync::Arc};
+use std::{borrow::Cow, sync::Arc};
 
 use anyhow::{Context as _, Result};
 use rg_ir_model::{
@@ -58,7 +58,6 @@ pub(crate) struct DeclarationCollector<'a> {
     origin: MacroCallOrigin,
     dollar_crate: Option<CrateRef>,
     changed: bool,
-    active_files: HashSet<FileId>,
 }
 
 impl<'a> DeclarationCollector<'a> {
@@ -76,7 +75,6 @@ impl<'a> DeclarationCollector<'a> {
             origin,
             dollar_crate,
             changed: false,
-            active_files: HashSet::new(),
         }
     }
 
@@ -113,9 +111,6 @@ impl<'a> DeclarationCollector<'a> {
         order: ItemOrder,
         context: Arc<ModuleFileContext>,
     ) -> Result<bool> {
-        // This subset still belongs to the active file. A child module pointing back to that
-        // file must not re-enter its full contents while this fragment is being collected.
-        self.active_files.insert(file);
         self.collect_items(
             module,
             items.iter().map(|item| {
@@ -160,7 +155,6 @@ impl<'a> DeclarationCollector<'a> {
     /// Complete only the deferred module declaration; its surrounding expansion was already collected.
     pub(crate) fn collect_pending_module(mut self, pending: PendingGeneratedModule) -> Result<()> {
         let item = self.item(pending.source);
-        self.active_files.insert(item.file_id);
         let ItemKind::Module(module_item) = &item.kind else {
             unreachable!("pending module should point to a module item");
         };
@@ -195,7 +189,6 @@ impl<'a> DeclarationCollector<'a> {
         }
     }
 
-    /// Stop cycles on the active source path, while allowing another interpretation after returning.
     fn collect_file_items(
         &mut self,
         module: ModuleId,
@@ -203,14 +196,11 @@ impl<'a> DeclarationCollector<'a> {
         order_for: impl Fn(usize) -> ItemOrder,
         context: Arc<ModuleFileContext>,
     ) -> Result<()> {
-        if !self.active_files.insert(file) {
-            return Ok(());
-        }
         let tree = self
             .item_tree
             .file(file)
             .context("module item tree should exist")?;
-        let result = self.collect_items(
+        self.collect_items(
             module,
             tree.top_level.iter().map(|item| {
                 ItemTreeRef {
@@ -221,9 +211,7 @@ impl<'a> DeclarationCollector<'a> {
             }),
             order_for,
             context,
-        );
-        self.active_files.remove(&file);
-        result
+        )
     }
 
     /// Apply the same cfg and declaration rules to written and generated module items.
@@ -548,7 +536,17 @@ impl<'a> DeclarationCollector<'a> {
                 let Some((file, child_context)) = resolved_file else {
                     return Ok(());
                 };
-                self.collect_file_items(child, file, ItemOrder::real, child_context)?;
+                // Keep the declaration in scope, but don't enter a file twice on this path.
+                // The parent chain survives deferred attributes. An include! can also put
+                // the declaration in a file that has no module of its own.
+                let cycle = file == source.file_id
+                    || self
+                        .state
+                        .def_map_builder
+                        .module_path_contains_file(parent_module, file);
+                if !cycle {
+                    self.collect_file_items(child, file, ItemOrder::real, child_context)?;
+                }
             }
         }
         if let Some(macro_use) = &module_item.macro_use

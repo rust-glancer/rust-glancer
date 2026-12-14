@@ -9,7 +9,7 @@ use std::{collections::HashMap, convert::Infallible, mem};
 
 use rg_arena::Arena;
 use rg_ir_model::{
-    DefId, DefMapRef, ImportId, LocalDefId, LocalDefRef, LocalEnumVariantId, LocalImplId,
+    DefId, DefMapRef, FileId, ImportId, LocalDefId, LocalDefRef, LocalEnumVariantId, LocalImplId,
     LocalImplRef, ModuleId, ModuleRef,
 };
 use rg_item_tree::{EnumItem, FieldList, ItemKind, ItemNode, VisibilityLevel};
@@ -87,6 +87,13 @@ impl DefMapBuilder {
 
     pub fn module_count(&self) -> usize {
         self.modules.len()
+    }
+
+    /// Follow this module up to the root. A sibling can use the same file independently.
+    pub(crate) fn module_path_contains_file(&self, module: ModuleId, file: FileId) -> bool {
+        std::iter::successors(self.module(module), |m| self.module(m.parent?))
+            .flat_map(|m| m.origin.files())
+            .any(|id| id == file)
     }
 
     /// Allocate all construction state for one module under a stable module id.
