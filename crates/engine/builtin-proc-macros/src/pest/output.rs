@@ -1,20 +1,13 @@
-use proc_macro2::Ident;
+use proc_macro2::{Ident, TokenStream};
 use quote::quote;
-use rg_macro_expand::{ExpansionParseKind, ExpansionSyntax};
-use rg_syntax::{AstNode as _, Edition, SourceFile};
-use rg_tt::Span;
 use syn::DeriveInput;
 
 use super::grammar::Grammar;
-use crate::{BuiltinError, builtin::generated_syntax};
+use crate::BuiltinError;
 
 impl Grammar {
     /// Emit the enum and trait impl that callers see. The signatures suffice for analysis.
-    pub(super) fn expand(
-        &self,
-        input: &DeriveInput,
-        site: Span,
-    ) -> Result<ExpansionSyntax, BuiltinError> {
+    pub(super) fn expand(&self, input: &DeriveInput) -> Result<TokenStream, BuiltinError> {
         let mut variants = Vec::new();
         if self.uses_eoi {
             variants.push(quote!(
@@ -39,7 +32,7 @@ impl Grammar {
             .then(|| quote!(#[non_exhaustive]));
         let name = &input.ident;
         let (impl_generics, type_generics, where_clause) = input.generics.split_for_impl();
-        let output = quote! {
+        Ok(quote! {
             #docs
             #non_exhaustive
             #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
@@ -57,10 +50,6 @@ impl Grammar {
                     ::core::unimplemented!()
                 }
             }
-        };
-        let syntax = SourceFile::parse(&output.to_string(), Edition::CURRENT)
-            .ok()
-            .map_err(|_| BuiltinError::Unsupported)?;
-        generated_syntax(syntax.syntax(), site, ExpansionParseKind::Items)
+        })
     }
 }

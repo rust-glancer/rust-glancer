@@ -1,5 +1,5 @@
-//! Token conversion between the rule parser and the Rust macro matcher.
-//! The matcher uses Rust Glancer's token trees for both the pattern and its input.
+//! Convert tokens from rule files and built-in generators into the token
+//! trees used by the Rust matcher and parser.
 
 use anyhow::Result;
 use proc_macro2::{Delimiter as ProcDelimiter, Spacing as ProcSpacing, TokenStream, TokenTree};

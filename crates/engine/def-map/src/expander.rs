@@ -10,7 +10,7 @@ use rg_ir_model::{BodySource, CrateRef};
 use rg_macro_runtime::{ExpansionParseKind, ExpansionSyntax};
 use rg_proc_macro_expander::{
     AttributeEffect, ExpanderDefinition, ExpanderFailure, ExpanderInput, ExpanderOutput,
-    ExpanderResult, ProcExpander,
+    ExpanderResult, ProcExpander, builtin,
 };
 use rg_source::QueryContext;
 use rg_tt::{Span, TopSubtree};
@@ -151,11 +151,11 @@ impl<'a> ExpanderCall<'a> {
         else {
             return self.builtin(Err(BuiltinError::MissingInput));
         };
-        self.builtin(
-            builtin.expand_derive(owner, self.site, &PathBuf::from(root), |path| {
+        let result =
+            builtin::expand_derive(builtin, owner, self.site, &PathBuf::from(root), |path| {
                 MacroDefinitionView::read_builtin_file(db, path)
-            }),
-        )
+            });
+        self.builtin(result)
     }
 
     /// SQLx also looks for metadata at the workspace root.
@@ -176,14 +176,16 @@ impl<'a> ExpanderCall<'a> {
         else {
             return self.builtin(Err(BuiltinError::MissingInput));
         };
-        self.builtin(builtin.expand_body(
+        let result = builtin::expand_body(
+            builtin,
             args,
             self.site,
             self.position,
             &PathBuf::from(package),
             &PathBuf::from(workspace),
             |path| MacroDefinitionView::read_builtin_file(db, path),
-        ))
+        );
+        self.builtin(result)
     }
 
     /// Built-ins supplement a matched registry rule. Missing data leaves the

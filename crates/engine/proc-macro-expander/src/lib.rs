@@ -54,6 +54,7 @@ pub use self::{
 };
 
 mod body;
+pub mod builtin;
 mod descriptions;
 mod expander;
 mod language;

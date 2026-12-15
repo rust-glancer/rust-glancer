@@ -1,10 +1,5 @@
 use std::{path::Path, sync::Arc};
 
-use rg_macro_expand::{ExpansionParseKind, ExpansionSyntax};
-use rg_syntax::{AstNode as _, Edition, SourceFile, ast};
-use rg_tt::{
-    Span, TopSubtree, span::ExpanderInputSource, syntax_bridge::syntax_node_to_token_tree_with_span,
-};
 use serde_json::{Value, json};
 
 use super::expand;
@@ -15,16 +10,6 @@ const QUERY: &str = "SELECT id, name FROM account WHERE id = ?";
 const CACHE_FILE: &str =
     ".sqlx/query-aa146a4cf2923af11390f0f2eb3826bad22be68d8f2681553a827c3e26fc0672.json";
 
-fn output_text(output: &ExpansionSyntax) -> String {
-    output
-        .parse
-        .syntax_node()
-        .text()
-        .to_string()
-        .split_whitespace()
-        .collect()
-}
-
 fn description_with(columns: Value, nullable: Value) -> Value {
     let mut description: Value = serde_json::from_str(DESCRIPTION).unwrap();
     description["describe"]["columns"] = columns;
@@ -32,37 +17,17 @@ fn description_with(columns: Value, nullable: Value) -> Value {
     description
 }
 
-fn invocation(arguments: &str) -> (TopSubtree, Span) {
-    let file = SourceFile::parse(
-        &format!("fn f() {{ expand_query!({arguments}); }}"),
-        Edition::CURRENT,
-    );
-    let tree = file
-        .tree()
-        .syntax()
-        .descendants()
-        .find_map(ast::MacroCall::cast)
-        .and_then(|call| call.token_tree())
-        .expect("fixture contains the macro arguments");
-    let source = ExpanderInputSource::new(0, 0, 0, Edition::CURRENT);
-    let tokens = syntax_node_to_token_tree_with_span(&tree, &mut |range| source.span(range));
-    let site = tokens.top_subtree().delimiter.open;
-    (tokens, site)
-}
-
 fn query_output(
     arguments: &str,
     read: impl FnMut(&Path) -> anyhow::Result<Option<Arc<str>>>,
-) -> Result<ExpansionSyntax, BuiltinError> {
-    let (tokens, site) = invocation(arguments);
-    expand(
-        &tokens,
-        site,
-        ExpansionParseKind::Expr,
+) -> Result<String, BuiltinError> {
+    let output = expand(
+        arguments,
         Path::new("/workspace/member"),
         Path::new("/workspace"),
         read,
-    )
+    )?;
+    Ok(output.to_string().split_whitespace().collect())
 }
 
 #[test]
@@ -75,7 +40,7 @@ fn sqlite_query_uses_the_package_cache_before_the_workspace_fallback() {
     let override_data = DESCRIPTION.replace("Integer", "Int4");
 
     for (package, expected_id) in [(None, "id:i64"), (Some(override_data.as_str()), "id:i32")] {
-        let output = query_output(&arguments, |path| {
+        let text = query_output(&arguments, |path| {
             Ok(if path == package_cache {
                 package.map(Arc::from)
             } else if path == workspace_cache {
@@ -85,7 +50,6 @@ fn sqlite_query_uses_the_package_cache_before_the_workspace_fallback() {
             })
         })
         .unwrap();
-        let text = output_text(&output);
         for expected in [
             expected_id,
             "name:::core::option::Option<::std::string::String>",
@@ -99,7 +63,7 @@ fn sqlite_query_uses_the_package_cache_before_the_workspace_fallback() {
 #[test]
 fn named_row_can_use_the_callers_type_with_a_file_backed_query() {
     let package = Path::new("/workspace/member");
-    let output = query_output(
+    let text = query_output(
         r#"record = model::Account, source_file = "queries/account.sql", args = [id]"#,
         |path| {
             let contents = if path == package.join("queries/account.sql") {
@@ -113,7 +77,6 @@ fn named_row_can_use_the_callers_type_with_a_file_backed_query() {
         },
     )
     .expect("cache describes the SQL from the file");
-    let text = output_text(&output);
     assert!(text.contains("::sqlx::Result<model::Account>"), "{text}");
     assert!(text.contains(".try_map("), "{text}");
 }
@@ -134,11 +97,10 @@ fn scalar_queries_use_the_column_type_and_its_overrides() {
             json!([{ "name": name, "type_info": type_info, "ordinal": 0 }]),
             json!([nullable]),
         );
-        let output = query_output(&format!("scalar = _, source = {QUERY:?}"), |_| {
+        let text = query_output(&format!("scalar = _, source = {QUERY:?}"), |_| {
             Ok(Some(Arc::from(data.to_string())))
         })
         .expect("cache has a single scalar column");
-        let text = output_text(&output);
         assert!(
             text.contains(&format!(
                 "::sqlx::query_scalar::<::sqlx::Sqlite,{expected}>"
@@ -174,11 +136,10 @@ fn postgres_and_mysql_columns_use_their_own_type_mappings() {
             json!([false, true]),
         );
         data["db_name"] = json!(database);
-        let output = query_output(&format!("source = {QUERY:?}"), |_| {
+        let text = query_output(&format!("source = {QUERY:?}"), |_| {
             Ok(Some(Arc::from(data.to_string())))
         })
         .expect("supported database and column types");
-        let text = output_text(&output);
         for expected in [
             format!("::sqlx::query::<::sqlx::{driver}>"),
             format!("id:::core::option::Option<{expected_id}>"),

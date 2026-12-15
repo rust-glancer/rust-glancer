@@ -18,9 +18,8 @@ use std::{
 };
 
 use cargo_metadata::semver::VersionReq;
+use proc_macro2::TokenStream;
 use rg_ir_model::ProcMacroKind;
-use rg_macro_expand::{ExpansionParseKind, ExpansionSyntax, expander_limits::within_limits};
-use rg_tt::{Span, TopSubtree};
 
 use self::{input::Query, metadata::OfflineDescription};
 use crate::builtin::{BuiltinError, BuiltinExport, BuiltinProcMacro};
@@ -38,24 +37,15 @@ pub(crate) static QUERY_EXPORT: BuiltinExport = BuiltinExport {
 };
 
 pub(super) fn expand(
-    args: &TopSubtree,
-    site: Span,
-    position: ExpansionParseKind,
+    args: &str,
     package_root: &Path,
     workspace_root: &Path,
     mut read: impl FnMut(&Path) -> anyhow::Result<Option<Arc<str>>>,
-) -> Result<ExpansionSyntax, BuiltinError> {
-    if !matches!(
-        position,
-        ExpansionParseKind::Expr | ExpansionParseKind::Statements
-    ) {
-        return Err(BuiltinError::Unsupported);
-    }
-    if !within_limits(args) {
-        return Err(BuiltinError::LimitReached);
-    }
-    let query = Query::parse(args).ok_or(BuiltinError::Unsupported)?;
+) -> Result<TokenStream, BuiltinError> {
+    let query = syn::parse_str::<Query>(args).map_err(|_| BuiltinError::Unsupported)?;
     let sql = query.sql(package_root, &mut read)?;
     let description = OfflineDescription::load(&sql, package_root, workspace_root, read)?;
-    description.expand(query.result, site, position)
+    description
+        .expand(query.result)
+        .ok_or(BuiltinError::Unsupported)
 }

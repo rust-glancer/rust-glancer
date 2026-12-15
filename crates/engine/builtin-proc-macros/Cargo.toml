@@ -16,10 +16,7 @@ pest_meta = { workspace = true, features = ["grammar-extras"] }
 proc-macro2.workspace = true
 quote.workspace = true
 rg_ir_model.workspace = true
-rg_macro_expand.workspace = true
 rg_std.workspace = true
-rg_syntax.workspace = true
-rg_tt.workspace = true
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 sha2.workspace = true

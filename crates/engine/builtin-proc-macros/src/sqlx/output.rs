@@ -1,38 +1,22 @@
-use std::{collections::HashSet, fmt::Write as _};
+use std::collections::HashSet;
 
-use quote::ToTokens as _;
-use rg_macro_expand::{ExpansionParseKind, ExpansionSyntax};
-use rg_syntax::{AstNode as _, Edition, ast};
-use rg_tt::Span;
+use proc_macro2::TokenStream;
+use quote::{ToTokens as _, quote};
 
 use super::{
     column::ColumnAlias,
     input::QueryResult,
     metadata::{Database, OfflineDescription},
 };
-use crate::{BuiltinError, builtin::generated_syntax};
 
 impl OfflineDescription {
-    pub(super) fn expand(
-        &self,
-        result: QueryResult,
-        site: Span,
-        position: ExpansionParseKind,
-    ) -> Result<ExpansionSyntax, BuiltinError> {
-        let generated = self.generate(result).ok_or(BuiltinError::Unsupported)?;
-        let expression = ast::Expr::parse(&generated, Edition::CURRENT)
-            .ok()
-            .map_err(|_| BuiltinError::Unsupported)?;
-        generated_syntax(expression.syntax(), site, position)
-    }
-
     /// Keep SQLx's query wrapper so that `.fetch_one(...).await?` produces the
     /// inferred row or scalar type and `fetch_optional` can wrap it in `Option`.
-    fn generate(&self, result: QueryResult) -> Option<String> {
+    pub(super) fn expand(&self, result: QueryResult) -> Option<TokenStream> {
         let (database, row) = match self.database {
-            Database::Sqlite => ("Sqlite", "sqlite::SqliteRow"),
-            Database::Postgres => ("Postgres", "postgres::PgRow"),
-            Database::MySql => ("MySql", "mysql::MySqlRow"),
+            Database::Sqlite => (quote!(Sqlite), quote!(sqlite::SqliteRow)),
+            Database::Postgres => (quote!(Postgres), quote!(postgres::PgRow)),
+            Database::MySql => (quote!(MySql), quote!(mysql::MySqlRow)),
         };
         let columns = &self.describe.columns;
         let nullable = &self.describe.nullable;
@@ -40,8 +24,8 @@ impl OfflineDescription {
             return None;
         }
         let (declarations, record) = match result {
-            QueryResult::Anonymous => (self.anonymous_record()?, "Record".to_owned()),
-            QueryResult::Named(record) => (String::new(), record.to_token_stream().to_string()),
+            QueryResult::Anonymous => (self.anonymous_record()?, quote!(Record)),
+            QueryResult::Named(record) => (TokenStream::new(), record.into_token_stream()),
             QueryResult::Scalar => {
                 let [column] = columns.as_slice() else {
                     return None;
@@ -51,35 +35,32 @@ impl OfflineDescription {
                     .map(|alias| alias.overrides)
                     .unwrap_or_default();
                 let ty = overrides.rust_type(self.database, column, nullable[0])?;
-                return Some(format!(
-                    "{{ ::sqlx::query_scalar::<::sqlx::{database}, {ty}>(\"\") }}"
-                ));
+                return Some(quote!({ ::sqlx::query_scalar::<::sqlx::#database, #ty>("") }));
             }
         };
         // A mapper returning the record gives `Map` its row type without needing to
         // decode values. This is also how SQLx uses a named row without `FromRow`.
-        Some(format!(
-            "{{ {declarations}
-                ::sqlx::query::<::sqlx::{database}>(\"\").try_map(
-                    |_: ::sqlx::{row}| -> ::sqlx::Result<{record}> {{
-                        ::core::unimplemented!()
-                    }},
-                )
-            }}"
-        ))
+        Some(quote!({
+            #declarations
+            ::sqlx::query::<::sqlx::#database>("").try_map(
+                |_: ::sqlx::#row| -> ::sqlx::Result<#record> {
+                    ::core::unimplemented!()
+                },
+            )
+        }))
     }
 
-    fn anonymous_record(&self) -> Option<String> {
-        let mut fields = String::new();
+    fn anonymous_record(&self) -> Option<TokenStream> {
+        let mut fields = TokenStream::new();
         let mut names = HashSet::new();
         for (column, &nullable) in self.describe.columns.iter().zip(&self.describe.nullable) {
-            let alias = ColumnAlias::parse(&column.name)?;
-            if !names.insert(alias.name.clone()) {
+            let ColumnAlias { name, overrides } = ColumnAlias::parse(&column.name)?;
+            if !names.insert(name.clone()) {
                 return None;
             }
-            let ty = alias.overrides.rust_type(self.database, column, nullable)?;
-            writeln!(fields, "{}: {ty},", alias.name).ok()?;
+            let ty = overrides.rust_type(self.database, column, nullable)?;
+            fields.extend(quote!(#name: #ty,));
         }
-        Some(format!("struct Record {{ {fields} }}"))
+        Some(quote!(struct Record { #fields }))
     }
 }

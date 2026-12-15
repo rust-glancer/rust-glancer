@@ -1,4 +1,5 @@
-use quote::ToTokens as _;
+use proc_macro2::TokenStream;
+use quote::{ToTokens as _, quote};
 use syn::{
     Ident, Token, Type,
     parse::{Parse, ParseStream},
@@ -35,14 +36,14 @@ impl ColumnOverride {
         database: Database,
         column: &Column,
         nullable: Option<bool>,
-    ) -> Option<String> {
+    ) -> Option<TokenStream> {
         let ty = match &self.ty {
             Some(Type::Infer(_)) => return None,
-            Some(ty) => ty.to_token_stream().to_string(),
-            None => database.rust_type(&column.type_info)?.to_owned(),
+            Some(ty) => ty.to_token_stream(),
+            None => database.rust_type(&column.type_info)?,
         };
         if self.nullable.or(nullable).unwrap_or(true) {
-            Some(format!("::core::option::Option<{ty}>"))
+            Some(quote!(::core::option::Option<#ty>))
         } else {
             Some(ty)
         }

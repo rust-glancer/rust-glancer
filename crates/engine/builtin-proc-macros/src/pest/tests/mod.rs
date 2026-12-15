@@ -1,8 +1,6 @@
 use std::{path::Path, sync::Arc};
 
 use quote::{ToTokens as _, quote};
-use rg_syntax::{AstNode as _, Edition, SourceFile};
-use rg_tt::{span::ExpanderInputSource, syntax_bridge::syntax_range_to_token_tree};
 use syn::{Item, ext::IdentExt as _};
 
 use super::expand;
@@ -14,17 +12,8 @@ fn parser_output(
     declaration: &str,
     read: impl FnMut(&Path) -> anyhow::Result<Option<Arc<str>>>,
 ) -> Result<syn::File, BuiltinError> {
-    let file = SourceFile::parse(declaration, Edition::CURRENT)
-        .ok()
-        .unwrap();
-    let node = file.syntax();
-    let source = ExpanderInputSource::new(0, 0, 0, Edition::CURRENT);
-    let site = source.span(node.text_range());
-    let input =
-        syntax_range_to_token_tree(node, node.text_range(), site, |range| source.span(range))
-            .expect("the parser declaration can be captured");
-    let output = expand(&input, site, Path::new(PACKAGE), read)?;
-    Ok(syn::parse_str(&output.parse.syntax_node().text().to_string()).unwrap())
+    let output = expand(declaration, Path::new(PACKAGE), read)?;
+    Ok(syn::parse2(output).unwrap())
 }
 
 #[test]

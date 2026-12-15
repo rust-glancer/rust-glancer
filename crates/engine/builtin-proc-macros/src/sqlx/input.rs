@@ -4,7 +4,6 @@ use std::{
 };
 
 use proc_macro2::TokenStream;
-use rg_tt::TopSubtree;
 use syn::{
     Ident, LitBool, LitStr, Token,
     parse::{Parse, ParseStream},
@@ -33,10 +32,6 @@ pub(super) struct Query {
 }
 
 impl Query {
-    pub(super) fn parse(input: &TopSubtree) -> Option<Self> {
-        syn::parse_str(&input.view().token_trees().to_string()).ok()
-    }
-
     /// SQLx resolves file paths from the calling package's manifest directory.
     pub(super) fn sql(
         &self,

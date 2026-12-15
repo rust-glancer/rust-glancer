@@ -202,18 +202,10 @@ impl ExpanderOutput {
         self,
         position: ExpansionParseKind,
     ) -> ExpanderOutput<Result<ExpanderResult<ExpansionSyntax>, ExpanderFailure>> {
-        let parse = |tokens, kind| {
-            // Both the rule and built-in generators bound their output before parsing.
-            let syntax = ExpansionOrigin::ProcExpander
-                .parse(tokens, kind)
-                .ok_or(ExpanderFailure::Unsupported)?;
-            if !syntax.parse.parse_errors().is_empty() {
-                return Err(ExpanderFailure::Syntax);
-            }
-            Ok(syntax)
-        };
         self.map_output(|output| match output {
-            ExpanderResult::Rust(tokens) => parse(tokens, position).map(ExpanderResult::Rust),
+            ExpanderResult::Rust(tokens) => {
+                Self::parse_tokens(tokens, position).map(ExpanderResult::Rust)
+            }
             // A call to a rule with `opaque(Row)` produces a value with type `Row`.
             // The value can also be used as a statement, as in `make_row!();`.
             ExpanderResult::Opaque(tokens)
@@ -222,11 +214,24 @@ impl ExpanderOutput {
                     ExpansionParseKind::Expr | ExpansionParseKind::Statements
                 ) =>
             {
-                parse(tokens, ExpansionParseKind::Type).map(ExpanderResult::Opaque)
+                Self::parse_tokens(tokens, ExpansionParseKind::Type).map(ExpanderResult::Opaque)
             }
             ExpanderResult::Opaque(_) => Err(ExpanderFailure::OpaquePosition),
             ExpanderResult::Unknown => Ok(ExpanderResult::Unknown),
         })
+    }
+
+    pub(crate) fn parse_tokens(
+        tokens: TopSubtree,
+        position: ExpansionParseKind,
+    ) -> Result<ExpansionSyntax, ExpanderFailure> {
+        let syntax = ExpansionOrigin::ProcExpander
+            .parse(tokens, position)
+            .ok_or(ExpanderFailure::Unsupported)?;
+        if !syntax.parse.parse_errors().is_empty() {
+            return Err(ExpanderFailure::Syntax);
+        }
+        Ok(syntax)
     }
 }
 
