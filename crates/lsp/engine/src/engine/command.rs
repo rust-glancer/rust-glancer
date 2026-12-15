@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 
 use gen_lsp_types::{
-    CodeAction, DocumentHighlight, DocumentSymbol, FoldingRange, Hover, InlayHint, Location,
+    CodeAction, DocumentHighlight, DocumentSymbol, FoldingRange, InlayHint, Location,
     PrepareRenameResult, Range, SemanticTokens, SignatureHelp, TextEdit, WorkspaceEdit,
     WorkspaceSymbol,
 };
@@ -11,8 +11,8 @@ use rg_lsp_proto::{
     CodeActionRequestContext, CompletionClientCapabilities, CompletionImport,
     CompletionImportCandidate, CompletionResult, DocumentPositionSnapshot, DocumentRangeSnapshot,
     DocumentSnapshot, EditorDocumentSnapshot, EditorSnapshot, FoldingClientCapabilities,
-    InlayHintsConfig, OpenDocumentsRevision, ProjectInitialization, QueryError, QueryValue,
-    SignatureHelpClientCapabilities,
+    HoverNavigation, HoverResult, InlayHintsConfig, OpenDocumentsRevision, ProjectInitialization,
+    QueryError, QueryValue, SignatureHelpClientCapabilities,
 };
 use rg_project::SavedFileChange;
 use tokio::sync::oneshot;
@@ -82,7 +82,8 @@ pub(crate) enum EngineCommand {
     },
     Hover {
         input: DocumentPositionSnapshot,
-        respond_to: QueryResponder<Option<Hover>>,
+        navigation: HoverNavigation,
+        respond_to: QueryResponder<Option<HoverResult>>,
     },
     SignatureHelp {
         input: DocumentPositionSnapshot,

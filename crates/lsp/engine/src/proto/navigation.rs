@@ -1,4 +1,4 @@
-use gen_lsp_types::Location;
+use gen_lsp_types::{Location, Range};
 use rg_analysis::NavigationTarget;
 use rg_ir_model::{FileId, Span};
 use rg_lsp_proto::{EditorSnapshot, path_to_file_uri};
@@ -39,9 +39,16 @@ impl<'editor, 'project> SourceLocations<'editor, 'project> {
             return Ok(None);
         };
         let range = match span {
-            Some(span) => position::range(self.snapshot.sources().line_index(file)?, span),
+            Some(span) => self.range(file, span)?,
             None => position::zero_range(),
         };
         Ok(Some(Location { uri, range }))
+    }
+
+    pub(crate) fn range(&self, file: FileId, span: Span) -> anyhow::Result<Range> {
+        Ok(position::range(
+            self.snapshot.sources().line_index(file)?,
+            span,
+        ))
     }
 }

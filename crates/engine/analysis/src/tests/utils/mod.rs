@@ -751,7 +751,7 @@ impl AnalysisQuerySnapshot<'_, '_> {
                 self.render_hover(
                     self.db
                         .analysis()
-                        .hover(target, file_id, offset)
+                        .hover(target, file_id, offset, true)
                         .expect("fixture hover query should resolve"),
                     file_id,
                     &mut dump,

@@ -10,9 +10,9 @@ use rg_lsp_proto::{
     CodeActionRequestContext, CompletionCandidate, CompletionClientCapabilities, CompletionImport,
     CompletionImportCandidate, CompletionImportData, CompletionResult, DocumentPositionSnapshot,
     DocumentRangeSnapshot, DocumentSnapshot, EditorDocumentSnapshot, EditorSnapshot, EngineConfig,
-    EngineResult, EngineService, EngineServiceClient, FoldingClientCapabilities,
-    OpenDocumentsRevision, ProjectInitialization, QueryError, QueryScope, QueryValue, SaveProposal,
-    SavedProjectChanges, SignatureHelpClientCapabilities, path_to_file_uri,
+    EngineResult, EngineService, EngineServiceClient, FoldingClientCapabilities, HoverNavigation,
+    HoverResult, OpenDocumentsRevision, ProjectInitialization, QueryError, QueryScope, QueryValue,
+    SaveProposal, SavedProjectChanges, SignatureHelpClientCapabilities, path_to_file_uri,
 };
 use rg_std::NormalizedPathBuf;
 use tarpc::{
@@ -26,19 +26,20 @@ use tokio::{
     task::JoinHandle,
 };
 use tower_lsp_server::{
-    LanguageServer, LspService, Server,
+    LanguageServer, Server,
     gen_lsp_types::{
         CodeAction, CompletionItem, CompletionItemKind, CompletionItemTextEdit, CompletionParams,
         CompletionResponse, DidChangeTextDocumentParams, DidOpenTextDocumentParams,
-        DocumentHighlight, DocumentSymbol, FoldingRange, Hover, InitializeParams, InitializeResult,
-        InitializedParams, InlayHint, InlayHintKind, InlayHintParams, Label, Location, Position,
-        PrepareRenameResult, Range, SemanticTokens, SignatureHelp, TextEdit, Uri, WorkspaceEdit,
-        WorkspaceSymbol,
+        DocumentHighlight, DocumentSymbol, FoldingRange, HoverParams, InitializeParams,
+        InitializeResult, InitializedParams, InlayHint, InlayHintKind, InlayHintParams, Label,
+        Location, Position, PrepareRenameResult, Range, SemanticTokens, SignatureHelp, TextEdit,
+        Uri, WorkspaceEdit, WorkspaceSymbol,
     },
     jsonrpc::Result as LspResult,
 };
 
 use crate::{
+    backend::HoverServer,
     completion_scheduler::CompletionScheduler,
     engine_client::EngineClient,
     engine_registry::OpenDocumentRoute,
@@ -53,6 +54,29 @@ use crate::{
 };
 
 const TEST_TIMEOUT: Duration = Duration::from_secs(2);
+
+#[tokio::test(flavor = "current_thread")]
+async fn hover_actions_survive_the_standard_hover_route() {
+    let mut lsp =
+        EditorLspFixture::open("struct Item; fn demo(value: Item) { let _ = val|ue; }").await;
+    let id = lsp.next_id();
+    lsp.send(serde_json::json!({
+        "jsonrpc": "2.0",
+        "id": id,
+        "method": "textDocument/hover",
+        "params": {"textDocument": {"uri": lsp.uri}, "position": lsp.cursor}
+    }))
+    .await;
+    let response = lsp.receive().await;
+    assert_eq!(response["id"], id);
+    assert_eq!(response["result"]["contents"]["value"], "value: Item");
+    let command = &response["result"]["actions"][0]["commands"][0];
+    assert_eq!(command["command"], "rust-analyzer.gotoLocation");
+    assert_eq!(command["tooltip"], "app::Item");
+    assert_eq!(command["arguments"][0]["uri"], lsp.uri.as_str());
+    assert_eq!(command["arguments"][0]["range"]["start"]["character"], 7);
+    lsp.shutdown().await;
+}
 
 #[tokio::test(flavor = "current_thread")]
 async fn overtaken_inlay_result_retries_the_same_request_with_the_original_coverage() {
@@ -238,7 +262,7 @@ impl EditorLspFixture {
         let scheduler = CompletionScheduler::default();
         let opened = Arc::new(Notify::new());
         let changed = Arc::new(Notify::new());
-        let (service, socket) = LspService::new({
+        let (service, socket) = crate::stdio::build_service({
             let engine_client = engine_client.clone();
             let opened = Arc::clone(&opened);
             let changed = Arc::clone(&changed);
@@ -246,6 +270,7 @@ impl EditorLspFixture {
                 engine_client,
                 opened,
                 changed,
+                hover_navigation: std::sync::OnceLock::new(),
             }
         });
         let service = EditorIngress::new(
@@ -285,7 +310,12 @@ impl EditorLspFixture {
                 "id": 1,
                 "method": "initialize",
                 "params": {
-                    "capabilities": {},
+                    "capabilities": {
+                        "experimental": {
+                            "hoverActions": true,
+                            "commands": {"commands": ["rust-analyzer.gotoLocation"]}
+                        }
+                    },
                     "rootUri": workspace_uri.as_str(),
                     "workspaceFolders": [{ "uri": workspace_uri.as_str(), "name": "workspace" }]
                 }
@@ -664,10 +694,27 @@ struct RawEditorBackend {
     engine_client: EngineClient,
     opened: Arc<Notify>,
     changed: Arc<Notify>,
+    hover_navigation: std::sync::OnceLock<HoverNavigation>,
+}
+
+impl HoverServer for RawEditorBackend {
+    async fn hover_with_actions(&self, params: HoverParams) -> LspResult<Option<HoverResult>> {
+        let captured = ingress::document_request()
+            .expect("hover should run inside ordered ingress")
+            .map_err(|unavailable| methods::temporarily_unavailable(unavailable.reason()))?;
+        let context = DocumentMethodContext::new(self.engine_client.clone(), captured);
+        let navigation = *self.hover_navigation.get().expect("initialized client");
+        methods::text_document::hover::hover(context, params, navigation).await
+    }
 }
 
 impl LanguageServer for RawEditorBackend {
-    async fn initialize(&self, _: InitializeParams) -> LspResult<InitializeResult> {
+    async fn initialize(&self, params: InitializeParams) -> LspResult<InitializeResult> {
+        let capabilities =
+            rg_lsp_proto::ClientCapabilities::from_lsp_client_capabilities(&params.capabilities);
+        self.hover_navigation
+            .set(capabilities.hover_navigation)
+            .expect("initialize once");
         Ok(methods::initialize())
     }
 
@@ -908,9 +955,32 @@ impl EngineService for GatedEditorEngine {
     async fn hover(
         self,
         _: context::Context,
-        _: DocumentPositionSnapshot,
-    ) -> Result<QueryValue<Option<Hover>>, QueryError> {
-        panic!("test engine only supports editor query scenarios")
+        input: DocumentPositionSnapshot,
+        navigation: HoverNavigation,
+    ) -> Result<QueryValue<Option<HoverResult>>, QueryError> {
+        assert_eq!(navigation, HoverNavigation::Location);
+        let location = Location::new(
+            path_to_file_uri(input.document().path()).expect("file URI"),
+            Range::new(Position::new(0, 7), Position::new(0, 11)),
+        );
+        let hover = serde_json::from_value(serde_json::json!({
+            "contents": {"kind": "markdown", "value": "value: Item"},
+            "actions": [{
+                "title": "Go to ",
+                "commands": [{
+                    "title": "Item",
+                    "tooltip": "app::Item",
+                    "command": "rust-analyzer.gotoLocation",
+                    "arguments": [location]
+                }]
+            }]
+        }))
+        .expect("extended hover");
+        let scope = QueryScope::Editor {
+            target: Some(input.document().target().clone()),
+            open_documents_revision: input.snapshot().editor().revision(),
+        };
+        Ok(QueryValue::new(Some(hover), scope))
     }
 
     async fn signature_help(

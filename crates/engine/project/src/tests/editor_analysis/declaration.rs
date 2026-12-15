@@ -111,7 +111,7 @@ impl<Local> Service<Local> for Wor$header$ker<Local> {
                     if matches!(marker, "header" | "signature" | "receiver") {
                         assert!(
                             analysis
-                                .hover(crate_ref, file, offset)
+                                .hover(crate_ref, file, offset, false)
                                 .expect("hover should resolve")
                                 .is_some()
                         );

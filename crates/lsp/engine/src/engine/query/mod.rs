@@ -13,8 +13,8 @@ use std::{sync::Arc, time::Instant};
 
 use anyhow::Context as _;
 use gen_lsp_types::{
-    CodeAction, DocumentSymbol, FoldingRange, Hover, InlayHint, Position, Range, SignatureHelp,
-    TextEdit, WorkspaceSymbol,
+    CodeAction, DocumentSymbol, FoldingRange, InlayHint, Position, Range, SignatureHelp, TextEdit,
+    WorkspaceSymbol,
 };
 use rg_analysis::{
     Analysis, CodeActionKinds, CodeActionQuery, CodeActionTrigger,
@@ -26,7 +26,8 @@ use rg_lsp_proto::{
     CodeActionRequestContext, CodeActionRequestTrigger, CompletionClientCapabilities,
     CompletionImport, CompletionImportCandidate, CompletionImportSite, CompletionResult,
     DocumentPositionSnapshot, DocumentRangeSnapshot, DocumentSnapshot, EditorDocumentSnapshot,
-    EditorSnapshot, FoldingClientCapabilities, SignatureHelpClientCapabilities,
+    EditorSnapshot, FoldingClientCapabilities, HoverNavigation, HoverResult,
+    SignatureHelpClientCapabilities,
 };
 use rg_parse::{LineIndex, parse_source_file};
 use rg_project::{FileContext, ProjectSnapshot};
@@ -364,8 +365,9 @@ impl<'a> QueryRunner<'a> {
     pub(super) fn hover(
         &mut self,
         input: DocumentPositionSnapshot,
+        navigation: HoverNavigation,
         cancellation: &QueryCancellation<'_>,
-    ) -> anyhow::Result<Option<Hover>> {
+    ) -> anyhow::Result<Option<HoverResult>> {
         let document = input.document();
         let position = input.position();
         let path = document.source_path().to_path_buf();
@@ -385,13 +387,22 @@ impl<'a> QueryRunner<'a> {
                     SourceLocations::new(current.snapshot, input.snapshot().editor());
                 let hover = if let Some(info) = current
                     .analysis
-                    .hover(target.crate_ref, target.file, current.selection.start)
+                    .hover(
+                        target.crate_ref,
+                        target.file,
+                        current.selection.start,
+                        navigation != HoverNavigation::Disabled,
+                    )
                     .context("compute hover")?
                 {
-                    hover::hover(info, current.line_index, |destination| {
-                        destinations.for_target(destination)
-                    })
-                    .context("render hover documentation")?
+                    hover::hover(
+                        info,
+                        current.line_index,
+                        &destinations,
+                        navigation,
+                        cancellation,
+                    )
+                    .context("render hover")?
                 } else {
                     None
                 };

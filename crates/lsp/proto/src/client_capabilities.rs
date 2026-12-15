@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     CodeActionClientCapabilities, CompletionClientCapabilities, FoldingClientCapabilities,
-    SignatureHelpClientCapabilities,
+    HoverNavigation, SignatureHelpClientCapabilities,
 };
 
 /// Client features that engine requests need after LSP initialization.
@@ -10,6 +10,7 @@ use crate::{
 pub struct ClientCapabilities {
     pub code_action: CodeActionClientCapabilities,
     pub completion: CompletionClientCapabilities,
+    pub hover_navigation: HoverNavigation,
     pub signature_help: SignatureHelpClientCapabilities,
     /// Workspace edits may use versioned `documentChanges`.
     pub versioned_document_edits: bool,
@@ -32,6 +33,7 @@ impl ClientCapabilities {
                 .unwrap_or(false),
             code_action: CodeActionClientCapabilities::from_lsp_client_capabilities(capabilities),
             completion: CompletionClientCapabilities::from_lsp_client_capabilities(capabilities),
+            hover_navigation: HoverNavigation::from_lsp_client_capabilities(capabilities),
             signature_help: SignatureHelpClientCapabilities::from_lsp_client_capabilities(
                 capabilities,
             ),

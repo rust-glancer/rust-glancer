@@ -7,13 +7,13 @@ use std::{
 };
 
 use divan::{Bencher, black_box};
-use gen_lsp_types::{CompletionItem, Hover, InlayHint, Location, Position, Range};
+use gen_lsp_types::{CompletionItem, InlayHint, Location, Position, Range};
 use rg_lsp_engine::{MemoryControl, Service, ServiceNotificationsSink};
 use rg_lsp_proto::{
     AnalysisConfig, CompletionClientCapabilities, DocumentPositionSnapshot, DocumentRevision,
     DocumentSnapshot, EditorDocumentSnapshot, EditorSnapshot, EngineConfig, EngineService,
-    OpenDocumentSession, OpenDocumentsRevision, ServiceNotification, SysrootDiscovery,
-    TargetDocumentRevision,
+    HoverNavigation, HoverResult, OpenDocumentSession, OpenDocumentsRevision, ServiceNotification,
+    SysrootDiscovery, TargetDocumentRevision,
 };
 use rg_parse::LineIndex;
 use tarpc::context;
@@ -234,11 +234,15 @@ impl PreparedEngine {
             .insert(self.workspace_root.join(relative_path), (version, text));
     }
 
-    fn hover(&self, relative_path: &str, position: Position) -> Option<Hover> {
+    fn hover(&self, relative_path: &str, position: Position) -> Option<HoverResult> {
         let input = self.position_snapshot(relative_path, position);
         let outcome = self
             .runtime
-            .block_on(self.service.clone().hover(context::current(), input))
+            .block_on(self.service.clone().hover(
+                context::current(),
+                input,
+                HoverNavigation::Disabled,
+            ))
             .expect("query benchmark hover should succeed");
         outcome.into_value()
     }

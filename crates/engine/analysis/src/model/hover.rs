@@ -10,6 +10,16 @@ use super::NavigationTarget;
 pub struct HoverInfo {
     pub range: Option<Span>,
     pub blocks: Vec<HoverBlock>,
+    pub type_targets: Vec<HoverTypeTarget>,
+}
+
+/// A type named by the hovered value, with both its name and declaration spans.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HoverTypeTarget {
+    pub target: NavigationTarget,
+    /// Qualified Rust name, or just the item name for a body-local declaration.
+    pub path: String,
+    pub full_span: Span,
 }
 
 /// One independently rendered hover section.

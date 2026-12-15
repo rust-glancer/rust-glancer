@@ -255,7 +255,11 @@ impl EngineDispatcher {
                         |runner, cancellation| runner.document_highlight(input, cancellation),
                     );
                 }
-                EngineCommand::Hover { input, respond_to } => {
+                EngineCommand::Hover {
+                    input,
+                    navigation,
+                    respond_to,
+                } => {
                     tracing::trace!(
                         path = %input.document().path().display(),
                         line = input.position().line,
@@ -267,7 +271,7 @@ impl EngineDispatcher {
                         context,
                         respond_to,
                         cancellation,
-                        |runner, cancellation| runner.hover(input, cancellation),
+                        |runner, cancellation| runner.hover(input, navigation, cancellation),
                     );
                 }
                 EngineCommand::SignatureHelp {

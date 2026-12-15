@@ -22,7 +22,7 @@ pub use self::{
     },
     folding::{Fold, FoldKind},
     highlight::{Highlight, HighlightKind},
-    hover::{DocumentationLink, HoverBlock, HoverInfo},
+    hover::{DocumentationLink, HoverBlock, HoverInfo, HoverTypeTarget},
     inlay_hints::{InlayHint, InlayHintKind, InlayHintPosition},
     navigation::{NavigationTarget, NavigationTargetKind},
     references::ReferenceLocation,

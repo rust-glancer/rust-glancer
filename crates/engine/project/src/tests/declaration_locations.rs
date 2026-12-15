@@ -44,7 +44,7 @@ pub fn later() -> u8 { 2 }
                 .expect("local type");
             assert_eq!(ty.primitive(), Some(PrimitiveTy::UnsignedInt(expected)));
             let hover = analysis
-                .hover(context.crate_ref, context.file, offset)
+                .hover(context.crate_ref, context.file, offset, false)
                 .expect("local hover")
                 .expect("hover result");
             assert!(hover.blocks.iter().any(|block| {
@@ -269,7 +269,7 @@ pub fn cloned(value: Model) { let copy = value.clone(); let _ = copy; }
                 })
             );
             let hover = analysis
-                .hover(model.crate_ref, model.file, type_argument)
+                .hover(model.crate_ref, model.file, type_argument, false)
                 .expect("generated tuple type hover")
                 .expect("type hover");
             assert!(
@@ -293,6 +293,7 @@ pub fn cloned(value: Model) { let copy = value.clone(); let _ = copy; }
                     model.crate_ref,
                     model.file,
                     text.find("copy;").expect("derived result") as u32,
+                    false,
                 )
                 .expect("derived hover")
                 .expect("copy hover");

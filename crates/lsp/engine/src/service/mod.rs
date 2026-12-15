@@ -11,7 +11,7 @@ use std::{ffi::OsStr, path::PathBuf, sync::Arc};
 
 use anyhow::Context as _;
 use gen_lsp_types::{
-    CodeAction, DocumentHighlight, DocumentSymbol, FoldingRange, Hover, InlayHint, Location,
+    CodeAction, DocumentHighlight, DocumentSymbol, FoldingRange, InlayHint, Location,
     PrepareRenameResult, Range, SemanticTokens, SignatureHelp, TextEdit, WorkspaceEdit,
     WorkspaceSymbol,
 };
@@ -19,9 +19,9 @@ use rg_lsp_proto::{
     CodeActionRequestContext, CompletionClientCapabilities, CompletionImport,
     CompletionImportCandidate, CompletionResult, DocumentPositionSnapshot, DocumentRangeSnapshot,
     DocumentSnapshot, EditorDocumentSnapshot, EditorSnapshot, EngineConfig, EngineError,
-    EngineResult, EngineService, FoldingClientCapabilities, OpenDocumentsRevision,
-    ProjectInitialization, QueryError, QueryValue, SaveProposal, SavedProjectChanges,
-    SignatureHelpClientCapabilities,
+    EngineResult, EngineService, FoldingClientCapabilities, HoverNavigation, HoverResult,
+    OpenDocumentsRevision, ProjectInitialization, QueryError, QueryValue, SaveProposal,
+    SavedProjectChanges, SignatureHelpClientCapabilities,
 };
 use rg_project::SavedFileChange;
 use rg_source::CapturedSource;
@@ -278,9 +278,14 @@ impl EngineService for Service {
         self,
         _: context::Context,
         input: DocumentPositionSnapshot,
-    ) -> Result<QueryValue<Option<Hover>>, QueryError> {
+        navigation: HoverNavigation,
+    ) -> Result<QueryValue<Option<HoverResult>>, QueryError> {
         self.engine
-            .query(|respond_to| EngineCommand::Hover { input, respond_to })
+            .query(|respond_to| EngineCommand::Hover {
+                input,
+                navigation,
+                respond_to,
+            })
             .await
     }
 
