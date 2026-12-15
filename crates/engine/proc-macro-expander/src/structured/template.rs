@@ -1,4 +1,4 @@
-//! Output templates for structured arms. The same substitution syntax can build
+//! Output templates for expander rules. The same substitution syntax can build
 //! generated Rust or describe a captured token in a `reads` clause.
 
 use std::{mem, rc::Rc};
@@ -138,7 +138,6 @@ impl Repeat {
 enum Part {
     Literal(TopSubtree),
     Group(DelimiterKind, Template, Span),
-    Variable(Projection),
     Projection(Projection),
     Block(Box<Block>),
     Repeat(Repeat),
@@ -240,7 +239,7 @@ impl Template {
                             literal.extend([TokenTree::Ident(value)]);
                             continue;
                         }
-                        Part::Variable(Projection::binding(name.to_string()))
+                        Part::Projection(Projection::binding(name.to_string()))
                     }
                     Some(TokenTree::Group(g)) if g.delimiter() == ProcDelimiter::Brace => {
                         Part::substitution(g.stream(), context, reads)?
@@ -300,21 +299,10 @@ impl Template {
         matches!(&*self.0, [Part::Literal(_)])
     }
 
-    pub(super) fn direct(&self) -> bool {
-        self.0.iter().all(|part| match part {
-            Part::Literal(_) | Part::Variable(_) | Part::DollarCrate(_) => true,
-            Part::Group(_, body, _) | Part::Read(_, body, _) => body.direct(),
-            Part::Repeat(repeat) => repeat.body.direct(),
-            _ => false,
-        })
-    }
-
     pub(super) fn check(&mut self, scope: &mut Scope) -> Result<()> {
         for part in &mut self.0 {
             match part {
-                Part::Variable(path) | Part::Projection(path) => {
-                    path.check(scope)?.require_tokens()?
-                }
+                Part::Projection(path) => path.check(scope)?.require_tokens()?,
                 Part::Read(_, template, _) | Part::Group(_, template, _) => {
                     template.check(scope)?
                 }
@@ -359,7 +347,7 @@ impl Template {
             doc.call.spend(1)?;
             match part {
                 Part::Literal(tokens) => doc.call.append(output, tokens)?,
-                Part::Variable(path) | Part::Projection(path) => {
+                Part::Projection(path) => {
                     let Some(tokens) = path.get(doc, bindings)?.tokens(doc)? else {
                         return Ok(false);
                     };

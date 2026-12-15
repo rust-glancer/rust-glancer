@@ -1,7 +1,7 @@
 //! Token conversion between the rule parser and the Rust macro matcher.
 //! The matcher uses Rust Glancer's token trees for both the pattern and its input.
 
-use anyhow::{Context as _, Result};
+use anyhow::Result;
 use proc_macro2::{Delimiter as ProcDelimiter, Spacing as ProcSpacing, TokenStream, TokenTree};
 use rg_macro_expand::expander_limits::{MAX_DEPTH, MAX_TOKENS};
 use rg_text::RustEdition;
@@ -9,8 +9,7 @@ use rg_tt::{
     Edition, Span, TokenOrigins, TopSubtree,
     syntax_bridge::SpanFactory,
     tt::{
-        Delimiter, DelimiterKind, Ident, Leaf, Punct, Spacing, TopSubtreeBuilder, iter::TtIter,
-        token_to_literal,
+        Delimiter, DelimiterKind, Ident, Leaf, Punct, Spacing, TopSubtreeBuilder, token_to_literal,
     },
 };
 
@@ -92,18 +91,6 @@ pub(crate) fn token_tree(stream: TokenStream, span: Span) -> Result<TopSubtree> 
     let mut remaining = MAX_TOKENS;
     append(&mut builder, stream, 0, &mut remaining, span)?;
     Ok(builder.build())
-}
-
-/// A Rust template emits `{output} {reads}` in one pass. Unwrap one of the two groups.
-pub(crate) fn take_group(input: &mut TtIter<'_>) -> Result<TopSubtree> {
-    let (group, contents) = input
-        .expect_subtree()
-        .ok()
-        .context("expected expander result group")?;
-    Ok(TopSubtree::from_token_trees(
-        Delimiter::invisible_spanned(group.delimiter.open),
-        contents.remaining(),
-    ))
 }
 
 pub(crate) fn delimiter_kind(delimiter: ProcDelimiter) -> DelimiterKind {

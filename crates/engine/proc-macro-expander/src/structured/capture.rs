@@ -18,42 +18,13 @@ use crate::{
 };
 
 #[derive(Default)]
-pub(super) struct Matcher {
-    pub(super) pattern: TokenStream,
-    pub(super) fields: Fields,
+struct Matcher {
+    fields: Fields,
     path: Vec<MatcherGroup>,
     next_group: usize,
-    pub(super) has_tail: bool,
 }
 
 impl Matcher {
-    pub(super) fn parse(tokens: TokenStream) -> Result<Self> {
-        let mut matcher = Self::default();
-        matcher.pattern = matcher.lower(tokens, true)?;
-        Ok(matcher)
-    }
-
-    /// At the top level of an entry, a `:tokens` capture would swallow
-    /// the separator and all subsequent entries.
-    pub(super) fn entry(tokens: TokenStream, span: Span) -> Result<CapturePattern> {
-        let mut matcher = Self::default();
-        matcher.pattern = matcher.lower(tokens, false)?;
-        matcher.compile(span)
-    }
-
-    pub(super) fn compile(self, span: Span) -> Result<CapturePattern> {
-        let mut input = self.pattern.clone().into_iter();
-        let literal = match (input.next(), input.next()) {
-            (Some(TokenTree::Ident(id)), None) => Some(id.to_string()),
-            _ => None,
-        };
-        Ok(CapturePattern {
-            literal,
-            matcher: ExpanderMatcher::compile(&tokens::token_tree(self.pattern, span)?)?,
-            fields: self.fields,
-        })
-    }
-
     /// Preserve the Rust pattern. The one extra fragment, `$args:tokens`,
     /// consumes the rest of its group and produces a single token sequence.
     fn lower(&mut self, stream: TokenStream, can_take_rest: bool) -> Result<TokenStream> {
@@ -75,7 +46,6 @@ impl Matcher {
                                 can_take_rest && input.len() == 0,
                                 "tokens capture {name} must end its group"
                             );
-                            self.has_tail = true;
                             pattern.extend(quote!($( $ #name : tt )*));
                         } else {
                             pattern.extend(quote!($ #name #colon #fragment));
@@ -149,7 +119,28 @@ impl CapturePattern {
     }
 
     pub(super) fn compile(pattern: TokenStream, span: Span) -> Result<Self> {
-        Matcher::parse(pattern)?.compile(span)
+        Self::compile_pattern(pattern, span, true)
+    }
+
+    /// At the top level of an entry, a `:tokens` capture would swallow
+    /// the separator and all subsequent entries.
+    pub(super) fn entry(pattern: TokenStream, span: Span) -> Result<Self> {
+        Self::compile_pattern(pattern, span, false)
+    }
+
+    fn compile_pattern(pattern: TokenStream, span: Span, can_take_rest: bool) -> Result<Self> {
+        let mut matcher = Matcher::default();
+        let pattern = matcher.lower(pattern, can_take_rest)?;
+        let mut input = pattern.clone().into_iter();
+        let literal = match (input.next(), input.next()) {
+            (Some(TokenTree::Ident(id)), None) => Some(id.to_string()),
+            _ => None,
+        };
+        Ok(Self {
+            literal,
+            matcher: ExpanderMatcher::compile(&tokens::token_tree(pattern, span)?)?,
+            fields: matcher.fields,
+        })
     }
 
     pub(super) fn captures(

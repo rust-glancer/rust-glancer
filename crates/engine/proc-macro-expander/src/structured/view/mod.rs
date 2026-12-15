@@ -20,7 +20,7 @@ use rg_tt::{
 };
 
 use super::{Selection, Value};
-use crate::expander::Invocation;
+use crate::{ExpanderInput, expander::Invocation};
 
 mod functions;
 mod generics;
@@ -55,8 +55,12 @@ impl<'a> Document<'a> {
 
     /// Ordinary token patterns never need this parse. Multiple owner patterns
     /// can inspect the same declaration before an arm matches.
-    pub(super) fn owner(&self, tokens: &TopSubtree) -> Result<&ast::Item> {
+    pub(super) fn owner(&self) -> Result<&ast::Item> {
         if self.owner.get().is_none() {
+            let tokens = match self.call.input {
+                ExpanderInput::Derive(owner) | ExpanderInput::Attribute { owner, .. } => owner,
+                ExpanderInput::Function(_) => anyhow::bail!("expected item"),
+            };
             let (parse, origins) =
                 ExpansionSyntax::parse_token_tree(tokens, ExpansionParseKind::Items);
             let items =

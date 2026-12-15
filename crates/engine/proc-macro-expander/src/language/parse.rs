@@ -11,7 +11,7 @@ use syn::{
 };
 
 use super::{ArmOutputKind, RuleContext};
-use crate::{AttributeEffect, structured::StructuredOutput};
+use crate::{AttributeEffect, structured::ArmOutput};
 
 mod kw {
     syn::custom_keyword!(attr);
@@ -23,16 +23,11 @@ mod kw {
     syn::custom_keyword!(opaque);
 }
 
-pub(super) enum ParsedOutput {
-    Template(ArmOutputKind, TokenStream),
-    Conditional(StructuredOutput),
-}
-
 pub(super) struct ParsedArm {
     pub(super) style: ProcMacroKind,
     pub(super) arguments: Option<TokenStream>,
     pub(super) pattern: TokenStream,
-    pub(super) output: ParsedOutput,
+    pub(super) output: ArmOutput,
     pub(super) reads: TokenStream,
 }
 
@@ -70,29 +65,25 @@ impl ParsedArm {
         };
 
         input.parse::<Token![=>]>()?;
-        let output = if style == ProcMacroKind::Attribute && input.peek(Token![match]) {
-            ParsedOutput::Conditional(StructuredOutput::parse(
-                input,
-                context,
-                Self::attribute_output,
-            )?)
-        } else if style == ProcMacroKind::Attribute {
-            let (effect, tokens) = Self::attribute_output(input)?;
-            ParsedOutput::Template(ArmOutputKind::Attribute(effect), tokens)
-        } else if input.peek(Brace) {
-            ParsedOutput::Template(ArmOutputKind::Rust, group(input, Delimiter::Brace)?)
-        } else if style == ProcMacroKind::FunctionLike && input.peek(kw::unknown) {
-            input.parse::<kw::unknown>()?;
-            ParsedOutput::Template(ArmOutputKind::Unknown, TokenStream::new())
-        } else if style == ProcMacroKind::FunctionLike && input.peek(kw::opaque) {
-            input.parse::<kw::opaque>()?;
-            let ty = group(input, Delimiter::Parenthesis)?;
-            if ty.is_empty() {
-                return Err(input.error("opaque output needs a type"));
-            }
-            ParsedOutput::Template(ArmOutputKind::Opaque, ty)
+        let output = if style == ProcMacroKind::Attribute {
+            ArmOutput::attribute(input, context, Self::attribute_output)?
         } else {
-            return Err(input.error("expected an output template"));
+            let (kind, tokens) = if input.peek(Brace) {
+                (ArmOutputKind::Rust, group(input, Delimiter::Brace)?)
+            } else if style == ProcMacroKind::FunctionLike && input.peek(kw::unknown) {
+                input.parse::<kw::unknown>()?;
+                (ArmOutputKind::Unknown, TokenStream::new())
+            } else if style == ProcMacroKind::FunctionLike && input.peek(kw::opaque) {
+                input.parse::<kw::opaque>()?;
+                let ty = group(input, Delimiter::Parenthesis)?;
+                if ty.is_empty() {
+                    return Err(input.error("opaque output needs a type"));
+                }
+                (ArmOutputKind::Opaque, ty)
+            } else {
+                return Err(input.error("expected an output template"));
+            };
+            ArmOutput::template(kind, tokens, context).map_err(|e| input.error(e))?
         };
         let reads = if input.peek(kw::reads) {
             input.parse::<kw::reads>()?;

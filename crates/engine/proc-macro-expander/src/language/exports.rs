@@ -5,7 +5,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use proc_macro2::{Group, Ident, TokenStream, TokenTree};
-use rg_macro_expand::ExpanderRule;
+use rg_macro_expand::ExpanderMatcher;
 use rg_tt::Span;
 use syn::{Token, ext::IdentExt as _, parse::ParseStream, token::Paren};
 
@@ -100,10 +100,6 @@ pub(crate) struct RuleContext<'a> {
 }
 
 impl RuleContext<'_> {
-    pub(crate) fn has_parameters(self) -> bool {
-        !self.parameters.is_empty()
-    }
-
     pub(crate) fn parameter(self, name: &Ident) -> Option<Ident> {
         if self.parameters.is_empty() {
             return None;
@@ -171,6 +167,6 @@ impl RuleContext<'_> {
     fn is_fragment(self, name: &str) -> bool {
         name == "tokens"
             || OwnerShape::parse(name).is_some()
-            || ExpanderRule::is_fragment(name, self.span)
+            || ExpanderMatcher::is_fragment(name, self.span)
     }
 }

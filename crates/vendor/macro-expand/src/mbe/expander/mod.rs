@@ -20,27 +20,7 @@ use super::{
     Transcription, parser::MetaVarKind,
 };
 
-/// An expander tries its next arm only on a complete matcher miss. Once an input matches,
-/// an invalid template discards that invocation.
-pub(crate) fn expand_expander_rule(
-    rule: &Rule,
-    args: &tt::TopSubtree,
-    site: Span,
-    budget: &mut usize,
-) -> Result<Option<Transcription>, ExpandError> {
-    let Some(bindings) =
-        Bindings::match_strict(&rule.lhs, &mut MatcherInput::new(args), None, budget)?
-    else {
-        return Ok(None);
-    };
-    let result = transcriber::transcribe(&rule.rhs, &bindings, |_| {}, site, budget);
-    match result.err {
-        Some(error) => Err(error),
-        None => Ok(Some(result.value)),
-    }
-}
-
-pub(crate) fn expand_rules(
+pub(super) fn expand_rules(
     rules: &[Rule],
     input: &tt::TopSubtree,
     marker: impl Fn(&mut Span) + Copy,

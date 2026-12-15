@@ -9,14 +9,13 @@ use std::collections::BTreeMap;
 
 use anyhow::Result;
 use proc_macro2::TokenStream;
-use rg_macro_expand::ExpanderRule;
 use rg_syntax::{AstNode as _, ast};
 use rg_tt::TopSubtree;
 use syn::parse::ParseStream;
 
 pub(crate) use self::view::Document;
 use self::{
-    capture::{CapturePattern, Matcher},
+    capture::CapturePattern,
     choice::Choice,
     scope::{Scope, Shape},
     template::{RenderMode, Template},
@@ -26,8 +25,7 @@ use self::{
 use crate::{
     AttributeEffect, ExpanderInput,
     descriptions::DescriptionNames,
-    language::{Arm, ArmOutputKind, RuleContext},
-    tokens,
+    language::{ArmOutputKind, RuleContext},
 };
 
 mod block;
@@ -109,7 +107,7 @@ impl<T> Selection<T> {
     }
 }
 
-/// The kind of item a structured arm accepts. For example, `$s:named_struct`
+/// The kind of item an arm accepts. For example, `$s:named_struct`
 /// lets its template use field names. A tuple struct can match a different arm.
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum OwnerShape {
@@ -161,28 +159,22 @@ impl OwnerShape {
 
 /// An attribute can choose the effect on its owner once, before rendering
 /// any siblings. Reads belong to the whole arm and use its original bindings.
-pub(crate) struct StructuredOutput {
+pub(crate) struct ArmOutput {
     choice: Choice<(ArmOutputKind, Template)>,
-    // Keep the original spelling only until we have checked both templates.
-    direct: Option<TokenStream>,
 }
 
-impl StructuredOutput {
-    pub(crate) fn compile(
+impl ArmOutput {
+    pub(crate) fn template(
         kind: ArmOutputKind,
         output: TokenStream,
         context: RuleContext<'_>,
     ) -> Result<Self> {
-        let template = Template::compile(output.clone(), context)?;
         Ok(Self {
-            choice: Choice::One((kind, template)),
-            // The original tokens still contain names like $op. Only the
-            // compiled template has substituted the export's identifiers.
-            direct: (!context.has_parameters()).then_some(output),
+            choice: Choice::One((kind, Template::compile(output, context)?)),
         })
     }
 
-    pub(crate) fn parse(
+    pub(crate) fn attribute(
         input: ParseStream<'_>,
         context: RuleContext<'_>,
         result: impl Fn(ParseStream<'_>) -> syn::Result<(AttributeEffect, TokenStream)>,
@@ -192,10 +184,7 @@ impl StructuredOutput {
             let template = Template::compile(tokens, context).map_err(|e| branch.error(e))?;
             Ok((ArmOutputKind::Attribute(effect), template))
         })?;
-        Ok(Self {
-            choice,
-            direct: None,
-        })
+        Ok(Self { choice })
     }
 }
 
@@ -203,40 +192,39 @@ pub(super) struct Rendered {
     pub(super) kind: ArmOutputKind,
     pub(super) output: TopSubtree,
     pub(super) reads: TopSubtree,
-    pub(super) incomplete: bool,
 }
 
 /// Templates can inspect ordinary Rust captures, a parsed owner, or both.
 /// Only the owner path needs the syntax tree and its source map.
 #[derive(Debug)]
-pub(crate) struct StructuredArm {
+pub(crate) struct Arm {
     owner: Option<(String, OwnerShape)>,
     pattern: Option<CapturePattern>,
     output: Choice<(ArmOutputKind, Template)>,
     reads: Template,
 }
 
-impl StructuredArm {
+impl Arm {
     pub(super) fn compile(
         owner: Option<(String, OwnerShape)>,
         pattern: Option<TokenStream>,
-        mut output: StructuredOutput,
+        mut output: ArmOutput,
         reads: TokenStream,
         context: RuleContext<'_>,
         descriptions: &DescriptionNames,
-    ) -> Result<Arm> {
-        let span = context.span;
+    ) -> Result<Self> {
         let mut scope = Scope::default();
-        let pattern = pattern.map(Matcher::parse).transpose()?;
+        let pattern = pattern
+            .map(|tokens| CapturePattern::compile(tokens, context.span))
+            .transpose()?;
         if let Some(pattern) = &pattern {
-            let fields = pattern.fields.clone();
             if let Some((name, _)) = &owner {
                 anyhow::ensure!(
-                    !fields.contains_key(name),
+                    !pattern.fields.contains_key(name),
                     "duplicate matcher capture {name}"
                 );
             }
-            scope.bind_pattern(fields);
+            pattern.bind(&mut scope);
         }
         if let Some((name, shape)) = &owner {
             scope.bind(name, Shape::Node(NodeKind::owner(*shape)));
@@ -244,50 +232,25 @@ impl StructuredArm {
         output
             .choice
             .check(&mut scope, |(_, template), scope| template.check(scope))?;
-        let mut read_template = Template::parse(reads.clone(), context, Some(descriptions))?;
-        read_template.check(&mut scope)?;
-
-        // Both templates have been checked against the same pattern. Only
-        // ordinary Rust operations can be handed back to the transcriber.
-        if owner.is_none()
-            && let Some(pattern) = &pattern
-            && !pattern.has_tail
-            && let Choice::One((kind, template)) = &output.choice
-            && template.direct()
-            && read_template.direct()
-            && let Some(tokens) = output.direct
-        {
-            let both = tokens::token_tree(quote::quote!({#tokens} {#reads}), span)?;
-            return Ok(Arm::Rust {
-                kind: *kind,
-                rule: ExpanderRule::compile(
-                    &tokens::token_tree(pattern.pattern.clone(), span)?,
-                    &both,
-                )?,
-            });
-        }
-        let pattern = pattern.map(|pattern| pattern.compile(span)).transpose()?;
-        Ok(Arm::Structured(Box::new(Self {
+        let mut reads = Template::parse(reads, context, Some(descriptions))?;
+        reads.check(&mut scope)?;
+        Ok(Self {
             owner,
             pattern,
             output: output.choice,
-            reads: read_template,
-        })))
+            reads,
+        })
     }
 
-    pub(super) fn expand(
-        &self,
-        input: &ExpanderInput<'_>,
-        tokens: &TopSubtree,
-        doc: &Document<'_>,
-    ) -> Result<Option<Rendered>> {
+    pub(super) fn expand(&self, doc: &Document<'_>) -> Result<Option<Rendered>> {
+        let input = &doc.call.input;
         let mut bindings = Bindings::default();
         if let Some(pattern) = &self.pattern {
             // For an attribute with a parsed owner only the arguments go
-            // through the Rust matcher. An ordinary arm matches both parts.
+            // through the Rust matcher. A token pattern matches both parts.
             let subject = match (&self.owner, input) {
                 (Some(_), ExpanderInput::Attribute { arguments, .. }) => *arguments,
-                _ => tokens,
+                _ => &doc.call.matcher_tokens,
             };
             let Some(captures) = pattern.captures(subject, doc)? else {
                 return Ok(None);
@@ -296,11 +259,7 @@ impl StructuredArm {
         }
 
         if let Some((name, shape)) = &self.owner {
-            let owner = match input {
-                ExpanderInput::Derive(owner) | ExpanderInput::Attribute { owner, .. } => owner,
-                ExpanderInput::Function(_) => anyhow::bail!("expected item"),
-            };
-            let item = doc.owner(owner)?;
+            let item = doc.owner()?;
             if !shape.matches(item) {
                 return Ok(None);
             }
@@ -333,7 +292,6 @@ impl StructuredArm {
             kind,
             output,
             reads,
-            incomplete: doc.call.incomplete.get(),
         }))
     }
 }

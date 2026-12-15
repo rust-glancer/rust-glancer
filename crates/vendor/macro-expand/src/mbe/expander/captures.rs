@@ -1,4 +1,4 @@
-//! A structured rule reads individual captures and may never render a template.
+//! Expander rules read individual captures and render their own templates.
 //! Only expose successful matches. Partial bindings are for macro_rules! recovery.
 
 use anyhow::{Context as _, Result};
@@ -7,10 +7,10 @@ use rg_tt::{
     tt::{Delimiter, TopSubtreeBuilder, symbol::Symbol},
 };
 
-use super::{Binding, Bindings, MatcherInput};
+use super::{Binding, Bindings, MatcherInput, MetaVarKind};
 use crate::{expander_limits::ExpanderWork, mbe::MetaTemplate};
 
-/// A strict expander pattern without a transcription template.
+/// A strict Rust pattern used by a proc-macro expander.
 #[derive(Debug)]
 pub struct ExpanderMatcher {
     pattern: MetaTemplate,
@@ -18,6 +18,12 @@ pub struct ExpanderMatcher {
 }
 
 impl ExpanderMatcher {
+    /// Recognize a Rust capture such as `$name:ident` before a rule substitutes
+    /// a literal identifier for `$name`.
+    pub fn is_fragment(name: &str, site: Span) -> bool {
+        MetaVarKind::parse(name, || site.ctx.edition()).is_some()
+    }
+
     pub fn compile(pattern: &TopSubtree) -> Result<Self> {
         Ok(Self {
             pattern: MetaTemplate::parse_expander_pattern(pattern.iter())

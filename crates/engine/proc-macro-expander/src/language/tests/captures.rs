@@ -128,27 +128,25 @@ macro_rules! example {
 }
 
 #[test]
-fn both_templates_accept_a_path_separator() {
-    let fixture = ExpanderFixture::compile(
+fn captures_preserve_expression_grouping_and_generic_paths() {
+    let rule = ExpanderFixture::compile(
         ProcMacroKind::FunctionLike,
         r#"
 macro_rules! example {
-    (plain $( $part:ident ),+) => { $( $part )::+ };
-    (structured $( $part:ident ),+) => { $( ${part} )::+ };
+    ($($part:ident),+; $e:expr, $p:path) => {
+        ${let x = e { $crate::$( $part )::+($x * 2, $p::new()) }}
+    };
 }
 "#,
         &[],
     )
     .unwrap();
-
-    for input in ["plain a, b", "structured a, b"] {
-        fixture.check(
-            Invocation::Function(input),
-            expect![[r#"
-            output: a ::b
+    rule.check(
+        Invocation::Function("math, scale; a + b, T<u8>"),
+        expect![[r#"
+            output: $crate ::math ::scale ((a + b) * 2 , T :: < u8 >:: new ())
         "#]],
-        );
-    }
+    );
 }
 
 #[test]
@@ -301,31 +299,6 @@ macro_rules! example {
             output: A B C
         "#]],
     );
-}
-
-#[test]
-fn interpolating_through_a_local_preserves_rust_grouping_and_source_locations() {
-    let expand = |body: &str| {
-        let source = format!(
-            "macro_rules! example {{ ($e:expr, $p:path $(, $name:ident)?) => {{ {body} }}; }}"
-        );
-        let rule = ExpanderFixture::compile(ProcMacroKind::FunctionLike, &source, &[]).unwrap();
-        let result = rule
-            .expand(Invocation::Function("a + b, T<u8>, value"))
-            .unwrap()
-            .unwrap();
-        let crate::ExpanderResult::Rust(output) = result.output else {
-            panic!("expected Rust")
-        };
-        output
-            .view()
-            .token_trees()
-            .iter_flat_tokens()
-            .collect::<Vec<_>>()
-    };
-    let direct = expand("$crate::f($e * 2, $p::new() $(, $name)?)");
-    let local = expand("${let x = e { $crate::f($x * 2, $p::new() $(, $name)?) }}");
-    assert_eq!(direct, local);
 }
 
 #[test]

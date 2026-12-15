@@ -14,7 +14,6 @@ use syn::{
 
 use super::{
     CapturePattern, Document, Selection, Value,
-    capture::Matcher,
     scope::{Record, Shape},
 };
 use crate::{
@@ -39,7 +38,7 @@ impl EntryPattern {
         };
         Ok(Self {
             head,
-            pattern: Matcher::entry(tokens, span)?,
+            pattern: CapturePattern::entry(tokens, span)?,
         })
     }
 }

@@ -7,10 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use anyhow::Result;
 use proc_macro2::TokenStream;
 use rg_ir_model::ProcMacroKind;
-use rg_macro_expand::{
-    ExpanderRule,
-    expander_limits::{MAX_BYTES, MAX_DEPTH},
-};
+use rg_macro_expand::expander_limits::{MAX_BYTES, MAX_DEPTH};
 use rg_syntax::{LexedStr, T};
 use rg_text::RustEdition;
 use syn::{
@@ -21,7 +18,7 @@ use syn::{
 
 use self::{
     exports::Export,
-    parse::{ParsedArm, ParsedOutput, SingleCapture},
+    parse::{ParsedArm, SingleCapture},
 };
 pub(crate) use self::{
     exports::RuleContext,
@@ -29,7 +26,7 @@ pub(crate) use self::{
 };
 use crate::{
     ExpanderDefinition,
-    structured::{OwnerShape, StructuredArm, StructuredOutput},
+    structured::{Arm, OwnerShape},
     tokens,
 };
 
@@ -127,7 +124,7 @@ impl RuleFile {
                 if arms.len() >= 128 {
                     return Err(input.error("too many expander arms"));
                 }
-                let compiled = Arm::compile(input, definition, context)
+                let compiled = Self::compile_arm(input, definition, context)
                     .map_err(|error| input.error(format!("arm {}: {error:#}", arms.len() + 1)))?;
                 arms.push(compiled);
             }
@@ -137,23 +134,12 @@ impl RuleFile {
         anyhow::ensure!(!arms.is_empty(), "expander needs at least one arm");
         Ok(arms)
     }
-}
 
-#[derive(Debug)]
-pub(crate) enum Arm {
-    Rust {
-        rule: ExpanderRule,
-        kind: ArmOutputKind,
-    },
-    Structured(Box<StructuredArm>),
-}
-
-impl Arm {
-    fn compile(
+    fn compile_arm(
         input: ParseStream<'_>,
         definition: &ExpanderDefinition,
         context: RuleContext<'_>,
-    ) -> Result<Self> {
+    ) -> Result<Arm> {
         let ParsedArm {
             style,
             arguments,
@@ -162,11 +148,9 @@ impl Arm {
             reads,
         } = ParsedArm::parse(input, context)?;
         anyhow::ensure!(style == definition.kind, "arm kind differs from manifest");
-        let capture = syn::parse2::<SingleCapture>(pattern.clone()).ok();
-
-        let owner = capture
-            .as_ref()
-            .and_then(|c| OwnerShape::parse(&c.fragment).map(|shape| (c.name.clone(), shape)));
+        let owner = syn::parse2::<SingleCapture>(pattern.clone())
+            .ok()
+            .and_then(|c| OwnerShape::parse(&c.fragment).map(|shape| (c.name, shape)));
         anyhow::ensure!(
             owner.is_none() || style != ProcMacroKind::FunctionLike,
             "structured views require an owner"
@@ -178,13 +162,7 @@ impl Arm {
             None if owner.is_some() => None,
             None => Some(pattern),
         };
-        let output = match output {
-            ParsedOutput::Conditional(output) => output,
-            ParsedOutput::Template(kind, tokens) => {
-                StructuredOutput::compile(kind, tokens, context)?
-            }
-        };
-        StructuredArm::compile(
+        Arm::compile(
             owner,
             matcher,
             output,

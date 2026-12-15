@@ -22,10 +22,9 @@ use rg_tt::{
 use crate::{
     ExpanderBodySyntax, ExpanderDefinition, ExpanderInputRead, ExpanderNote,
     descriptions::DescriptionNames,
-    language::{Arm, ArmOutputKind, RuleFile},
+    language::{ArmOutputKind, RuleFile},
     reads::ParsedReads,
-    structured::{Document, Rendered},
-    tokens,
+    structured::{Arm, Document, Rendered},
 };
 
 /// State shared by all attempted arms, including ordinary Rust matching.
@@ -35,7 +34,8 @@ pub(crate) struct Invocation<'a> {
     pub(crate) defining_crate: Option<(u32, u32)>,
     pub(crate) work: ExpanderWork,
     pub(crate) incomplete: Cell<bool>,
-    input: &'a TopSubtree,
+    pub(crate) input: ExpanderInput<'a>,
+    pub(crate) matcher_tokens: Cow<'a, TopSubtree>,
     leaves: OnceCell<HashSet<Leaf>>,
 }
 
@@ -47,7 +47,7 @@ impl Invocation<'_> {
     /// A generated name like `OrderBuilder` can point back to `Order` for
     /// navigation. A note needs the original spelling as well as that span.
     pub(crate) fn copied(&self, leaf: &Leaf) -> Result<bool> {
-        let tokens = self.input.view().token_trees();
+        let tokens = self.matcher_tokens.view().token_trees();
         if self.leaves.get().is_none() {
             self.spend(tokens.len())?;
         }
@@ -270,11 +270,6 @@ impl ProcExpander {
     /// macro. A caller may have reached the same macro through a re-export.
     pub fn bind_dollar_crate(&mut self, package: u32, target: u32) {
         self.defining_crate = Some((package, target));
-        for arm in &mut self.arms {
-            if let Arm::Rust { rule, .. } = arm {
-                rule.bind_dollar_crate(package, target);
-            }
-        }
     }
 
     /// Try the arms in order. Reaching the end gives `Ok(None)`. A function-like
@@ -286,43 +281,30 @@ impl ProcExpander {
         site: Span,
         cfg: Option<CfgEvaluator<'_>>,
     ) -> Result<Option<ExpanderOutput>> {
-        let tokens = input.matcher_tokens(site)?;
         anyhow::ensure!(input.kind() == self.kind, "wrong invocation style");
         let call = Invocation {
             site,
             defining_crate: self.defining_crate,
-            input: &tokens,
+            matcher_tokens: input.matcher_tokens(site)?,
+            input,
             work: ExpanderWork::default(),
             incomplete: Cell::new(false),
             leaves: OnceCell::new(),
         };
         let doc = Document::new(&call, cfg);
         for arm in &self.arms {
-            let Rendered {
+            let Some(Rendered {
                 kind,
                 output,
-                reads: read_tokens,
-                incomplete,
-            } = match arm {
-                Arm::Rust { rule, kind } => {
-                    let Some(expanded) = rule.expand(&tokens, site, &call.work)? else {
-                        continue;
-                    };
-                    let mut parts = expanded.iter();
-                    Rendered {
-                        kind: *kind,
-                        output: tokens::take_group(&mut parts)?,
-                        reads: tokens::take_group(&mut parts)?,
-                        incomplete: false,
-                    }
-                }
-                Arm::Structured(arm) => {
-                    let Some(parts) = arm.expand(&input, &tokens, &doc)? else {
-                        continue;
-                    };
-                    parts
-                }
+                reads,
+            }) = arm.expand(&doc)?
+            else {
+                continue;
             };
+            anyhow::ensure!(
+                within_limits(&output) && within_limits(&reads),
+                ExpansionLimit::Output
+            );
             // A replacement guarded by a template condition can recognize
             // the item but decline to rewrite it. Only deliberate removal
             // should hide the written declaration.
@@ -339,23 +321,13 @@ impl ProcExpander {
                 ArmOutputKind::Opaque => (None, ExpanderResult::Opaque(output)),
                 ArmOutputKind::Unknown => (None, ExpanderResult::Unknown),
             };
-            let output_within_limits = match &output {
-                ExpanderResult::Rust(tokens) | ExpanderResult::Opaque(tokens) => {
-                    within_limits(tokens)
-                }
-                ExpanderResult::Unknown => true,
-            };
-            anyhow::ensure!(
-                output_within_limits && within_limits(&read_tokens),
-                ExpansionLimit::Output
-            );
             let ParsedReads { roles, notes } =
-                ParsedReads::parse(&read_tokens, &self.description_names, &call)
+                ParsedReads::parse(&reads, &self.description_names, &call)
                     .context(ExpanderFailure::Reads)?;
             // A malformed read must not let an attribute hide the function.
             // Function-like macros parse reads in the body, where completion
             // can repair an unfinished member access such as `request.`.
-            if !matches!(input, ExpanderInput::Function(_)) {
+            if self.kind != ProcMacroKind::FunctionLike {
                 for role in &roles {
                     role.check_syntax().context(ExpanderFailure::Reads)?;
                 }
@@ -365,7 +337,7 @@ impl ProcExpander {
                 reads: roles,
                 notes,
                 attribute,
-                incomplete,
+                incomplete: call.incomplete.get(),
             }));
         }
         Ok(None)

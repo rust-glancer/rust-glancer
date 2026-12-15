@@ -16,14 +16,11 @@ use rg_tt::{
     tt::{Delimiter, DelimiterKind, Ident, Leaf, Punct, Spacing, TopSubtree, TopSubtreeBuilder},
 };
 
+use self::mbe::MacroCallStyle;
 pub use self::{
     builtins::{CfgSelect, CfgSelectArm},
     mbe::expander::{ExpanderCapture, ExpanderCaptures, ExpanderMatcher, MatcherInput},
     origin::ExpansionOrigin,
-};
-use self::{
-    expander_limits::ExpanderWork,
-    mbe::{MacroCallStyle, Rule, expander::expand_expander_rule},
 };
 
 mod builtins;
@@ -54,39 +51,6 @@ impl ExpansionParseKind {
             Self::Pattern => parser::TopEntryPoint::Pattern,
             Self::Type => parser::TopEntryPoint::Type,
         }
-    }
-}
-
-/// One strict matcher and transcriber used by a proc-macro expander. Both inputs are
-/// parsed in full. Ordinary declarative definitions keep Rust's existing arm selection.
-#[derive(Debug, Clone)]
-pub struct ExpanderRule(Rule);
-
-impl ExpanderRule {
-    /// Recognize a Rust capture such as `$name:ident` before a rule substitutes
-    /// a literal identifier for `$name`.
-    pub fn is_fragment(name: &str, site: Span) -> bool {
-        mbe::MetaVarKind::parse(name, || site.ctx.edition()).is_some()
-    }
-
-    pub fn bind_dollar_crate(&mut self, package: u32, target: u32) {
-        self.0.bind_dollar_crate(package, target);
-    }
-
-    pub fn compile(pattern: &TopSubtree, template: &TopSubtree) -> anyhow::Result<Self> {
-        self::mbe::DeclarativeMacro::single_rule(pattern, template)
-            .map(Self)
-            .map_err(|error| anyhow::anyhow!("{error}"))
-    }
-
-    pub fn expand(
-        &self,
-        args: &TopSubtree,
-        site: Span,
-        work: &ExpanderWork,
-    ) -> anyhow::Result<Option<TopSubtree>> {
-        work.run(|budget| expand_expander_rule(&self.0, args, site, budget))
-            .map(|value| value.map(|output| output.tokens))
     }
 }
 

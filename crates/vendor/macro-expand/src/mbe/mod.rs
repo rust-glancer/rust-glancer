@@ -14,7 +14,6 @@ use rg_tt::{
 };
 
 use self::parser::MetaTemplate;
-pub(crate) use self::parser::MetaVarKind;
 pub use crate::mbe::macro_call_style::MacroCallStyle;
 
 pub(crate) mod expander;
@@ -124,17 +123,6 @@ pub struct DeclarativeMacro {
 }
 
 impl DeclarativeMacro {
-    pub(crate) fn single_rule(
-        pattern: &tt::TopSubtree,
-        template: &tt::TopSubtree,
-    ) -> Result<Rule, ParseError> {
-        Ok(Rule {
-            style: MacroCallStyle::FnLike,
-            lhs: MetaTemplate::parse_expander_pattern(pattern.iter())?,
-            rhs: MetaTemplate::parse_template(SyntaxContext::edition, template.iter())?,
-        })
-    }
-
     /// The old, `macro_rules! m {}` flavor.
     pub fn parse_macro_rules(
         tt: &tt::TopSubtree,
@@ -213,7 +201,7 @@ impl DeclarativeMacro {
 
     pub(super) fn bind_dollar_crate(&mut self, package: u32, target: u32) {
         for rule in &mut self.rules {
-            rule.bind_dollar_crate(package, target);
+            rule.rhs.bind_dollar_crate(package, target);
         }
     }
 
@@ -230,7 +218,7 @@ impl DeclarativeMacro {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct Rule {
+struct Rule {
     /// Is this a normal fn-like rule, an `attr()` rule, or a `derive()` rule?
     style: MacroCallStyle,
     lhs: MetaTemplate,
@@ -238,10 +226,6 @@ pub(crate) struct Rule {
 }
 
 impl Rule {
-    pub(super) fn bind_dollar_crate(&mut self, package: u32, target: u32) {
-        self.rhs.bind_dollar_crate(package, target);
-    }
-
     fn parse(
         edition: impl Copy + Fn(SyntaxContext) -> Edition,
         src: &mut TtIter<'_>,
