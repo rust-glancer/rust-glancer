@@ -22,7 +22,7 @@ rg_std.workspace = true
 rg_text.workspace = true
 serde = { workspace = true, features = ["derive"] }
 tempfile.workspace = true
-toml_edit = { workspace = true, features = ["parse"] }
+toml_edit = { workspace = true, features = ["parse", "serde"] }
 tracing.workspace = true
 
 test_fixture.workspace = true

@@ -9,16 +9,15 @@ use std::{
 
 use rg_proc_macro_expander::registry::{DisabledExpander, ProcExpanderRegistryOptions};
 use rg_std::{MemorySize, io::read_to_string_limited};
-use toml_edit::{Document, Item, TableLike};
+use serde::Deserialize;
 
 use crate::{WorkspaceMetadataError, WorkspaceMetadataResult};
 
 const CONFIG_PATH: &str = ".rust-glancer/config.toml";
 const MAX_CONFIG_BYTES: u64 = 128 * 1024;
 
-type ConfigResult<T> = Result<T, Box<dyn Error + Send + Sync>>;
-
-#[derive(Default)]
+#[derive(Default, Deserialize)]
+#[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
 pub(crate) struct WorkspaceConfig {
     proc_macros: ProcMacroConfig,
 }
@@ -78,7 +77,7 @@ impl WorkspaceConfig {
         })
     }
 
-    fn read(path: &Path) -> ConfigResult<Self> {
+    fn read(path: &Path) -> Result<Self, Box<dyn Error + Send + Sync>> {
         let metadata = match fs::metadata(path) {
             Ok(metadata) => metadata,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Self::default()),
@@ -88,116 +87,25 @@ impl WorkspaceConfig {
             return Err("expected a regular workspace config file".into());
         }
         let text = read_to_string_limited(File::open(path)?, MAX_CONFIG_BYTES)?;
-        let mut table = Document::parse(text)?.into_table();
-        for (key, _) in table.iter() {
-            if key != "proc-macros" {
-                return Err(format!("unknown workspace config key {key}").into());
-            }
-        }
-        let proc_macros = table
-            .get_mut("proc-macros")
-            .map(|item| {
-                ProcMacroConfig::parse(
-                    item.as_table_like_mut()
-                        .ok_or("expected a [proc-macros] table")?,
-                )
-            })
-            .transpose()?
-            .unwrap_or_default();
-        Ok(Self { proc_macros })
+        Ok(toml_edit::de::from_str(&text)?)
     }
 }
 
 /// An omitted option inherits the value from the shared file. An empty list replaces it.
-#[derive(Debug, Clone, Default, PartialEq, Eq, MemorySize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, MemorySize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ProcMacroConfig {
     pub bundles: Option<Vec<PathBuf>>,
     pub registries: Option<Vec<PathBuf>>,
     pub disable: Option<Vec<ProcMacroDisable>>,
 }
 
-impl ProcMacroConfig {
-    fn parse(table: &mut dyn TableLike) -> ConfigResult<Self> {
-        for (key, _) in table.iter() {
-            if !matches!(key, "bundles" | "registries" | "disable") {
-                return Err(format!("unknown proc-macros key {key}").into());
-            }
-        }
-        let disable = table
-            .remove("disable")
-            .map(|item| -> ConfigResult<_> {
-                let value = item
-                    .into_value()
-                    .map_err(|_| "expected an array for proc-macros.disable")?;
-                let entries = value
-                    .as_array()
-                    .ok_or("expected an array for proc-macros.disable")?;
-                entries
-                    .iter()
-                    .map(|entry| {
-                        ProcMacroDisable::parse(
-                            entry
-                                .as_inline_table()
-                                .ok_or("expected a table in proc-macros.disable")?,
-                        )
-                    })
-                    .collect()
-            })
-            .transpose()?;
-        let paths = |key| -> ConfigResult<Option<Vec<PathBuf>>> {
-            let Some(item) = table.get(key) else {
-                return Ok(None);
-            };
-            let paths = item
-                .as_array()
-                .ok_or_else(|| format!("expected an array for proc-macros.{key}"))?;
-            paths
-                .iter()
-                .map(|value| {
-                    value.as_str().map(PathBuf::from).ok_or_else(|| {
-                        format!("expected a path string in proc-macros.{key}").into()
-                    })
-                })
-                .collect::<ConfigResult<_>>()
-                .map(Some)
-        };
-        Ok(Self {
-            bundles: paths("bundles")?,
-            registries: paths("registries")?,
-            disable,
-        })
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, MemorySize)]
+#[derive(Debug, Clone, PartialEq, Eq, MemorySize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ProcMacroDisable {
     pub package: String,
     pub source: String,
     pub version: String,
     pub kind: String,
     pub export: String,
-}
-
-impl ProcMacroDisable {
-    fn parse(table: &dyn TableLike) -> ConfigResult<Self> {
-        for (key, _) in table.iter() {
-            if !matches!(key, "package" | "source" | "version" | "kind" | "export") {
-                return Err(format!("unknown proc-macros.disable key {key}").into());
-            }
-        }
-        let string = |key| {
-            table
-                .get(key)
-                .and_then(Item::as_str)
-                .map(str::to_owned)
-                .ok_or_else(|| format!("expected a string for proc-macros.disable.{key}"))
-        };
-        Ok(Self {
-            package: string("package")?,
-            source: string("source")?,
-            version: string("version")?,
-            kind: string("kind")?,
-            export: string("export")?,
-        })
-    }
 }

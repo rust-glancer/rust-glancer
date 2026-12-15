@@ -1,8 +1,8 @@
 use std::path::PathBuf;
 
 use anyhow::Context as _;
-use gen_lsp_types::{LspAny, LspObject};
-use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use gen_lsp_types::LspAny;
+use serde::{Deserialize, Serialize};
 
 /// Editor overrides sent in `initializationOptions.procMacros`.
 /// `None` inherits the workspace value and an empty list clears it.
@@ -19,31 +19,18 @@ impl ProcMacroConfig {
         let Some(settings) = options.and_then(|options| options.get("procMacros")) else {
             return Ok(Self::default());
         };
-        let settings = settings
+        // Serde also accepts positional arrays for structs and treats null as an
+        // omitted Option. Only an omitted setting should inherit the shared list.
+        let fields = settings
             .as_object()
             .context("rust-glancer procMacros must be an object")?;
-        for key in settings.keys() {
+        for (key, value) in fields {
             anyhow::ensure!(
-                matches!(key.as_str(), "bundles" | "registries" | "disable"),
-                "unknown rust-glancer procMacros option {key}"
+                !value.is_null(),
+                "rust-glancer procMacros.{key} cannot be null"
             );
         }
-        Ok(Self {
-            bundles: Self::list(settings, "bundles")?,
-            registries: Self::list(settings, "registries")?,
-            disable: Self::list(settings, "disable")?,
-        })
-    }
-
-    fn list<T: DeserializeOwned>(
-        settings: &LspObject,
-        key: &str,
-    ) -> anyhow::Result<Option<Vec<T>>> {
-        settings
-            .get(key)
-            .map(Vec::deserialize)
-            .transpose()
-            .with_context(|| format!("parse rust-glancer procMacros.{key}"))
+        Self::deserialize(settings).context("parse rust-glancer procMacros")
     }
 }
 
@@ -64,11 +51,18 @@ mod tests {
     use crate::EngineConfig;
 
     #[test]
-    fn invalid_proc_macro_setting_reports_the_field_and_cause() {
-        let options = json!({"procMacros": {"bundles": "local"}});
-        let error = EngineConfig::from_initialization_options(Some(&options)).unwrap_err();
-        let message = format!("{error:#}");
-        assert!(message.contains("procMacros.bundles"), "{message}");
-        assert!(error.source().is_some(), "{message}");
+    fn rejects_invalid_proc_macro_overrides() {
+        for settings in [
+            json!({"bundles": "local"}),
+            json!({"registries": null}),
+            json!({"bundle": ["local"]}),
+        ] {
+            let options = json!({"procMacros": settings});
+            let error = EngineConfig::from_initialization_options(Some(&options)).unwrap_err();
+            assert!(
+                error.to_string().contains("procMacros"),
+                "{options}: {error:#}"
+            );
+        }
     }
 }
