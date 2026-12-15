@@ -8,11 +8,11 @@ use rg_ir_model::{
     ConstParamRef, GenericDefRef, GenericParamRef, ImplRef, ItemOwner, LifetimeParamRef,
     LocalLifetimeParamId, LocalTypeOrConstParamId, TraitDefRef, TypeParamRef,
 };
-use rg_item_tree::{GenericArg as ItemGenericArg, TypeOrConstParamData, TypeRef};
+use rg_item_tree::{GenericArg as ItemGenericArg, TypeBound, TypeOrConstParamData, TypeRef};
 use rg_source::ReadError;
 
 use super::{ItemStoreQuery, SemanticItemSource};
-use crate::{GenericParamSource, GenericParamView, Generics};
+use crate::{FunctionSignature, GenericParamSource, GenericParamView, Generics};
 
 /// Definition-level generic parameter query.
 ///
@@ -97,12 +97,7 @@ where
         if let GenericDefRef::Function(function) = owner
             && let Some(data) = self.items.function_data(function)?
         {
-            let mut bounds = Vec::new();
-            for param in data.signature.params() {
-                if let Some(ty) = &param.ty {
-                    Self::collect_argument_impl_traits(ty, &mut bounds);
-                }
-            }
+            let bounds = data.signature.argument_impl_traits();
             let first_id = explicit_type_or_const_len + type_or_const_offset;
             own_params.extend(bounds.into_iter().enumerate().map(|(index, bounds)| {
                 GenericParamView::new(
@@ -145,41 +140,60 @@ where
             ItemOwner::Impl(id) => Some(ImplRef::new(owner.origin(), id).into()),
         })
     }
+}
 
-    fn collect_argument_impl_traits<'ty>(
-        ty: &'ty TypeRef,
-        out: &mut Vec<&'ty [rg_item_tree::TypeBound]>,
-    ) {
+impl FunctionSignature {
+    /// Each argument-position `impl Trait` introduces an anonymous parameter.
+    pub fn argument_impl_traits(&self) -> Vec<&[TypeBound]> {
+        let mut bounds = Vec::new();
+        for param in self.params() {
+            if let Some(ty) = &param.ty {
+                Self::collect_impl_traits(ty, &mut bounds);
+            }
+        }
+        bounds
+    }
+
+    /// Include opaque results nested in containers, such as `Option<impl Iterator>`.
+    pub fn return_impl_traits(&self) -> Vec<&[TypeBound]> {
+        let mut bounds = Vec::new();
+        if let Some(ty) = self.ret_ty() {
+            Self::collect_impl_traits(ty, &mut bounds);
+        }
+        bounds
+    }
+
+    fn collect_impl_traits<'ty>(ty: &'ty TypeRef, out: &mut Vec<&'ty [TypeBound]>) {
         match ty {
             TypeRef::ImplTrait(bounds) => out.push(bounds),
             TypeRef::Tuple(types) => {
                 for ty in types {
-                    Self::collect_argument_impl_traits(ty, out);
+                    Self::collect_impl_traits(ty, out);
                 }
             }
             TypeRef::Reference { inner, .. }
             | TypeRef::RawPointer { inner, .. }
             | TypeRef::Slice(inner)
-            | TypeRef::Array { inner, .. } => Self::collect_argument_impl_traits(inner, out),
+            | TypeRef::Array { inner, .. } => Self::collect_impl_traits(inner, out),
             TypeRef::FnPointer { params, ret } => {
                 for ty in params {
-                    Self::collect_argument_impl_traits(ty, out);
+                    Self::collect_impl_traits(ty, out);
                 }
-                Self::collect_argument_impl_traits(ret, out);
+                Self::collect_impl_traits(ret, out);
             }
             TypeRef::Path(path) => {
                 for segment in &path.segments {
                     for arg in &segment.args {
                         match arg {
-                            ItemGenericArg::Type(ty) => Self::collect_argument_impl_traits(ty, out),
+                            ItemGenericArg::Type(ty) => Self::collect_impl_traits(ty, out),
                             ItemGenericArg::FnTraitArgs { params, ret } => {
                                 for ty in params {
-                                    Self::collect_argument_impl_traits(ty, out);
+                                    Self::collect_impl_traits(ty, out);
                                 }
-                                Self::collect_argument_impl_traits(ret, out);
+                                Self::collect_impl_traits(ret, out);
                             }
                             ItemGenericArg::AssocType { ty: Some(ty), .. } => {
-                                Self::collect_argument_impl_traits(ty, out);
+                                Self::collect_impl_traits(ty, out);
                             }
                             ItemGenericArg::Lifetime(_)
                             | ItemGenericArg::Const(_)

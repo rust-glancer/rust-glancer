@@ -15,13 +15,13 @@ use rg_ir_model::{
     SemanticItemRef, TypeDefRef,
     identity::{DeclarationRef, ExprRef},
 };
-use rg_item_tree::TypeRef;
+use rg_item_tree::{LangItem, TraitBoundModifier, TypeBound, TypeRef};
 use rg_semantic_ir::{ItemStoreQuery, TypePathContext, TypePathResolution};
 use rg_std::{ExpectedUnique, UniqueVec};
 use rg_ty::{
     AdtTy, AliasTy, ConstValue, GenericArg, Ty,
     lookup::ItemPathQuery,
-    lowering::{TypeLoweringAnchor, TypeLoweringEnv, TypeLoweringQuery},
+    lowering::{TypeLoweringAnchor, TypeLoweringEnv, TypeLoweringQuery, TypePathResolver},
     signature::SemanticSignatureQuery,
 };
 
@@ -220,6 +220,86 @@ pub struct TyView<'a, 'db> {
 impl<'a, 'db> TyView<'a, 'db> {
     pub fn new(db: &'a IndexedViewDb<'db>) -> Self {
         Self { db }
+    }
+
+    /// A function item's own type does not include its parameter and return types.
+    /// Likewise, a trait has bounds on `Self`, even though the trait is not a value.
+    pub fn signature_type_declarations(
+        &self,
+        item: SemanticItemRef,
+    ) -> anyhow::Result<UniqueVec<DeclarationRef>> {
+        let collect = |resolver: &dyn TypePathResolver| {
+            let signatures = SemanticSignatureQuery::with_resolver(self.db, self.db, resolver);
+            let mut types = UniqueVec::new();
+            let bounds = signatures.trait_bounds(item.into())?;
+            let mut is_async = false;
+            let mut include_sized = false;
+            if let SemanticItemRef::Function(function) = item
+                && let Some(signature) = signatures.function(function)?
+                && let Some(data) = ItemStoreQuery::new(self.db).function_data(function)?
+            {
+                for param in &signature.params {
+                    IndexedType::collect_type_declarations(param, &mut types);
+                }
+                // The written output remains useful even without a sysroot or a Future trait.
+                IndexedType::collect_type_declarations(signature.body_output(), &mut types);
+                is_async = signature.qualifiers.is_async;
+
+                let results = data.signature.return_impl_traits();
+                if !results.is_empty() {
+                    for bound in signatures.return_type_bounds(function)? {
+                        types.push(bound.application.def.into());
+                        IndexedType::collect_type_arg_declarations(
+                            &bound.application.args,
+                            &mut types,
+                        );
+                        for binding in bound.associated_types {
+                            IndexedType::collect_type_declarations(&binding.ty, &mut types);
+                        }
+                    }
+                }
+                // A generated future is sized. Written `impl Trait` types can opt out with `?Sized`.
+                let relaxed = |bound: &TypeBound| {
+                    matches!(
+                        bound,
+                        TypeBound::Trait {
+                            modifier: TraitBoundModifier::Maybe,
+                            ..
+                        }
+                    )
+                };
+                include_sized = is_async
+                    || results
+                        .into_iter()
+                        .chain(data.signature.argument_impl_traits())
+                        .any(|bounds| !bounds.iter().any(relaxed));
+            }
+            if bounds.is_empty() && !include_sized {
+                return Ok(Some(types));
+            }
+            let lookup = self.db.item_lookup_query(item.origin().origin_crate())?;
+            let sized = lookup.lang_trait(LangItem::Sized);
+            // Keep Sized out of the list for ordinary named type parameters.
+            for bound in bounds {
+                if Some(bound) != sized {
+                    types.push(bound.into());
+                }
+            }
+            if is_async && let Some(future) = lookup.lang_trait(LangItem::Future) {
+                types.push(future.into());
+            }
+            if include_sized && let Some(sized) = sized {
+                types.push(sized.into());
+            }
+            Ok(Some(types))
+        };
+        let types = match item.origin() {
+            DefMapRef::Body(body) => {
+                BodyResolutionView::new(self.db).with_type_resolver(body, collect)?
+            }
+            DefMapRef::Crate(_) => collect(&ItemPathQuery::new(self.db, self.db))?,
+        };
+        Ok(types.unwrap_or_default())
     }
 
     /// Return the resolved body type for an expression.

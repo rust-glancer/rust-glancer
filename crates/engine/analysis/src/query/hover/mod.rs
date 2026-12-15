@@ -89,7 +89,7 @@ impl<'a, 'db> HoverResolver<'a, 'db> {
         &self,
         crate_ref: CrateRef,
         symbol: SymbolAt,
-        type_declarations: Option<&mut UniqueVec<DeclarationRef>>,
+        mut type_declarations: Option<&mut UniqueVec<DeclarationRef>>,
     ) -> anyhow::Result<Vec<HoverBlock>> {
         let source_symbols = SourceSymbolResolver::new(self.0.view_db());
         let declarations = source_symbols.declarations_for_symbol(symbol.clone())?;
@@ -106,6 +106,13 @@ impl<'a, 'db> HoverResolver<'a, 'db> {
             let mut block = self
                 .hover_block(declaration, details)
                 .context("resolve hover documentation")?;
+            if let Some(types) = &mut type_declarations
+                && let DeclarationRef::Item(
+                    item @ (SemanticItemRef::Function(_) | SemanticItemRef::Trait(_)),
+                ) = declaration
+            {
+                types.extend(TyView::new(self.0.view_db()).signature_type_declarations(item)?);
+            }
             if let (SymbolAt::Expr { expr }, DeclarationRef::Field(field)) = (&symbol, declaration)
             {
                 // On `packet.value`, keep the declaration `value: T` and show what `T` became

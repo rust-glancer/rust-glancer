@@ -1,5 +1,5 @@
 use gen_lsp_types::{Command, Location, LocationLink, LspAny, Position, Range};
-use rg_lsp_proto::HoverNavigation;
+use rg_lsp_proto::{HoverNavigation, HoverResult};
 
 use super::utils::LspEngineFixture;
 
@@ -8,6 +8,130 @@ fn destination(command: &Command) -> &LspAny {
         panic!("expected one destination for {}", command.title);
     };
     argument
+}
+
+fn paths(hover: &HoverResult) -> Vec<&str> {
+    hover
+        .actions
+        .iter()
+        .flat_map(|group| &group.commands)
+        .map(|command| command.tooltip.as_deref().expect("Rust path"))
+        .collect()
+}
+
+#[tokio::test]
+async fn hover_actions_follow_trait_bounds_and_function_signatures() {
+    let fixture = LspEngineFixture::initialized(
+        r#"
+        //- /Cargo.toml
+        [package]
+        name = "app"
+        version = "0.1.0"
+        edition = "2024"
+
+        //- /src/lib.rs
+        mod api;
+        use api::{dispatch, Host};
+        trait Parent {}
+        fn run<T: Ho$host$st>(host: T) {
+            let _ = dis$call$patch(host, (api::Request, api::Request));
+        }
+
+        //- /src/api.rs
+        pub trait Parent {}
+        pub trait Host: Parent + 'static {}
+        pub struct Request;
+        pub struct Reply;
+        pub struct Wrapper<T>(T);
+        type Response = Wrapper<Reply>;
+        pub async fn dis$definition$patch<T: Host>(host: T, input: (Request, Request)) -> Response {
+            loop {}
+        }
+        "#,
+    )
+    .await;
+
+    let dispatch = [
+        "app::api::Host",
+        "app::api::Reply",
+        "app::api::Request",
+        "app::api::Wrapper",
+    ];
+    for (marker, expected) in [
+        ("host", &["app::api::Parent"][..]),
+        ("call", &dispatch),
+        ("definition", &dispatch),
+    ] {
+        let plain = fixture.hover(marker, HoverNavigation::Disabled).await;
+        assert!(plain.actions.is_empty());
+        let hover = fixture.hover(marker, HoverNavigation::Location).await;
+        assert_eq!(hover.hover, plain.hover);
+        assert_eq!(paths(&hover), expected, "{marker}");
+    }
+    fixture.shutdown().await;
+}
+
+#[tokio::test]
+async fn hover_actions_resolve_supertraits_opaque_bounds_and_local_items() {
+    let fixture = LspEngineFixture::initialized_with_fake_sysroot(
+        r#"
+        //- /Cargo.toml
+        [package]
+        name = "app"
+        version = "0.1.0"
+        edition = "2024"
+
+        //- /src/lib.rs
+        use core::marker::{Sized, Send};
+        pub trait Host: Send + 'static {}
+        pub trait Oth$where_trait$er where Self: Send {}
+        pub trait Source { type Item; }
+        pub struct Reply;
+        pub struct Wrapper<T>(T);
+        pub async fn dis$async$patch<H: Ho$bound$st>(host: H) -> Reply { Reply }
+        pub fn con$where_fn$sume<T>(host: T) where T: Host + Sized {}
+        pub fn imp$return$lied() -> Wrapper<impl Source<Item = Reply>> { loop {} }
+        pub fn ex$argument$ecute(host: impl Host) {}
+        pub fn bo$relaxed$rrow(src: &(impl Source + ?Sized)) {}
+        pub fn run() {
+            struct Local;
+            trait Bound {}
+            fn lo$local$cal<T: Bound>(a: T, b: Local) -> Reply { Reply }
+        }
+        "#,
+    )
+    .await;
+
+    for (marker, expected) in [
+        ("bound", &["core::marker::Send"][..]),
+        ("where_trait", &["core::marker::Send"]),
+        ("where_fn", &["app::Host"]),
+        (
+            "async",
+            &[
+                "app::Host",
+                "app::Reply",
+                "core::future::Future",
+                "core::marker::Sized",
+            ],
+        ),
+        ("argument", &["app::Host", "core::marker::Sized"]),
+        (
+            "return",
+            &[
+                "app::Reply",
+                "app::Source",
+                "app::Wrapper",
+                "core::marker::Sized",
+            ],
+        ),
+        ("relaxed", &["app::Source"]),
+        ("local", &["Bound", "Local", "app::Reply"]),
+    ] {
+        let hover = fixture.hover(marker, HoverNavigation::LocationLink).await;
+        assert_eq!(paths(&hover), expected, "{marker}");
+    }
+    fixture.shutdown().await;
 }
 
 #[tokio::test]
@@ -103,11 +227,7 @@ async fn hover_actions_sort_nested_types_and_keep_distinct_types_with_the_same_n
     .await;
     let hover = fixture.hover("nested", HoverNavigation::Location).await;
     let commands = &hover.actions[0].commands;
-    let paths: Vec<_> = commands
-        .iter()
-        .map(|command| command.tooltip.as_deref().expect("Rust path"))
-        .collect();
-    assert_eq!(paths, ["app::Item", "app::Wrapper", "dep::Item"]);
+    assert_eq!(paths(&hover), ["app::Item", "app::Wrapper", "dep::Item"]);
     assert_eq!(commands[0].title, commands[2].title);
     let external = destination(&commands[2]);
     assert!(

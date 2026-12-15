@@ -15,14 +15,14 @@ use rg_ir_model::{
 use rg_item_tree::FunctionQualifiers;
 use rg_semantic_ir::{GenericParamSource, Generics, SemanticItemSource};
 use rg_source::ReadError;
-use rustc_type_ir::TypeVisitableExt as _;
+use rustc_type_ir::{ClauseKind, TypeVisitableExt as _, inherent::IntoKind as _};
 
 use crate::{
     Clause, ConstructorRef, GenericArg, GenericArgs, OpaqueTy, Substitution, TraitApplication,
     TraitRefLowering, Ty,
     lookup::ItemPathQuery,
     lowering::{TypeLoweringAnchor, TypeLoweringEnv, TypeLoweringQuery, TypePathResolver},
-    solver::{InferenceSubstitution, InferenceTable, Outcome, Solver, TyShape},
+    solver::{DefId, InferenceSubstitution, InferenceTable, Outcome, Solver, TyShape},
 };
 
 /// One function's parameter types, return type, and qualifiers before choosing call arguments.
@@ -237,6 +237,48 @@ where
                 },
                 _ => None,
             })
+        })
+    }
+
+    /// Read all declared trait bounds together, including supertraits and where-clauses.
+    /// For `trait Child: Parent` this includes the requirement `Self: Parent`.
+    pub fn trait_bounds(&self, owner: GenericDefRef) -> Result<Vec<TraitDefRef>, ReadError> {
+        let lowering = TypeLoweringQuery::new(&self.item_paths, &self.resolver);
+        lowering.with_storage(|cx| {
+            Ok(lowering
+                .predicates(cx, owner)?
+                .unwrap_or_default()
+                .into_iter()
+                .filter_map(|clause| {
+                    if let ClauseKind::Trait(predicate) = clause.kind().skip_binder()
+                        && let DefId::Trait(def) = predicate.trait_ref.def_id
+                    {
+                        Some(def)
+                    } else {
+                        None
+                    }
+                })
+                .collect())
+        })
+    }
+
+    /// Bounds on return-position `impl Trait`, including those nested in a tuple or container.
+    pub fn return_type_bounds(
+        &self,
+        function: FunctionRef,
+    ) -> Result<Vec<TraitRefLowering>, ReadError> {
+        let owner = GenericDefRef::Function(function);
+        let lowering = TypeLoweringQuery::new(&self.item_paths, &self.resolver);
+        lowering.with_storage(|cx| {
+            Ok(lowering
+                .opaque_bounds_for_owner(cx, owner)?
+                .into_iter()
+                .filter(|(ty, _)| {
+                    ty.opaque.owner == owner && ty.opaque.id != OpaqueTyId::ASYNC_RETURN
+                })
+                .flat_map(|(_, bounds)| bounds)
+                .map(|bound| bound.raise(cx))
+                .collect())
         })
     }
 
