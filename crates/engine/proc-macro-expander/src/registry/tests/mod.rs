@@ -423,11 +423,6 @@ format = 1
 [packages]
 provider = ["expanders/provider/v1"]
 
-//- /upstream/provider/v1/Cargo.lock
-[[package]]
-name = "provider"
-version = "1.0.0"
-
 //- /expanders/provider/v1/bundle.toml
 format = 1
 edition = "2024"
@@ -499,7 +494,6 @@ unrelated = ["broken", "missing"]
 
 //- /good/test_cases.toml
 version = "1.2.0"
-editor_only_reason = "This fixture tests registry selection."
 [[case]]
 export = "Primary"
 input = "struct Example;"
@@ -578,7 +572,6 @@ macro_rules! {
 }
 //- /ops/test_cases.toml
 version = "1.0.0"
-editor_only_reason = "Test provider"
 [[case]]
 export = "Read"
 input = "#[read(enabled)] struct A;"

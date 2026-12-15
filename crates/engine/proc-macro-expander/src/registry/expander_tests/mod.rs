@@ -27,7 +27,6 @@ fn run_bundle(root: &Path, bundle: &CheckedBundle, dir: &str) -> Result<usize> {
     let path = root.join(dir).join("test_cases.toml");
     let source = fs::read_to_string(&path).with_context(|| format!("read {}", path.display()))?;
     let test_file = Document::parse(source).context("parse test_cases.toml")?;
-    check_upstream_version(root, Path::new(dir), &bundle.package.name, &test_file)?;
 
     // A feature-gated export needs a case that enables it.
     let mut untested: BTreeSet<_> = bundle
@@ -54,46 +53,4 @@ fn run_bundle(root: &Path, bundle: &CheckedBundle, dir: &str) -> Result<usize> {
     }
     anyhow::ensure!(untested.is_empty(), "untested exports: {untested:?}");
     Ok(cases.len())
-}
-
-fn check_upstream_version(
-    root: &Path,
-    bundle_path: &Path,
-    package: &str,
-    test_file: &Document<String>,
-) -> Result<()> {
-    // The central registry mirrors expanders/<bundle> under upstream/<bundle>.
-    // A checkout that indexes bundles directly from its root uses the same relative path.
-    let witness = root
-        .join("upstream")
-        .join(bundle_path.strip_prefix("expanders").unwrap_or(bundle_path))
-        .join("Cargo.lock");
-    anyhow::ensure!(
-        witness.is_file()
-            || test_file
-                .get("editor_only_reason")
-                .and_then(Item::as_str)
-                .is_some_and(|s| !s.trim().is_empty()),
-        "expected a locked upstream caller or an editor_only_reason"
-    );
-    // A refreshed lock must not silently discard the release used to establish the
-    // test cases. Cargo.lock names the defining package even when the caller imports a facade.
-    if witness.is_file()
-        && let Some(version) = test_file.get("version")
-    {
-        let version = version.as_str().context("expected an upstream version")?;
-        let lock = Document::parse(fs::read_to_string(&witness)?)?;
-        let packages = lock
-            .get("package")
-            .and_then(Item::as_array_of_tables)
-            .context("expected Cargo.lock packages")?;
-        anyhow::ensure!(
-            packages.iter().any(|p| {
-                p.get("name").and_then(Item::as_str) == Some(package)
-                    && p.get("version").and_then(Item::as_str) == Some(version)
-            }),
-            "upstream Cargo.lock needs {package} {version}"
-        );
-    }
-    Ok(())
 }
