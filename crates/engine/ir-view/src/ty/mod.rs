@@ -6,6 +6,7 @@
 
 mod expression;
 pub mod locals;
+mod signature;
 
 use std::fmt;
 

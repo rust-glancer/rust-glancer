@@ -9,7 +9,7 @@
 use std::path::PathBuf;
 
 use gen_lsp_types::{
-    CodeAction, DocumentHighlight, DocumentSymbol, FoldingRange, Hover, InlayHint, Location,
+    CodeAction, DocumentHighlight, DocumentSymbol, FoldingRange, InlayHint, Location,
     PrepareRenameResult, Range, SemanticTokens, SignatureHelp, TextEdit, WorkspaceEdit,
     WorkspaceSymbol,
 };
@@ -19,8 +19,9 @@ use crate::{
     CodeActionRequestContext, CompletionClientCapabilities, CompletionImport,
     CompletionImportCandidate, CompletionResult, DocumentPositionSnapshot, DocumentRangeSnapshot,
     DocumentSnapshot, EditorDocumentSnapshot, EditorSnapshot, EngineConfig, EngineError,
-    FoldingClientCapabilities, OpenDocumentsRevision, QueryError, QueryValue, SaveProposal,
-    SavedProjectChanges, ServiceNotification, SignatureHelpClientCapabilities,
+    FoldingClientCapabilities, HoverNavigation, HoverResult, OpenDocumentsRevision, QueryError,
+    QueryValue, SaveProposal, SavedProjectChanges, ServiceNotification,
+    SignatureHelpClientCapabilities,
 };
 
 pub type EngineResult<T> = Result<T, EngineError>;
@@ -87,7 +88,8 @@ pub trait EngineService {
 
     async fn hover(
         input: DocumentPositionSnapshot,
-    ) -> Result<QueryValue<Option<Hover>>, QueryError>;
+        navigation: HoverNavigation,
+    ) -> Result<QueryValue<Option<HoverResult>>, QueryError>;
 
     async fn signature_help(
         input: DocumentPositionSnapshot,

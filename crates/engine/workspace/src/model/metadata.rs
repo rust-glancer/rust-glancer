@@ -173,7 +173,15 @@ impl WorkspaceMetadata {
             return;
         }
 
-        let target_cfg = self.target_cfg_options.clone();
+        let mut target_cfg = self.target_cfg_options.clone();
+        // Stable rustc omits the unstable load/store cfg used by core's AtomicBool
+        // and AtomicPtr aliases. Every width with compare-and-swap also supports
+        // loads and stores. Keep any additional load/store-only widths from rustc.
+        for cfg in self.target_cfg_options.key_values() {
+            if cfg.key() == "target_has_atomic" {
+                target_cfg.insert_key_value("target_has_atomic_load_store", cfg.value());
+            }
+        }
         let mut sysroot_packages = SysrootCrate::ALL
             .into_iter()
             .map(|krate| Self::build_sysroot_package(&sources, krate, target_cfg.clone()))

@@ -15,7 +15,8 @@ use std::{
 
 use anyhow::Context as _;
 use rg_lsp_proto::{
-    ClientCapabilities as EngineClientCapabilities, CompletionImportData, file_uri_to_path,
+    ClientCapabilities as EngineClientCapabilities, CompletionImportData, HoverResult,
+    file_uri_to_path,
 };
 use rg_std::NormalizedPathBuf;
 use tokio::sync::OnceCell;
@@ -36,6 +37,14 @@ use crate::{
     project_watcher::ProjectWatcher,
     recent_editor_saves::RecentEditorSaves,
 };
+
+/// The standard `LanguageServer::hover` return type cannot carry command links.
+pub(crate) trait HoverServer: LanguageServer {
+    fn hover_with_actions(
+        &self,
+        params: HoverParams,
+    ) -> impl Future<Output = Result<Option<HoverResult>>> + Send;
+}
 
 #[derive(Debug)]
 pub(crate) struct Backend {
@@ -198,6 +207,23 @@ impl Backend {
         folders.sort();
         folders.dedup();
         Ok(folders)
+    }
+}
+
+impl HoverServer for Backend {
+    #[tracing::instrument(
+        skip_all,
+        fields(
+            rg.method = "hover",
+            rg.uri = %params.text_document_position_params.text_document.uri.as_str()
+        )
+    )]
+    async fn hover_with_actions(&self, params: HoverParams) -> Result<Option<HoverResult>> {
+        let capabilities = self.client_capabilities.get().copied().unwrap_or_default();
+        let context = self
+            .document_context_for(&params.text_document_position_params.text_document.uri)
+            .await?;
+        methods::text_document::hover::hover(context, params, capabilities.hover_navigation).await
     }
 }
 
@@ -448,20 +474,6 @@ impl LanguageServer for Backend {
             .document_context_for(&params.text_document_position_params.text_document.uri)
             .await?;
         methods::text_document::document_highlight::document_highlight(context, params).await
-    }
-
-    #[tracing::instrument(
-        skip_all,
-        fields(
-            rg.method = "hover",
-            rg.uri = %params.text_document_position_params.text_document.uri.as_str()
-        )
-    )]
-    async fn hover(&self, params: HoverParams) -> Result<Option<Hover>> {
-        let context = self
-            .document_context_for(&params.text_document_position_params.text_document.uri)
-            .await?;
-        methods::text_document::hover::hover(context, params).await
     }
 
     #[tracing::instrument(

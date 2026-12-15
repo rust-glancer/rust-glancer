@@ -28,9 +28,9 @@ pub use self::{
         CompletionApplicability, CompletionEdit, CompletionImport, CompletionInsertText,
         CompletionItem, CompletionKind, CompletionResult, CompletionTarget, DocumentSymbol,
         DocumentationLink, Fold, FoldKind, Highlight, HighlightKind, HoverBlock, HoverInfo,
-        InlayHint, InlayHintKind, InlayHintPosition, KeywordCompletion, NavigationTarget,
-        NavigationTargetKind, ReferenceLocation, RenameEdit, RenameResult, RenameTarget,
-        SignatureHelp, SymbolAt, SyntheticCompletionTarget, WorkspaceSymbol,
+        HoverTypeTarget, InlayHint, InlayHintKind, InlayHintPosition, KeywordCompletion,
+        NavigationTarget, NavigationTargetKind, ReferenceLocation, RenameEdit, RenameResult,
+        RenameTarget, SignatureHelp, SymbolAt, SyntheticCompletionTarget, WorkspaceSymbol,
     },
     query::{
         code_action::{CodeActionKinds, CodeActionQuery, CodeActionTrigger},
@@ -291,9 +291,15 @@ impl<'a> Analysis<'a> {
         crate_ref: CrateRef,
         file_id: FileId,
         offset: u32,
+        include_type_targets: bool,
     ) -> anyhow::Result<Option<HoverInfo>> {
         self.run_query("hover", || {
-            query::hover::HoverResolver::new(self).hover(crate_ref, file_id, offset)
+            query::hover::HoverResolver::new(self).hover(
+                crate_ref,
+                file_id,
+                offset,
+                include_type_targets,
+            )
         })
     }
 

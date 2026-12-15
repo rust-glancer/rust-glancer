@@ -185,7 +185,7 @@ fn main() {
         };
         for (name, expected) in [("value", "let value: u8"), ("LIMIT", "2 + 3; // 5")] {
             let hover = analysis
-                .hover(context.crate_ref, context.file, offset(name))
+                .hover(context.crate_ref, context.file, offset(name), false)
                 .expect("hover query")
                 .expect("hover result");
             assert!(

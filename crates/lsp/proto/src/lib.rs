@@ -12,6 +12,7 @@ mod config;
 mod error;
 mod file_uri;
 mod folding;
+mod hover;
 mod notifications;
 mod query;
 mod saved_source;
@@ -37,6 +38,7 @@ pub use self::{
     error::EngineError,
     file_uri::{FileUriError, file_uri_to_path, path_for_editor, path_to_file_uri},
     folding::FoldingClientCapabilities,
+    hover::{HoverActionGroup, HoverNavigation, HoverResult},
     notifications::{ServiceLogLevel, ServiceNotification},
     query::{QueryError, QueryScope, QueryValue},
     saved_source::{CapturedSourceInput, SaveProposal, SavedProjectChanges},

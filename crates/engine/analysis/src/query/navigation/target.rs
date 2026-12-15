@@ -1,13 +1,16 @@
 //! Concrete navigation target projection.
 
 use anyhow::Context as _;
-use rg_ir_model::{ModuleRef, identity::DeclarationRef};
+use rg_ir_model::{ModuleRef, SemanticItemRef, identity::DeclarationRef};
 use rg_ir_view::{
     IndexedViewDb,
-    item::declaration::{Declaration, DeclarationView},
+    item::{
+        declaration::{Declaration, DeclarationView},
+        path::PathView,
+    },
 };
 
-use crate::model::{NavigationTarget, NavigationTargetKind};
+use crate::model::{HoverTypeTarget, NavigationTarget, NavigationTargetKind};
 
 /// Converts stable IR identities into concrete editor navigation targets.
 ///
@@ -54,6 +57,31 @@ impl<'a, 'db> NavigationTargetProjection<'a, 'db> {
                 Ok(Some(self.navigation_target(declaration)?))
             }
         }
+    }
+
+    /// Name the defining item even if the hovered value uses a re-export or import alias.
+    pub(crate) fn hover_type_target(
+        &self,
+        reference: DeclarationRef,
+    ) -> anyhow::Result<Option<HoverTypeTarget>> {
+        let Some(declaration) = DeclarationView::new(self.0).declaration(reference)? else {
+            return Ok(None);
+        };
+        let paths = PathView::new(self.0, self.0.crate_edition(declaration.crate_ref())?);
+        let path = match reference {
+            DeclarationRef::Item(SemanticItemRef::TypeDef(ty)) => paths.type_def_path(ty)?,
+            DeclarationRef::Item(SemanticItemRef::Trait(trait_ref)) => {
+                paths.trait_path(trait_ref)?
+            }
+            _ => None,
+        };
+        let full_span = declaration.span();
+        let target = self.navigation_target(declaration)?;
+        Ok(Some(HoverTypeTarget {
+            path: path.unwrap_or_else(|| target.name.clone()),
+            target,
+            full_span,
+        }))
     }
 
     fn target_for_module(&self, module_ref: ModuleRef) -> anyhow::Result<Option<NavigationTarget>> {

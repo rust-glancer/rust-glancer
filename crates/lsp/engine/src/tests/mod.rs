@@ -39,6 +39,7 @@ mod flow;
 mod folding_flow;
 mod formatting_flow;
 mod global_operation_flow;
+mod hover_actions;
 mod hover_links;
 mod macro_navigation;
 mod rename_flow;

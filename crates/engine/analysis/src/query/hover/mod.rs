@@ -18,6 +18,7 @@ use crate::{
     Analysis, SymbolKind,
     documentation::{DocumentationLinkResolver, SourceDocumentationQuery},
     model::{HoverBlock, HoverInfo, SymbolAt},
+    query::navigation::NavigationTargetProjection,
     source_symbol::{SourceSymbol, SourceSymbolResolver},
 };
 
@@ -33,55 +34,70 @@ impl<'a, 'db> HoverResolver<'a, 'db> {
         crate_ref: CrateRef,
         file_id: FileId,
         offset: u32,
+        include_type_targets: bool,
     ) -> anyhow::Result<Option<HoverInfo>> {
-        if let Some(link) = SourceDocumentationQuery::new(self.0)
+        let symbols = if let Some(link) = SourceDocumentationQuery::new(self.0)
             .link_at(crate_ref, file_id, offset)
             .context("find hovered documentation link")?
         {
-            return self.hover_for_source_symbol(
+            vec![SourceSymbol::plain_declaration(
+                link.declaration,
                 crate_ref,
-                SourceSymbol::plain_declaration(
-                    link.declaration,
-                    crate_ref,
-                    file_id,
-                    SourceLocation::direct(link.span),
-                ),
-            );
-        }
-        let symbols = self
-            .0
-            .source_symbols_at_for_query(crate_ref, file_id, offset)?;
+                file_id,
+                SourceLocation::direct(link.span),
+            )]
+        } else {
+            self.0
+                .source_symbols_at_for_query(crate_ref, file_id, offset)?
+        };
         // A repeated argument may have different meanings at its expanded uses. Show each result,
         // while folding identical hover blocks back into one entry for the written token.
         let mut range = None;
         let mut blocks = UniqueVec::new();
-        for symbol in symbols {
-            let Some(hover) = self.hover_for_source_symbol(crate_ref, symbol)? else {
-                continue;
-            };
-            range.get_or_insert(hover.range);
-            blocks.extend(hover.blocks);
+        let mut types = include_type_targets.then(UniqueVec::new);
+        for source in symbols {
+            let span = source.span();
+            let rendered = self.hover_blocks(crate_ref, source.into_symbol(), types.as_mut())?;
+            if !rendered.is_empty() {
+                range.get_or_insert(span);
+                blocks.extend(rendered);
+            }
         }
-        Ok(range.map(|range| HoverInfo {
+        if blocks.is_empty() {
+            return Ok(None);
+        }
+
+        let mut type_targets = Vec::new();
+        if let Some(types) = types {
+            let projection = NavigationTargetProjection::new(self.0.view_db());
+            for declaration in types {
+                rg_std::check_cancel!(self.0, "hover type targets");
+                if let Some(target) = projection.hover_type_target(declaration)? {
+                    type_targets.push(target);
+                }
+            }
+            type_targets.sort_by(|left, right| left.path.cmp(&right.path));
+        }
+        Ok(Some(HoverInfo {
             range,
             blocks: blocks.into_vec(),
+            type_targets,
         }))
     }
 
-    fn hover_for_source_symbol(
+    fn hover_blocks(
         &self,
         crate_ref: CrateRef,
-        source_symbol: SourceSymbol,
-    ) -> anyhow::Result<Option<HoverInfo>> {
-        let range = Some(source_symbol.span());
-        let symbol = source_symbol.symbol().clone();
+        symbol: SymbolAt,
+        mut type_declarations: Option<&mut UniqueVec<DeclarationRef>>,
+    ) -> anyhow::Result<Vec<HoverBlock>> {
         let source_symbols = SourceSymbolResolver::new(self.0.view_db());
         let declarations = source_symbols.declarations_for_symbol(symbol.clone())?;
         let context = DeclarationDetailsContext::new(Self::module_display_name_for_symbol(&symbol));
         let edition = self.0.view_db().crate_edition(crate_ref)?;
         let details = DeclarationDetailsView::new(self.0.view_db(), edition);
         let type_renderer = TypeRenderer::new(self.0.view_db(), edition);
-        let mut blocks = UniqueVec::new();
+        let mut blocks = Vec::new();
 
         for declaration in declarations {
             let Some(details) = details.details_for_declaration(declaration, &context)? else {
@@ -90,6 +106,13 @@ impl<'a, 'db> HoverResolver<'a, 'db> {
             let mut block = self
                 .hover_block(declaration, details)
                 .context("resolve hover documentation")?;
+            if let Some(types) = &mut type_declarations
+                && let DeclarationRef::Item(
+                    item @ (SemanticItemRef::Function(_) | SemanticItemRef::Trait(_)),
+                ) = declaration
+            {
+                types.extend(TyView::new(self.0.view_db()).signature_type_declarations(item)?);
+            }
             if let (SymbolAt::Expr { expr }, DeclarationRef::Field(field)) = (&symbol, declaration)
             {
                 // On `packet.value`, keep the declaration `value: T` and show what `T` became
@@ -107,17 +130,24 @@ impl<'a, 'db> HoverResolver<'a, 'db> {
             blocks.push(block);
         }
 
-        if blocks.is_empty()
+        // Reuse the selected occurrence and the same type traversal as goto-type-definition.
+        // A plain declaration hover can still skip inference entirely.
+        if (blocks.is_empty() || type_declarations.is_some())
             && let Some(ty) = source_symbols.ty_for_symbol(symbol)?
-            && let Some(block) = self.hover_for_ty(&type_renderer, &ty)?
         {
-            blocks.push(block);
+            if blocks.is_empty()
+                && let Some(block) = self.hover_for_ty(&type_renderer, &ty)?
+            {
+                blocks.push(block);
+            }
+            if let Some(types) = type_declarations
+                && !blocks.is_empty()
+            {
+                types.extend(ty.contained_type_declarations());
+            }
         }
 
-        Ok((!blocks.is_empty()).then_some(HoverInfo {
-            range,
-            blocks: blocks.into_vec(),
-        }))
+        Ok(blocks)
     }
 
     fn module_display_name_for_symbol(symbol: &SymbolAt) -> Option<String> {

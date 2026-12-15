@@ -23,6 +23,7 @@ use rg_text::Name;
 use rg_ty::{
     Ty,
     lookup::{AssociatedItemCandidateRef, ItemPathQuery, MemberMethodCandidateRef},
+    lowering::TypePathResolver,
     signature::{CallableSignature, SemanticSignatureQuery},
 };
 
@@ -241,12 +242,12 @@ impl<'a, 'db> BodyResolutionView<'a, 'db> {
         Ok(Some(context.infer_call_argument_ty(argument)?))
     }
 
-    /// Lower a body-local function's signature where its local types are in scope.
-    pub(crate) fn function_signature(
+    /// Resolve a body-local signature and its bounds where the item was declared.
+    pub(crate) fn with_type_resolver<T>(
         &self,
         body_ref: BodyRef,
-        function: FunctionRef,
-    ) -> anyhow::Result<Option<CallableSignature>> {
+        read: impl FnOnce(&dyn TypePathResolver) -> anyhow::Result<Option<T>>,
+    ) -> anyhow::Result<Option<T>> {
         let Some((body, lookup)) = self.body_with_lookup(body_ref)? else {
             return Ok(None);
         };
@@ -258,7 +259,20 @@ impl<'a, 'db> BodyResolutionView<'a, 'db> {
             &lookup,
             self.db.cancellation().clone(),
         );
-        Ok(SemanticSignatureQuery::with_resolver(self.db, self.db, &context).function(function)?)
+        read(&context)
+    }
+
+    pub(crate) fn function_signature(
+        &self,
+        body_ref: BodyRef,
+        function: FunctionRef,
+    ) -> anyhow::Result<Option<CallableSignature>> {
+        self.with_type_resolver(body_ref, |resolver| {
+            Ok(
+                SemanticSignatureQuery::with_resolver(self.db, self.db, resolver)
+                    .function(function)?,
+            )
+        })
     }
 
     /// Lower a body-local field with access to the surrounding module where it was declared.
@@ -267,20 +281,11 @@ impl<'a, 'db> BodyResolutionView<'a, 'db> {
         body_ref: BodyRef,
         field: FieldRef,
     ) -> anyhow::Result<Option<Ty>> {
-        let Some((body, item_lookup_query)) = self.body_with_lookup(body_ref)? else {
-            return Ok(None);
-        };
-        let context = BodyResolutionContext::new(
-            self.db,
-            self.db,
-            body_ref,
-            body.structure(),
-            &item_lookup_query,
-            self.db.cancellation().clone(),
-        );
-        SemanticSignatureQuery::with_resolver(self.db, self.db, &context)
-            .field_ty(field)
-            .context("lower body-local field type")
+        self.with_type_resolver(body_ref, |resolver| {
+            SemanticSignatureQuery::with_resolver(self.db, self.db, resolver)
+                .field_ty(field)
+                .context("lower body-local field type")
+        })
     }
 
     pub(crate) fn field_access_ty(

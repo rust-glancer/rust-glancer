@@ -22,10 +22,10 @@ use rg_lsp_proto::{
     AnalysisConfig, CapturedSourceInput, CodeActionRequestContext, CompletionClientCapabilities,
     CompletionImport, CompletionImportCandidate, CompletionImportSite, DocumentPositionSnapshot,
     DocumentRevision, DocumentSnapshot, EditorDocumentSnapshot, EditorSnapshot, EngineConfig,
-    EngineResult, EngineService, FoldingClientCapabilities, OpenDocumentSession,
-    OpenDocumentsRevision, QueryError, QueryScope, QueryValue, SaveProposal, SavedProjectChanges,
-    ServiceNotification, SignatureHelpClientCapabilities, SysrootDiscovery, file_uri_to_path,
-    path_to_file_uri, semantic_tokens_legend,
+    EngineResult, EngineService, FoldingClientCapabilities, HoverNavigation, HoverResult,
+    OpenDocumentSession, OpenDocumentsRevision, QueryError, QueryScope, QueryValue, SaveProposal,
+    SavedProjectChanges, ServiceNotification, SignatureHelpClientCapabilities, SysrootDiscovery,
+    file_uri_to_path, path_to_file_uri, semantic_tokens_legend,
 };
 use rg_parse::LineIndex;
 use rg_workspace::SysrootSources;
@@ -331,6 +331,22 @@ impl LspEngineFixture {
 
     fn position_snapshot(&self, path: PathBuf, position: Position) -> DocumentPositionSnapshot {
         self.document_snapshot(path).with_position(position)
+    }
+
+    pub(super) async fn hover(&self, marker: &str, navigation: HoverNavigation) -> HoverResult {
+        let path = self.marker_path(QueryMarkers::Saved, marker);
+        let position = self.marker_position(QueryMarkers::Saved, marker);
+        self.service
+            .clone()
+            .hover(
+                context::current(),
+                self.position_snapshot(path, position),
+                navigation,
+            )
+            .await
+            .expect("hover query should succeed")
+            .into_value()
+            .expect("marker should have a hover")
     }
 
     pub(super) async fn signature_help(
@@ -950,10 +966,10 @@ impl LspEngineFixture {
                 let outcome = self
                     .service
                     .clone()
-                    .hover(context::current(), input)
+                    .hover(context::current(), input, HoverNavigation::Disabled)
                     .await
                     .expect("hover query should succeed");
-                let hover = outcome.into_value();
+                let hover = outcome.into_value().map(|result| result.hover);
 
                 self.render_hover(rendered, path.as_path(), hover.as_ref());
             }

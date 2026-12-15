@@ -1,3 +1,4 @@
+use rg_lsp_proto::{HoverNavigation, HoverResult};
 use tower_lsp_server::{gen_lsp_types::*, jsonrpc::Result};
 
 use crate::methods::DocumentMethodContext;
@@ -11,14 +12,17 @@ use crate::methods::DocumentMethodContext;
 pub(crate) async fn hover(
     ctx: DocumentMethodContext,
     params: HoverParams,
-) -> Result<Option<Hover>> {
+    navigation: HoverNavigation,
+) -> Result<Option<HoverResult>> {
     let position = params.text_document_position_params.position;
     let input = ctx.position(position)?;
     tracing::trace!("hover request received");
     let result = ctx
         .engine_client
         .query("hover", move |engine_client, request_context| async move {
-            engine_client.hover(request_context, input).await
+            engine_client
+                .hover(request_context, input, navigation)
+                .await
         })
         .await;
     let hover = ctx.finish_semantic_query(result)?;

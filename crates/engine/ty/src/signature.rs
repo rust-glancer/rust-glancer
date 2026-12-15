@@ -240,6 +240,40 @@ where
         })
     }
 
+    /// Read all declared trait bounds together, including supertraits and where-clauses.
+    /// For `trait Child: Parent` this includes the requirement `Self: Parent`.
+    pub fn predicates(&self, owner: GenericDefRef) -> Result<Vec<Clause>, ReadError> {
+        let lowering = TypeLoweringQuery::new(&self.item_paths, &self.resolver);
+        lowering.with_storage(|cx| {
+            Ok(lowering
+                .predicates(cx, owner)?
+                .unwrap_or_default()
+                .into_iter()
+                .map(|clause| cx.raise_clause(clause))
+                .collect())
+        })
+    }
+
+    /// Bounds on return-position `impl Trait`, including those nested in a tuple or container.
+    pub fn return_type_bounds(
+        &self,
+        function: FunctionRef,
+    ) -> Result<Vec<TraitRefLowering>, ReadError> {
+        let owner = GenericDefRef::Function(function);
+        let lowering = TypeLoweringQuery::new(&self.item_paths, &self.resolver);
+        lowering.with_storage(|cx| {
+            Ok(lowering
+                .opaque_bounds_for_owner(cx, owner)?
+                .into_iter()
+                .filter(|(ty, _)| {
+                    ty.opaque.owner == owner && ty.opaque.id != OpaqueTyId::ASYNC_RETURN
+                })
+                .flat_map(|(_, bounds)| bounds)
+                .map(|bound| bound.raise(cx))
+                .collect())
+        })
+    }
+
     /// Return the trait bounds carried by one function-owned type parameter.
     ///
     /// This is especially useful for argument-position `impl Trait`: the semantic type is a

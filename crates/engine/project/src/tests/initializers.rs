@@ -64,7 +64,7 @@ pub const fn neighbor() -> u8 { 1 }
                 ) {
                     let offset = text.rfind(marker).expect("hover marker") as u32;
                     let hover = analysis
-                        .hover(target.0, target.1, offset)
+                        .hover(target.0, target.1, offset, false)
                         .expect("hover query")
                         .expect("hover");
                     assert!(
@@ -252,7 +252,7 @@ pub fn caller() { let constant = ARRAY; let returned = array(); let _ = constant
                 let offset = text.find(&format!("{name};")).expect("local use") as u32;
                 let hover = snapshot
                     .analysis()
-                    .hover(context.crate_ref, context.file, offset)
+                    .hover(context.crate_ref, context.file, offset, false)
                     .expect("type hover query")
                     .expect("type hover");
                 let expected = format!("let {name}: [u8; {expected}]");
