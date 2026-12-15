@@ -16,15 +16,17 @@
 //! fn local<T>(value: T) -> Option<T> { ... }
 //! ```
 
-use rg_body_ir::{BodyPath, BodyView, ExprData, ExprKind, PatKind, StmtKind};
-use rg_ir_model::{BodyRef, BodySource, ExprId, FileId, PatId, ScopeId, SourceId};
+use rg_body_ir::{BodyPath, BodyView, ExprData, ExprKind, PatData, PatKind, StmtKind};
+use rg_ir_model::{
+    BodyRef, BodySource, ExprId, FieldKey, FileId, PatId, Path, ScopeId, SourceId, Span,
+};
 use rg_item_tree::{
     FieldItem, FieldList, FunctionItem, GenericParams, ImplItem, ItemKind, ItemNode, ItemTreeId,
     ModuleItem, ModuleSource, TypeBound, TypePath, TypeRef, WherePredicate,
 };
 
 use super::{
-    BodySourceCandidate, RecordFieldKeySurface,
+    BodySourceCandidate, IndexedSourceSurface, ValueReferenceSource,
     walk::{
         PatWalkSite, walk_body_path_type_refs as walk_embedded_body_path_type_refs,
         walk_generic_args_type_refs, walk_pat,
@@ -150,30 +152,55 @@ impl<'body> BodyScanSites<'body> {
         Some(name.unwrap_or(expr.source))
     }
 
-    pub(super) fn walk_record_expr_keys(
+    /// In `User { name }`, the local and the field share a token. Visit the local
+    /// first so rename at the shorthand has the same target inside a macro call.
+    pub(super) fn walk_record_expr_fields(
         &self,
         body: BodyRef,
         expr: &ExprData,
         offset: Option<u32>,
         mut visit: impl FnMut(BodySourceCandidate),
     ) {
-        let ExprKind::Record {
-            path: Some(owner),
-            fields,
-            ..
-        } = &expr.kind
-        else {
+        let ExprKind::Record { path, fields, .. } = &expr.kind else {
             return;
         };
-        let Some(owner) = owner.as_def_map_path() else {
-            return;
-        };
+        let owner = path.as_ref().and_then(BodyPath::as_def_map_path);
+        // A single copied name is enough to find references. To expand a
+        // shorthand we need the surrounding record to come from the input too.
+        let written = self.body.source_at(expr.source).location().is_exact();
         for field in fields {
             let key = self.body.source_at(field.key_location);
             let location = key.location();
             if !location.is_exact() || offset.is_some_and(|offset| !key.span.touches(offset)) {
                 continue;
             }
+            let surface = if field.syntax.is_explicit() {
+                IndexedSourceSurface::RecordFieldKeyExplicit
+            } else {
+                let FieldKey::Named(name) = &field.key else {
+                    continue;
+                };
+                let written_value = written.then_some(key.span);
+                visit(BodySourceCandidate::ValueReference {
+                    body,
+                    scope: expr.scope,
+                    name: field.key_location,
+                    file_id: key.file_id,
+                    location,
+                    source: match field.value {
+                        Some(expr) => ValueReferenceSource::Expr(expr),
+                        None => ValueReferenceSource::Path(Path::unqualified_name(name.as_str())),
+                    },
+                    surface: IndexedSourceSurface::RecordShorthandValue {
+                        key: field.key.clone(),
+                        written_value,
+                    },
+                });
+                IndexedSourceSurface::RecordShorthandFieldKey { written_value }
+            };
+            let Some(owner) = &owner else {
+                continue;
+            };
             visit(BodySourceCandidate::RecordFieldKey {
                 body,
                 scope: expr.scope,
@@ -182,13 +209,7 @@ impl<'body> BodyScanSites<'body> {
                 key: field.key.clone(),
                 file_id: key.file_id,
                 location,
-                surface: if field.syntax.is_explicit() {
-                    RecordFieldKeySurface::Explicit
-                } else {
-                    RecordFieldKeySurface::RecordExprShorthand {
-                        field_span: self.body.span(field.location),
-                    }
-                },
+                surface,
             });
         }
     }
@@ -227,21 +248,25 @@ impl<'body> BodyScanSites<'body> {
                     file_id: key.file_id,
                     location,
                     surface: if field.syntax.is_explicit() {
-                        RecordFieldKeySurface::Explicit
+                        IndexedSourceSurface::RecordFieldKeyExplicit
                     } else {
-                        let field_span = self.body.span(field.location);
-                        let pat_span = self
-                            .body
-                            .pat(field.pat)
-                            .map_or(field_span, |pat| self.body.span(pat.source));
-                        RecordFieldKeySurface::RecordPatShorthand {
-                            field_span,
-                            pat_span,
+                        IndexedSourceSurface::RecordShorthandFieldKey {
+                            written_value: self.written_shorthand_pattern(site.data, field.pat),
                         }
                     },
                 });
             }
         });
+    }
+
+    /// A macro may provide the braces or the `ref` in `S { ref name }`.
+    /// Only expose a pattern range if the caller wrote the whole record.
+    pub(super) fn written_shorthand_pattern(&self, record: &PatData, pat: PatId) -> Option<Span> {
+        if !self.body.source_at(record.source).location().is_exact() {
+            return None;
+        }
+        let value = self.body.source_at(self.body.pat(pat)?.source).location();
+        value.is_exact().then_some(value.span)
     }
 
     /// Walks pattern nodes that belong to body-local pattern syntax.

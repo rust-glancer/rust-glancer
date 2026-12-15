@@ -21,9 +21,9 @@ use rg_semantic_ir::{SourceSelection, TypePathContext};
 use rg_std::UniqueVec;
 
 use super::scan::{
-    AttributeSourceScanner, BindingSurface, BodyCursorScanner, BodySourceCandidate,
-    BodySourceScanner, DefinitionSourceCandidate, DefinitionSourceScanner, RecordFieldKeySurface,
-    SignatureSourceCandidate, SignatureSourceScanner, ValueReferenceSource, ValueReferenceSurface,
+    AttributeSourceScanner, BodyCursorScanner, BodySourceCandidate, BodySourceScanner,
+    DefinitionSourceCandidate, DefinitionSourceScanner, SignatureSourceCandidate,
+    SignatureSourceScanner, ValueReferenceSource,
 };
 use crate::{
     IndexedViewDb,
@@ -91,30 +91,18 @@ pub enum IndexedSourceSurface {
     /// The key is a field reference, but the source spelling already has separate key and value
     /// syntax, so field rename still edits only the key token.
     RecordFieldKeyExplicit,
-    /// Field-key side of record-expression shorthand, e.g. the field `name` in `User { name }`.
+    /// Field side of `S { name }` or `let S { ref name } = s`. The written value
+    /// covers `name` or `ref name`, including any pattern modifiers.
     ///
-    /// Renaming the field has to expand the field to `title: name`, while renaming the local value
-    /// is handled by the paired `RecordExprShorthandValue` occurrence.
-    RecordExprShorthandFieldKey { field_span: Span },
-    /// Field-key side of record-pattern shorthand, e.g. the field `name` in `User { ref name }`.
-    ///
-    /// Renaming the field rewrites the whole field to `title: ref name` so pattern modifiers and
-    /// subpatterns stay intact.
-    RecordPatShorthandFieldKey { field_span: Span, pat_span: Span },
-    /// Value-reference side of record-expression shorthand, e.g. the local `name` in `User { name }`.
-    ///
-    /// Renaming the local value rewrites the field to `name: title` instead of changing the field
-    /// key.
-    RecordExprShorthandValue { key: FieldKey, field_span: Span },
-    /// Binding-declaration side of record-pattern shorthand, e.g. the binding in `User { ref name }`.
-    ///
-    /// Renaming the binding rewrites the whole field to `name: ref title`, preserving the field key
-    /// and any pattern syntax around the binding name.
-    RecordPatShorthandBinding {
+    /// When `make!(name)` expands to `S { name }`, both meanings still point to
+    /// the argument. Neither side has a written shorthand to expand there.
+    RecordShorthandFieldKey { written_value: Option<Span> },
+    /// The other side of the shorthand. A record expression refers to a value
+    /// and a record pattern declares a binding. Both need the original field
+    /// name if the user renames the local.
+    RecordShorthandValue {
         key: FieldKey,
-        field_span: Span,
-        pat_span: Span,
-        binding_name_span: Span,
+        written_value: Option<Span>,
     },
 }
 
@@ -753,20 +741,6 @@ impl<'a, 'db> SourceOccurrenceView<'a, 'db> {
                 ..
             } => {
                 let declaration = DeclarationRef::body_binding(BodyBindingRef { body, binding });
-                let surface = match surface {
-                    BindingSurface::Plain => IndexedSourceSurface::Plain,
-                    BindingSurface::RecordPatShorthand {
-                        key,
-                        field_span,
-                        pat_span,
-                        binding_name_span,
-                    } => IndexedSourceSurface::RecordPatShorthandBinding {
-                        key,
-                        field_span,
-                        pat_span,
-                        binding_name_span,
-                    },
-                };
                 Some(IndexedSourceOccurrence::declaration_with_surface(
                     IndexedSourceFact::Declaration(declaration),
                     crate_ref,
@@ -807,32 +781,17 @@ impl<'a, 'db> SourceOccurrenceView<'a, 'db> {
                 file_id,
                 surface,
                 ..
-            } => {
-                let surface = match surface {
-                    RecordFieldKeySurface::Explicit => IndexedSourceSurface::RecordFieldKeyExplicit,
-                    RecordFieldKeySurface::RecordExprShorthand { field_span } => {
-                        IndexedSourceSurface::RecordExprShorthandFieldKey { field_span }
-                    }
-                    RecordFieldKeySurface::RecordPatShorthand {
-                        field_span,
-                        pat_span,
-                    } => IndexedSourceSurface::RecordPatShorthandFieldKey {
-                        field_span,
-                        pat_span,
-                    },
-                };
-                Some(IndexedSourceOccurrence::reference_with_surface(
-                    IndexedSourceFact::RecordField {
-                        scope: LexicalScopeRef::new(body, scope),
-                        owner,
-                        key,
-                    },
-                    crate_ref,
-                    file_id,
-                    location,
-                    surface,
-                ))
-            }
+            } => Some(IndexedSourceOccurrence::reference_with_surface(
+                IndexedSourceFact::RecordField {
+                    scope: LexicalScopeRef::new(body, scope),
+                    owner,
+                    key,
+                },
+                crate_ref,
+                file_id,
+                location,
+                surface,
+            )),
             BodySourceCandidate::ValueReference {
                 body,
                 scope,
@@ -849,12 +808,6 @@ impl<'a, 'db> SourceOccurrenceView<'a, 'db> {
                         scope: LexicalScopeRef::new(body, scope),
                         path,
                     },
-                };
-                let surface = match surface {
-                    ValueReferenceSurface::Plain => IndexedSourceSurface::Plain,
-                    ValueReferenceSurface::RecordExprShorthand { key, field_span } => {
-                        IndexedSourceSurface::RecordExprShorthandValue { key, field_span }
-                    }
                 };
                 Some(IndexedSourceOccurrence::reference_with_surface(
                     fact, crate_ref, file_id, location, surface,

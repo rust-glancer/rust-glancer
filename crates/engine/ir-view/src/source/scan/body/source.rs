@@ -91,7 +91,7 @@ impl<'txn, 'db> BodySourceScanner<'txn, 'db> {
             }
             self.push_expression_reference_candidates(body_ref, body, &mut candidates)
                 .context("collect body occurrences")?;
-            self.push_record_field_key_candidates(body_ref, body, &mut candidates)
+            self.push_record_field_candidates(body_ref, body, &mut candidates)
                 .context("collect body occurrences")?;
 
             TypePathSourceScanner::in_crate(body_ref, body, self.file_id, &mut candidates).scan();
@@ -142,8 +142,8 @@ impl<'txn, 'db> BodySourceScanner<'txn, 'db> {
         Ok(())
     }
 
-    /// Adds record field keys that resolve through their record owner type.
-    fn push_record_field_key_candidates(
+    /// Add field keys and the implicit values in shorthand expressions.
+    fn push_record_field_candidates(
         &self,
         body_ref: BodyRef,
         body: BodyView<'_>,
@@ -153,7 +153,7 @@ impl<'txn, 'db> BodySourceScanner<'txn, 'db> {
         for expr in body.exprs() {
             rg_std::check_cancel!(self.db, "body occurrence candidates");
             if self.file_matches(body.source_at(expr.source).file_id) {
-                sites.walk_record_expr_keys(body_ref, expr, None, |candidate| {
+                sites.walk_record_expr_fields(body_ref, expr, None, |candidate| {
                     candidates.push(candidate);
                 });
             }

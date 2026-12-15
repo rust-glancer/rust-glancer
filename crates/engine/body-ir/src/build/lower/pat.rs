@@ -96,7 +96,9 @@ impl BodyLowering<'_> {
         options: PatLoweringOptions,
         bindings: &mut Vec<BindingId>,
     ) -> PatId {
-        let source = self.source_id(pat.syntax());
+        // Keep copied patterns together, including modifiers in `User { ref name }`.
+        let source = self.fragment_source(pat.syntax());
+        let source = self.builder.sources.record(source);
         let kind = options.kind;
         let alloc_bindings = options.alloc_bindings;
         let ident_binding = options.ident_binding;

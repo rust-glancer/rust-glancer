@@ -215,8 +215,7 @@ impl ReferenceSearchHints {
             }
             SymbolAt::RecordField { key, .. } => Ok(Some(key.declaration_label())),
             SymbolAt::Expr { expr } => {
-                if let IndexedSourceSurface::RecordExprShorthandValue { key, .. } =
-                    candidate.surface()
+                if let IndexedSourceSurface::RecordShorthandValue { key, .. } = candidate.surface()
                 {
                     return Ok(Some(key.declaration_label()));
                 }

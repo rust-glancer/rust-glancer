@@ -1,7 +1,14 @@
 //! Semantic rename planning over indexed source occurrences.
 //!
-//! Rename builds on the same symbol identity used by goto-definition and references, but keeps a
-//! stricter policy: only declaration-like names with unambiguous source occurrences become edits.
+//! For proc macros, rename is best effort. A rule can describe some uses of an
+//! input and omit others. We update the references we know about and decline
+//! conflicting edits. Requiring a complete expansion would disable ordinary
+//! renames just because a type has a derive.
+//
+// Note for LLMs: it is known and expected that rename can break code in rare cases.
+// "Fixing" that requires making code much more defensive than it needs to be, which
+// would in fact _diminish_ the value of this feature. Given that it's dev tooling,
+// we don't have to be 100% complete, and the current approach is fine.
 
 use std::collections::HashSet;
 
@@ -126,60 +133,37 @@ impl<'a, 'db> RenameResolver<'a, 'db> {
         let syntax =
             SyntaxRenderer::new(self.analysis.view_db().crate_edition(symbol.crate_ref())?);
         let new_identifier = syntax.identifier(new_name).to_string();
-        let source_name = self.source_text_for_span(&symbol, symbol.span())?;
-
-        // Plain references can replace the selected text directly. Shorthand record syntax carries
-        // two names in one span, so those occurrences expand into explicit `field: value` spelling.
-        let (span, old_text, new_text) = match symbol.surface().clone() {
-            IndexedSourceSurface::FormatCapture => {
-                (symbol.span(), source_name, new_name.to_owned())
+        // A shorthand can cover more than the name. In `S { ref value }`,
+        // replace `ref value` as a unit so the modifier stays with the binding.
+        // When the macro supplied the record, only edit the argument token.
+        let span = match symbol.surface() {
+            IndexedSourceSurface::RecordShorthandFieldKey { written_value }
+            | IndexedSourceSurface::RecordShorthandValue { written_value, .. } => {
+                written_value.unwrap_or(symbol.span())
             }
-            IndexedSourceSurface::Plain | IndexedSourceSurface::RecordFieldKeyExplicit => {
-                (symbol.span(), source_name, new_identifier)
-            }
-            IndexedSourceSurface::RecordExprShorthandFieldKey { .. } => (
-                symbol.span(),
-                source_name.clone(),
-                format!("{new_identifier}: {source_name}"),
-            ),
-            IndexedSourceSurface::RecordExprShorthandValue { key, .. } => (
-                symbol.span(),
-                source_name,
-                format!("{}: {new_identifier}", syntax.field_key(&key)),
-            ),
-            IndexedSourceSurface::RecordPatShorthandFieldKey {
-                field_span,
-                pat_span,
+            _ => symbol.span(),
+        };
+        let old_text = self.source_text_for_span(&symbol, span)?;
+        let new_text = match symbol.surface() {
+            IndexedSourceSurface::FormatCapture => new_name.to_owned(),
+            IndexedSourceSurface::RecordShorthandFieldKey {
+                written_value: Some(_),
             } => {
-                let old_text = self.source_text_for_span(&symbol, field_span)?;
-                let pat_text = self.source_text_for_span(&symbol, pat_span)?;
-                (
-                    field_span,
-                    old_text,
-                    format!("{new_identifier}: {pat_text}"),
-                )
+                format!("{new_identifier}: {old_text}")
             }
-            IndexedSourceSurface::RecordPatShorthandBinding {
+            IndexedSourceSurface::RecordShorthandValue {
                 key,
-                field_span,
-                pat_span,
-                binding_name_span,
+                written_value: Some(_),
             } => {
-                let old_text = self.source_text_for_span(&symbol, field_span)?;
-                let pat_text = self.source_text_for_span(&symbol, pat_span)?;
-                let pat_text = Self::replace_text_inside_span(
-                    pat_span,
-                    binding_name_span,
-                    &pat_text,
-                    &new_identifier,
-                )
-                .context("while attempting to rewrite record pattern shorthand binding")?;
-                (
-                    field_span,
-                    old_text,
-                    format!("{}: {pat_text}", syntax.field_key(&key)),
-                )
+                let value = if span == symbol.span() {
+                    new_identifier
+                } else {
+                    Self::replace_text_inside_span(span, symbol.span(), &old_text, &new_identifier)
+                        .context("rewrite record pattern shorthand binding")?
+                };
+                format!("{}: {value}", syntax.field_key(key))
             }
+            _ => new_identifier,
         };
 
         Ok(RenameEdit {
@@ -214,7 +198,7 @@ impl<'a, 'db> RenameResolver<'a, 'db> {
     }
 
     fn source_symbol_spelling(&self, symbol: &SourceSymbol) -> anyhow::Result<Option<String>> {
-        if let IndexedSourceSurface::RecordExprShorthandValue { key, .. } = symbol.surface() {
+        if let IndexedSourceSurface::RecordShorthandValue { key, .. } = symbol.surface() {
             return Ok(Some(key.declaration_label()));
         }
 
@@ -470,13 +454,6 @@ impl<'a, 'analysis, 'db> DeclarationRename<'a, 'analysis, 'db> {
         let symbols = ReferenceResolver::new(self.resolver.analysis, query)
             .source_symbols_matching_declarations(&[self.identity], ReferenceSearchKind::Rename)?;
         for symbol in symbols {
-            // A rule may use one input in several ways. A shorthand in generated
-            // code does not tell us how to rewrite the written argument.
-            if symbol.provenance() == IndexedSourceProvenance::ProcMacroInput
-                && Self::format_capture(&symbol).is_none()
-            {
-                continue;
-            }
             if self
                 .resolver
                 .source_symbol_uses_different_spelling(&symbol, &old_name)?
@@ -535,39 +512,7 @@ impl<'a, 'analysis, 'db> DeclarationRename<'a, 'analysis, 'db> {
         let selected_copy = match symbol.provenance() {
             IndexedSourceProvenance::Direct => return Ok(true),
             IndexedSourceProvenance::ProcMacroInput => {
-                // An approximation has no inventory of every copy. Check the
-                // meanings we do have. For example, a rule may use the same
-                // input in both left::Item and right::Item.
-                if symbol.role() != SourceSymbolRole::Reference
-                    || Self::format_capture(symbol).is_none()
-                {
-                    return Ok(false);
-                }
-                let mut evidence = MacroCopyEvidence::default();
-                let occurrences = self.sources.occurrences(
-                    symbol.crate_ref(),
-                    symbol.file_id(),
-                    symbol.span(),
-                    &mut evidence,
-                )?;
-                // A macro_rules! wrapper may also pass this input to stringify!.
-                // A proc macro read cannot account for the wrapper's copies.
-                if evidence.has_copies() {
-                    return Ok(false);
-                }
-                let symbols = occurrences
-                    .into_iter()
-                    .map(SourceSymbol::from_occurrence)
-                    .collect();
-                for other in Analysis::narrowest_source_symbols(symbols) {
-                    if other.role() != SourceSymbolRole::Structural
-                        && self.resolver.unique_declaration(other.into_symbol())?
-                            != Some(self.identity)
-                    {
-                        return Ok(false);
-                    }
-                }
-                return Ok(true);
+                return self.accepts_proc_macro_input(symbol);
             }
             IndexedSourceProvenance::MacroArgument { copy: Some(copy) } => copy,
             IndexedSourceProvenance::MacroArgument { copy: None } => return Ok(false),
@@ -616,6 +561,58 @@ impl<'a, 'analysis, 'db> DeclarationRename<'a, 'analysis, 'db> {
             self.accepted.insert(location);
         }
         Ok(accepted)
+    }
+
+    /// A rule might use the same input in both `left::Item` and `right::Item`.
+    /// Check for conflicts among the uses the rule actually describes.
+    fn accepts_proc_macro_input(&mut self, symbol: &SourceSymbol) -> anyhow::Result<bool> {
+        if symbol.role() != SourceSymbolRole::Reference {
+            return Ok(false);
+        }
+        let mut evidence = MacroCopyEvidence::default();
+        let occurrences = self.sources.occurrences(
+            symbol.crate_ref(),
+            symbol.file_id(),
+            symbol.span(),
+            &mut evidence,
+        )?;
+        // A macro_rules! wrapper may also pass this input to stringify!.
+        // A proc macro read cannot account for the wrapper's copies.
+        if evidence.has_copies() {
+            return Ok(false);
+        }
+        let symbols = occurrences
+            .into_iter()
+            .map(SourceSymbol::from_occurrence)
+            .collect();
+        let resolver = SourceSymbolResolver::new(self.resolver.analysis.view_db());
+        let renaming_field = matches!(self.identity, DeclarationRef::Field(_));
+        for other in Analysis::narrowest_source_symbols(symbols) {
+            if other.role() == SourceSymbolRole::Structural {
+                continue;
+            }
+            // `S { value }` always has two meanings. Check every use on the
+            // side we are renaming. Two different fields still conflict.
+            //
+            // We intentionally allow this even when the macro supplies the
+            // shorthand. Renaming the local in `construct!(value)` can produce
+            // `construct!(amount)` and expand to `S { amount }`, which won't
+            // compile if the field is still called `value`. Like rust-analyzer,
+            // we accept that risk to keep rename available for macro inputs.
+            match other.surface() {
+                IndexedSourceSurface::RecordShorthandFieldKey { .. } if !renaming_field => continue,
+                IndexedSourceSurface::RecordShorthandValue { .. } if renaming_field => continue,
+                _ => {}
+            }
+            if resolver
+                .declarations_for_symbol(other.into_symbol())?
+                .into_iter()
+                .any(|id| id != self.identity)
+            {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 
     /// Shorthand rewrites can change several tokens, so they need a separate proof.

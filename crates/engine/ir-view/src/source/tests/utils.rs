@@ -112,8 +112,7 @@ fn render_occurrence(
 ) -> String {
     let surface = match surface {
         IndexedSourceSurface::FormatCapture => "format_capture".to_string(),
-        IndexedSourceSurface::RecordExprShorthandFieldKey { .. }
-        | IndexedSourceSurface::RecordPatShorthandFieldKey { .. } => {
+        IndexedSourceSurface::RecordShorthandFieldKey { .. } => {
             let IndexedSourceFact::RecordField { owner, key, .. } = fact else {
                 panic!("record field surface should carry a record field fact");
             };
@@ -122,11 +121,12 @@ fn render_occurrence(
                 key.declaration_label()
             )
         }
-        IndexedSourceSurface::RecordExprShorthandValue { key, .. } => {
-            format!("record_shorthand_value {}", key.declaration_label())
-        }
-        IndexedSourceSurface::RecordPatShorthandBinding { key, .. } => {
-            format!("record_shorthand_binding {}", key.declaration_label())
+        IndexedSourceSurface::RecordShorthandValue { key, .. } => {
+            if role == IndexedSourceRole::Declaration {
+                format!("record_shorthand_binding {}", key.declaration_label())
+            } else {
+                format!("record_shorthand_value {}", key.declaration_label())
+            }
         }
         IndexedSourceSurface::Plain | IndexedSourceSurface::RecordFieldKeyExplicit => match fact {
             IndexedSourceFact::Declaration(declaration) => match declaration {

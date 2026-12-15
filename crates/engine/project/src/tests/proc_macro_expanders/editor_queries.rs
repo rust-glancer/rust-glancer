@@ -665,6 +665,43 @@ impl EditorQueries<'_, '_> {
         assert_eq!(flag.range.expect("flag hover range").len(), 2);
     }
 
+    /// Check the whole edit list, including the text replaced at each marker.
+    #[track_caller]
+    fn check_rename(&self, start: &str, new_name: &str, expected: &[(&str, &str, &str)]) {
+        let (context, offset) = self.position(start);
+        let result = self
+            .snapshot
+            .analysis()
+            .rename(
+                context.crate_ref,
+                context.file,
+                offset,
+                new_name,
+                ReferenceQuery::find_references(&[context.crate_ref], true),
+            )
+            .unwrap()
+            .unwrap_or_else(|| panic!("expected rename from {start}"));
+        assert_eq!(
+            result.edits.len(),
+            expected.len(),
+            "{start}: {:?}",
+            result.edits
+        );
+        for (edit, &(marker, old, new)) in result.edits.iter().zip(expected) {
+            let (context, at) = self.position(marker);
+            assert_eq!(
+                (
+                    edit.file_id,
+                    edit.span.start,
+                    edit.old_text.as_str(),
+                    edit.new_text.as_str()
+                ),
+                (context.file, at, old, new),
+                "from {start} at {marker}",
+            );
+        }
+    }
+
     fn check_rename_and_references(&self) {
         let analysis = self.snapshot.analysis();
 
@@ -1249,15 +1286,80 @@ fn use_it() {
 }
 
 #[test]
-fn rename_rejects_a_proc_macro_argument_with_two_meanings() {
+fn rename_expands_only_the_shorthand_written_in_proc_macro_input() {
+    let fixture = ProjectFixture::build(&function_fixture_spec(
+        r#"macro_rules! observe {
+            (construct $name:ident) => { S { $name } };
+            (copy $e:expr) => { $e };
+            ($e:expr) => unknown reads { expr($e); };
+        }"#,
+        r#"
+use provider::observe;
+struct S { $field$value: i32 }
+fn example(input: S) {
+    let $local$value = 42;
+    observe!(S { $read$value });
+    observe!(copy S { $copy$value });
+    observe!(construct $bare$value);
+    observe!({
+        let S { $pattern$ref value } = input;
+        *value
+    });
+}
+"#,
+    ));
+
+    fixture.project().inspect(|snapshot| {
+        let editor = EditorQueries {
+            fixture: &fixture,
+            snapshot,
+        };
+        for start in ["local", "read", "copy", "bare"] {
+            editor.check_rename(
+                start,
+                "amount",
+                &[
+                    ("local", "value", "amount"),
+                    ("read", "value", "value: amount"),
+                    ("copy", "value", "value: amount"),
+                    ("bare", "value", "amount"),
+                ],
+            );
+        }
+        editor.check_rename(
+            "field",
+            "amount",
+            &[
+                ("field", "value", "amount"),
+                ("read", "value", "amount: value"),
+                ("copy", "value", "amount: value"),
+                ("bare", "value", "amount"),
+                ("pattern", "ref value", "amount: ref value"),
+            ],
+        );
+    });
+}
+
+#[test]
+fn rename_rejects_conflicting_uses_of_a_proc_macro_argument() {
     let fixture = ProjectFixture::build(&function_fixture_spec(
         r#"macro_rules! observe {
             ($name:ident) => { fn generated(_: left::$name, _: right::$name) {} };
+            (both $name:ident) => { (A { $name }, B { $name }) };
+            (unknown $name:ident) => { ($name, missing::$name) };
         }"#,
         r#"
 mod left { pub struct $left$Item; }
 mod right { pub struct $right$Item; }
 provider::observe!($input$Item);
+
+struct A { $a$value: i32 }
+struct B { $b$value: i32 }
+fn example() {
+    let $local$value = 42;
+    provider::observe!(both $both$value);
+    provider::observe!(unknown $unknown$value);
+}
 "#,
     ));
     fixture.project().inspect(|snapshot| {
@@ -1265,7 +1367,25 @@ provider::observe!($input$Item);
             fixture: &fixture,
             snapshot,
         };
-        for marker in ["left", "right"] {
+        // Both records use the same local. The unresolved path adds no
+        // conflicting declaration. Each written argument gets one edit.
+        editor.check_rename(
+            "local",
+            "amount",
+            &[
+                ("local", "value", "amount"),
+                ("both", "value", "amount"),
+                ("unknown", "value", "amount"),
+            ],
+        );
+
+        // The same argument supplies two distinct types or two distinct fields.
+        for (marker, usage) in [
+            ("left", "input"),
+            ("right", "input"),
+            ("a", "both"),
+            ("b", "both"),
+        ] {
             let (context, at) = editor.position(marker);
             let crates = [context.crate_ref];
             let query = ReferenceQuery::find_references(&crates, true);
@@ -1276,7 +1396,7 @@ provider::observe!($input$Item);
             assert!(
                 references
                     .iter()
-                    .any(|r| r.span.start == editor.position("input").1),
+                    .any(|r| r.span.start == editor.position(usage).1),
                 "{marker}"
             );
             assert!(

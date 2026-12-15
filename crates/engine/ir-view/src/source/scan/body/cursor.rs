@@ -25,7 +25,7 @@ use rg_semantic_ir::SemanticItemSource as _;
 use rg_source::ReadError;
 
 use super::{
-    BodySourceCandidate, RecordFieldKeySurface,
+    BodySourceCandidate, IndexedSourceSurface,
     declarations::BodyDeclarationScanner,
     paths::{BodyPathSourceScanner, TypePathSourceScanner},
     sites::BodyScanSites,
@@ -131,46 +131,32 @@ impl<'txn, 'db> BodyCursorScanner<'txn, 'db> {
         // are considered below, while ordinary parent expressions stay outside this boundary.
         let inside_expansion = self.macro_source_touches_offset(body);
 
-        // First look at expressions under the cursor: calls, paths, field accesses, literals, and
-        // so on. Record shorthand values are skipped here because the key token has its own
-        // source-level candidate.
+        // The record scan supplies both meanings of a shorthand. Skip its
+        // implicit expression so it doesn't also look like a plain identifier.
         for (expr_idx, expr) in body.exprs().iter().enumerate() {
             let source = body.source_at(expr.source);
-            if source.file_id != self.file_id {
-                continue;
-            }
-            let name = BodyScanSites::expression_name(expr);
-            if !source.is_written() {
-                sites.walk_record_expr_keys(body_ref, expr, Some(self.offset), |candidate| {
-                    best.consider_record_field(candidate);
-                });
-                let name = name.unwrap_or(expr.source);
-                let location = body.source_at(name).location();
-                if location.is_macro_argument() && location.span.touches(self.offset) {
-                    best.consider(BodySourceCandidate::Expr {
-                        body: body_ref,
-                        expr: ExprId(expr_idx),
-                        name,
-                        file_id: source.file_id,
-                        location,
-                    });
-                }
-                continue;
-            }
-            if inside_expansion
-                || !source.span.touches(self.offset)
+            if source.file_id != self.file_id
+                || (source.is_written() && (inside_expansion || !source.span.touches(self.offset)))
                 || record_shorthand_values.contains(&ExprId(expr_idx))
             {
                 continue;
             }
-            // A direct expression also provides its type when the cursor is on punctuation.
-            sites.walk_record_expr_keys(body_ref, expr, Some(self.offset), |candidate| {
+            sites.walk_record_expr_fields(body_ref, expr, Some(self.offset), |candidate| {
                 best.consider_record_field(candidate);
             });
-            let name = name
-                .filter(|&name| body.span(name).touches(self.offset))
-                .unwrap_or(expr.source);
+
+            // A direct expression can answer on punctuation too. In an
+            // expansion only the mapped argument under the cursor can answer.
+            let mut name = BodyScanSites::expression_name(expr).unwrap_or(expr.source);
+            if source.is_written() && !body.span(name).touches(self.offset) {
+                name = expr.source;
+            }
             let location = body.source_at(name).location();
+            if !source.is_written()
+                && (!location.is_macro_argument() || !location.span.touches(self.offset))
+            {
+                continue;
+            }
             best.consider(BodySourceCandidate::Expr {
                 body: body_ref,
                 expr: ExprId(expr_idx),
@@ -321,9 +307,9 @@ impl BestCursorCandidate {
             || matches!(
                 candidate,
                 BodySourceCandidate::RecordFieldKey {
-                    surface: RecordFieldKeySurface::Explicit,
+                    surface: IndexedSourceSurface::RecordFieldKeyExplicit,
                     ..
-                }
+                } | BodySourceCandidate::ValueReference { .. }
             )
         {
             self.consider_mapped(candidate);
