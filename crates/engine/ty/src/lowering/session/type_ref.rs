@@ -112,7 +112,15 @@ where
         inference: Option<&InferenceTable<'s>>,
     ) -> Result<Ty<'s>, ReadError> {
         match ty {
-            TypeRef::Unknown(_) | TypeRef::Pattern(_) => Ok(self.cx.unknown()),
+            TypeRef::Unknown(_) => Ok(self.cx.unknown()),
+            TypeRef::Pattern(pattern) => {
+                // For fields in `core`, treat `pattern_type!(*const T is !null)` as
+                // `*const T`. A user macro with the same name can mean anything.
+                let Some(base) = pattern.sysroot_field_base() else {
+                    return Ok(self.cx.unknown());
+                };
+                self.lower_type_ref_with_mode(base, impl_trait_mode, inference)
+            }
             TypeRef::DynTrait(bounds) => {
                 // Only the ordinary trait supplies methods and associated types. Auto traits
                 // are separate predicates, so `dyn Send + Reader` has the same shape as

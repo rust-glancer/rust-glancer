@@ -94,15 +94,6 @@ impl TypeRef {
         }
     }
 
-    /// Use the base type of a pattern field in `core` when inferring field and
-    /// constructor types or solving auto traits. The written type stays available for display.
-    pub fn field_type_for_inference(&self) -> &Self {
-        match self {
-            Self::Pattern(pattern) if pattern.is_sysroot_field => &pattern.base,
-            _ => self,
-        }
-    }
-
     /// Returns true when this type syntax is the special `Self` type.
     pub fn is_self_type(&self) -> bool {
         matches!(self, Self::Path(path) if path.is_self_type())
@@ -194,6 +185,12 @@ pub struct PatternTypeRef {
     pub(crate) written: String,
     pub(crate) base: TypeRef,
     pub(crate) is_sysroot_field: bool,
+}
+
+impl PatternTypeRef {
+    pub fn sysroot_field_base(&self) -> Option<&TypeRef> {
+        self.is_sysroot_field.then_some(&self.base)
+    }
 }
 
 /// Path syntax used as a type, with occurrence IDs and generic arguments kept intact.

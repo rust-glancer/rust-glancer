@@ -29,7 +29,10 @@ fn pattern_type_base_preserves_the_typed_path_location() {
 
     ty.mark_sysroot_pattern_field();
     assert_eq!(ty.to_string(), "crate::pattern_type!(*const T is !null)");
-    let TypeRef::RawPointer { inner, .. } = ty.field_type_for_inference() else {
+    let TypeRef::Pattern(pattern) = ty else {
+        panic!("expected a pattern type");
+    };
+    let Some(TypeRef::RawPointer { inner, .. }) = pattern.sysroot_field_base() else {
         panic!("the pattern's base is a pointer");
     };
     let TypeRef::Path(path) = inner.as_ref() else {
