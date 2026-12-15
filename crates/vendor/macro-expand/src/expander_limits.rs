@@ -6,6 +6,8 @@ use rg_tt::{
     tt::{Leaf, LitKind, TokenTree},
 };
 
+use crate::mbe::{ExpandError, ExpandErrorKind};
+
 /// The evaluator needs to distinguish an exhausted budget from a rule that
 /// didn't match, even after a nested matcher has added context to its error.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -30,7 +32,7 @@ impl std::error::Error for ExpansionLimit {}
 pub(crate) const MAX_WORK: usize = 65_536;
 
 /// All strict matches, including probes inside a selector, share one invocation's budget.
-pub struct ExpanderWork(pub(crate) std::cell::Cell<usize>);
+pub struct ExpanderWork(std::cell::Cell<usize>);
 
 impl Default for ExpanderWork {
     fn default() -> Self {
@@ -39,6 +41,20 @@ impl Default for ExpanderWork {
 }
 
 impl ExpanderWork {
+    /// Failed attempts count too. A later pattern only gets the remaining budget.
+    pub(crate) fn run<T>(
+        &self,
+        f: impl FnOnce(&mut usize) -> Result<T, ExpandError>,
+    ) -> anyhow::Result<T> {
+        let mut remaining = self.0.get();
+        let result = f(&mut remaining);
+        self.0.set(remaining);
+        result.map_err(|error| match &error.inner.1 {
+            ExpandErrorKind::LimitExceeded => ExpansionLimit::Work.into(),
+            _ => anyhow::anyhow!("{error}"),
+        })
+    }
+
     pub fn spend(&self, count: usize) -> Result<(), ExpansionLimit> {
         self.0.set(
             self.0

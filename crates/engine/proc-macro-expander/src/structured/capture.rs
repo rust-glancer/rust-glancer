@@ -1,11 +1,10 @@
-//! Ask the Rust matcher to transcribe one group per capture. Repeated
-//! captures get one more group per iteration, including empty iterations.
-//! For example, `get(x, y); clear()` can give `{{get}{clear}} {{{x}{y}}{}}`.
+//! The rule language adds one fragment to the Rust matcher. `$args:tokens`
+//! matches `$($args:tt)*`, but the template sees a single sequence of tokens.
 
 use anyhow::{Context as _, Result};
-use proc_macro2::{Delimiter, Group, Ident, TokenStream, TokenTree};
+use proc_macro2::{Delimiter, Group, TokenStream, TokenTree};
 use quote::quote;
-use rg_macro_expand::ExpanderRule;
+use rg_macro_expand::{ExpanderCapture, ExpanderCaptures, ExpanderMatcher, MatcherInput};
 use rg_tt::{Span, TopSubtree};
 use syn::parse::ParseStream;
 
@@ -18,38 +17,10 @@ use crate::{
     tokens,
 };
 
-#[derive(Debug)]
-struct Capture {
-    name: String,
-    path: Vec<MatcherGroup>,
-}
-
-impl Capture {
-    fn fields(captures: &[Self]) -> Fields {
-        captures
-            .iter()
-            .map(|c| (c.name.clone(), c.path.clone()))
-            .collect()
-    }
-
-    fn value(group: TopSubtree, depth: usize) -> Result<Value> {
-        if depth == 0 {
-            return Ok(Value::from(group));
-        }
-        let mut groups = group.iter();
-        let mut values = Vec::new();
-        while !groups.is_empty() {
-            values.push(Self::value(tokens::take_group(&mut groups)?, depth - 1)?);
-        }
-        Ok(Value::Repeated(values.into()))
-    }
-}
-
 #[derive(Default)]
 pub(super) struct Matcher {
     pub(super) pattern: TokenStream,
-    captures: Vec<Capture>,
-    template: TokenStream,
+    pub(super) fields: Fields,
     path: Vec<MatcherGroup>,
     next_group: usize,
     pub(super) has_tail: bool,
@@ -62,23 +33,12 @@ impl Matcher {
         Ok(matcher)
     }
 
-    /// Entry patterns cannot consume the comma boundary. Add a private
-    /// optional tail to return the unconsumed part of the input.
-    pub(super) fn entry(tokens: TokenStream, span: Span) -> Result<(CapturePattern, String)> {
+    /// At the top level of an entry, a `:tokens` capture would swallow
+    /// the separator and all subsequent entries.
+    pub(super) fn entry(tokens: TokenStream, span: Span) -> Result<CapturePattern> {
         let mut matcher = Self::default();
         matcher.pattern = matcher.lower(tokens, false)?;
-        let mut name = String::from("__rg_tail");
-        while matcher.captures.iter().any(|c| c.name == name) {
-            name.push('_');
-        }
-        let tail = quote::format_ident!("{name}");
-        let rest = matcher.lower(quote!($(, $ #tail:tokens)?), true)?;
-        matcher.pattern.extend(rest);
-        Ok((matcher.compile(span)?, name))
-    }
-
-    pub(super) fn fields(&self) -> Fields {
-        Capture::fields(&self.captures)
+        matcher.compile(span)
     }
 
     pub(super) fn compile(self, span: Span) -> Result<CapturePattern> {
@@ -87,14 +47,10 @@ impl Matcher {
             (Some(TokenTree::Ident(id)), None) => Some(id.to_string()),
             _ => None,
         };
-        let rule = ExpanderRule::compile(
-            &tokens::token_tree(self.pattern, span)?,
-            &tokens::token_tree(self.template, span)?,
-        )?;
         Ok(CapturePattern {
             literal,
-            rule,
-            captures: self.captures,
+            matcher: ExpanderMatcher::compile(&tokens::token_tree(self.pattern, span)?)?,
+            fields: self.fields,
         })
     }
 
@@ -124,8 +80,14 @@ impl Matcher {
                         } else {
                             pattern.extend(quote!($ #name #colon #fragment));
                         }
-                        let at = RuleLocation::new(name.span());
-                        self.capture(name, tail).context(at)?;
+                        if self
+                            .fields
+                            .insert(name.to_string(), self.path.clone())
+                            .is_some()
+                        {
+                            return Err(anyhow::anyhow!("duplicate matcher capture {name}"))
+                                .context(RuleLocation::new(name.span()));
+                        }
                     }
                     Some(TokenTree::Group(g)) => {
                         let op = input
@@ -166,34 +128,13 @@ impl Matcher {
         }
         Ok(pattern)
     }
-
-    fn capture(&mut self, name: Ident, tail: bool) -> Result<()> {
-        anyhow::ensure!(
-            !self.captures.iter().any(|c| name == c.name.as_str()),
-            "duplicate matcher capture {name}"
-        );
-        let mut captured = if tail {
-            quote!($( $ #name )*)
-        } else {
-            quote!($ #name)
-        };
-        for _ in &self.path {
-            captured = quote!($( { #captured } )*);
-        }
-        self.template.extend(quote!({#captured}));
-        self.captures.push(Capture {
-            name: name.to_string(),
-            path: self.path.clone(),
-        });
-        Ok(())
-    }
 }
 
 #[derive(Debug)]
 pub(super) struct CapturePattern {
     pub(super) literal: Option<String>,
-    rule: ExpanderRule,
-    captures: Vec<Capture>,
+    matcher: ExpanderMatcher,
+    pub(super) fields: Fields,
 }
 
 impl CapturePattern {
@@ -206,11 +147,7 @@ impl CapturePattern {
     }
 
     pub(super) fn bind(&self, scope: &mut Scope) {
-        scope.bind_pattern(self.fields());
-    }
-
-    pub(super) fn fields(&self) -> Fields {
-        Capture::fields(&self.captures)
+        scope.bind_pattern(self.fields.clone());
     }
 
     pub(super) fn compile(pattern: TokenStream, span: Span) -> Result<Self> {
@@ -222,18 +159,44 @@ impl CapturePattern {
         tokens: &TopSubtree,
         doc: &Document<'_>,
     ) -> Result<Option<Captures>> {
-        let Some(result) = self.rule.expand(tokens, doc.call.site, &doc.call.work)? else {
-            return Ok(None);
-        };
-        let mut groups = result.iter();
-        let mut bindings = Captures::new();
-        for capture in &self.captures {
-            let group = tokens::take_group(&mut groups)?;
-            bindings.insert(
-                capture.name.clone(),
-                Capture::value(group, capture.path.len())?,
-            );
+        self.matcher
+            .captures(tokens, doc.call.site, &doc.call.work)?
+            .map(|matched| self.bindings(&matched))
+            .transpose()
+    }
+
+    pub(super) fn match_prefix<'a>(
+        &'a self,
+        input: &mut MatcherInput<'a>,
+        separator: char,
+        doc: &'a Document<'_>,
+    ) -> Result<Option<Captures>> {
+        self.matcher
+            .match_prefix(input, separator, doc.call.site, &doc.call.work)?
+            .map(|matched| self.bindings(&matched))
+            .transpose()
+    }
+
+    fn bindings(&self, matched: &ExpanderCaptures<'_>) -> Result<Captures> {
+        self.fields
+            .iter()
+            .map(|(name, path)| {
+                let value = Self::value(matched.get(name)?, path.len())?;
+                Ok((name.clone(), value))
+            })
+            .collect()
+    }
+
+    fn value(capture: ExpanderCapture<'_>, depth: usize) -> Result<Value> {
+        // Stop at the depth written in the rule. For `:tokens` the matcher
+        // has one extra repetition whose fragments form a single value.
+        if depth == 0 {
+            return Ok(Value::from(capture.tokens()?));
         }
-        Ok(Some(bindings))
+        let items = capture
+            .repetitions()?
+            .map(|item| Self::value(item, depth - 1))
+            .collect::<Result<Vec<_>>>()?;
+        Ok(Value::Repeated(items.into()))
     }
 }

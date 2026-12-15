@@ -18,11 +18,12 @@ use rg_tt::{
 
 pub use self::{
     builtins::{CfgSelect, CfgSelectArm},
+    mbe::expander::{ExpanderCapture, ExpanderCaptures, ExpanderMatcher, MatcherInput},
     origin::ExpansionOrigin,
 };
 use self::{
-    expander_limits::{ExpanderWork, ExpansionLimit},
-    mbe::{ExpandErrorKind, MacroCallStyle, Rule, expander::expand_expander_rule},
+    expander_limits::ExpanderWork,
+    mbe::{MacroCallStyle, Rule, expander::expand_expander_rule},
 };
 
 mod builtins;
@@ -84,15 +85,8 @@ impl ExpanderRule {
         site: Span,
         work: &ExpanderWork,
     ) -> anyhow::Result<Option<TopSubtree>> {
-        let mut remaining = work.0.get();
-        let result = expand_expander_rule(&self.0, args, site, &mut remaining);
-        work.0.set(remaining);
-        result
+        work.run(|budget| expand_expander_rule(&self.0, args, site, budget))
             .map(|value| value.map(|output| output.tokens))
-            .map_err(|error| match &error.inner.1 {
-                ExpandErrorKind::LimitExceeded => ExpansionLimit::Work.into(),
-                _ => anyhow::anyhow!("{error}"),
-            })
     }
 }
 
@@ -141,7 +135,6 @@ impl DeclarativeMacro {
             |_| {},
             MacroCallStyle::FnLike,
             call_site,
-            move |ctx| ctx.edition(),
             if origin.is_from_proc_expander() {
                 expander_limits::MAX_WORK
             } else {

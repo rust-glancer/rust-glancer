@@ -64,9 +64,10 @@
 use std::{rc::Rc, sync::Arc};
 
 use rg_tt::{
-    span::{Edition, SyntaxContext},
+    TopSubtree,
+    syntax_bridge::FragmentInput,
     tt::{
-        self, DelimSpan,
+        self, DelimSpan, TokenTreesView,
         iter::{TtElement, TtIter},
         symbol::{Symbol, sym},
     },
@@ -79,6 +80,29 @@ use crate::mbe::{
     parser::{ExprKind, MetaVarKind, Op, RepeatKind, Separator},
 };
 
+/// A cursor shared by patterns reading consecutive parts of one input.
+/// Any Rust fragments they encounter share the same parser input.
+pub struct MatcherInput<'a> {
+    span: DelimSpan,
+    remaining: TokenTreesView<'a>,
+    fragments: FragmentInput<'a>,
+}
+
+impl<'a> MatcherInput<'a> {
+    pub fn new(input: &'a TopSubtree) -> Self {
+        let remaining = input.view().token_trees();
+        Self {
+            span: input.top_subtree().delimiter.delim_span(),
+            remaining,
+            fragments: FragmentInput::new(remaining),
+        }
+    }
+
+    pub fn remaining(&self) -> TokenTreesView<'a> {
+        self.remaining
+    }
+}
+
 impl<'a> Bindings<'a> {
     fn push_optional(&mut self, name: Symbol) {
         self.inner.insert(name, Binding::Fragment(Fragment::Empty));
@@ -90,6 +114,22 @@ impl<'a> Bindings<'a> {
 
     fn bindings(&self) -> impl Iterator<Item = &Binding<'a>> {
         self.inner.values()
+    }
+
+    /// A failed expander pattern can try another alternative, but exhausting
+    /// the shared work budget ends the whole invocation.
+    pub(super) fn match_strict(
+        pattern: &'a MetaTemplate,
+        input: &mut MatcherInput<'a>,
+        separator: Option<char>,
+        budget: &mut usize,
+    ) -> Result<Option<Self>, ExpandError> {
+        let matched = match_loop(pattern, input, separator, budget);
+        match matched.err {
+            Some(error) if error.inner.1 == ExpandErrorKind::LimitExceeded => Err(error),
+            Some(_) => Ok(None),
+            None => Ok(Some(matched.bindings)),
+        }
     }
 }
 
@@ -115,12 +155,11 @@ impl Match<'_> {
 
 /// Matching errors are added to the `Match`.
 pub(super) fn match_<'t>(
-    ctx_edition: impl Copy + Fn(SyntaxContext) -> Edition,
     pattern: &'t MetaTemplate,
     input: &'t tt::TopSubtree,
     budget: &mut usize,
 ) -> Match<'t> {
-    let mut res = match_loop(ctx_edition, pattern, input, budget);
+    let mut res = match_loop(pattern, &mut MatcherInput::new(input), None, budget);
     res.bound_count = count(res.bindings.bindings());
     return res;
 
@@ -365,7 +404,7 @@ struct MatchState<'t> {
 /// # Parameters
 ///
 /// - `src`: the current token of the parser.
-/// - `stack`: the "parent" frames of the token tree
+/// - `in_subtree`: whether we are inside a delimited group
 /// - `res`: the match result to store errors
 /// - `cur_items`: the set of current items to be processed. This should be empty by the end of a
 ///   successful execution of this function.
@@ -377,9 +416,9 @@ struct MatchState<'t> {
 #[inline]
 #[allow(clippy::too_many_arguments)]
 fn match_loop_inner<'t>(
-    ctx_edition: impl Copy + Fn(SyntaxContext) -> Edition,
+    fragments: &FragmentInput<'t>,
     src: TtIter<'t>,
-    stack: &[TtIter<'t>],
+    in_subtree: bool,
     res: &mut Match<'t>,
     bindings_builder: &mut BindingsBuilder<'t>,
     cur_items: &mut SmallVec<[MatchState<'t>; 1]>,
@@ -508,7 +547,7 @@ fn match_loop_inner<'t>(
             OpDelimited::Op(Op::Var { kind, name, .. }) => {
                 if let &Some(kind) = kind {
                     let mut fork = src.clone();
-                    let match_res = match_meta_var(ctx_edition, kind, &mut fork, delim_span);
+                    let match_res = match_meta_var(fragments, kind, &mut fork, delim_span);
                     match match_res.err {
                         None => {
                             // Some meta variables are optional (e.g. vis)
@@ -639,7 +678,7 @@ fn match_loop_inner<'t>(
                 }
             }
             OpDelimited::Close => {
-                let is_delim_closed = src.is_empty() && !stack.is_empty();
+                let is_delim_closed = src.is_empty() && in_subtree;
                 if is_delim_closed {
                     item.dot.next();
                     try_push!(next_items, item);
@@ -650,14 +689,16 @@ fn match_loop_inner<'t>(
 }
 
 fn match_loop<'t>(
-    ctx_edition: impl Copy + Fn(SyntaxContext) -> Edition,
     pattern: &'t MetaTemplate,
-    src: &'t tt::TopSubtree,
+    input: &mut MatcherInput<'t>,
+    separator: Option<char>,
     budget: &mut usize,
 ) -> Match<'t> {
-    let span = src.top_subtree().delimiter.delim_span();
-    let mut src = src.iter();
-    let mut stack: SmallVec<[TtIter<'_>; 1]> = SmallVec::new();
+    let span = input.span;
+    let mut src = input.remaining.iter();
+    // Each group has its own end. Parsing a fragment inside parentheses
+    // must stop there even when more input follows the closing paren.
+    let mut stack: SmallVec<[(TtIter<'_>, FragmentInput<'_>); 1]> = SmallVec::new();
     let mut res = Match::default();
     let mut error_recover_item = None;
 
@@ -685,9 +726,11 @@ fn match_loop<'t>(
         stdx::always!(next_items.is_empty());
 
         match_loop_inner(
-            ctx_edition,
+            stack
+                .last()
+                .map_or(&input.fragments, |(_, fragments)| fragments),
             src.clone(),
-            &stack,
+            !stack.is_empty(),
             &mut res,
             &mut bindings_builder,
             &mut cur_items,
@@ -710,14 +753,21 @@ fn match_loop<'t>(
             error_recover_item = Some(state.bindings.clone());
         }
 
-        // We need to do some post processing after the `match_loop_inner`.
-        // If we reached the EOF, check that there is EXACTLY ONE possible matcher. Otherwise,
-        // either the parse is ambiguous (which should never happen) or there is a syntax error.
-        if src.is_empty() && stack.is_empty() {
+        // Only a completed pattern can stop at a separator. In `Result<A, B>`
+        // the type parser has consumed the inner comma. In `$a:ident, $b:ident`
+        // we still need the comma to finish matching the pattern.
+        let at_separator = stack.is_empty()
+            && !eof_items.is_empty()
+            && separator.is_some_and(|ch| src.clone().expect_char(ch).is_ok());
+        if (src.is_empty() && stack.is_empty()) || at_separator {
             if let [state] = &*eof_items {
-                // remove all errors, because it is the correct answer !
+                // Exactly one state matched. Discard errors from the other alternatives.
                 res = Match::default();
                 res.bindings = bindings_builder.build(&state.bindings);
+                if at_separator {
+                    src.next();
+                }
+                input.remaining = src.remaining();
             } else {
                 // Error recovery
                 if let Some(item) = error_recover_item {
@@ -764,11 +814,11 @@ fn match_loop<'t>(
             } else {
                 match src.next() {
                     Some(TtElement::Subtree(_, subtree_iter)) => {
-                        stack.push(src.clone());
+                        stack.push((src, FragmentInput::new(subtree_iter.remaining())));
                         src = subtree_iter;
                     }
                     None => {
-                        if let Some(iter) = stack.pop() {
+                        if let Some((iter, _)) = stack.pop() {
                             src = iter;
                         }
                     }
@@ -798,7 +848,7 @@ fn match_loop<'t>(
                 if let Some(err) = match_res.err {
                     res.add_err(err);
                 }
-                src = iter.clone();
+                src = iter;
                 item.dot.next();
             } else {
                 unreachable!()
@@ -810,20 +860,15 @@ fn match_loop<'t>(
 }
 
 fn match_meta_var<'t>(
-    ctx_edition: impl Copy + Fn(SyntaxContext) -> Edition,
+    fragments: &FragmentInput<'t>,
     kind: MetaVarKind,
     input: &mut TtIter<'t>,
     delim_span: DelimSpan,
 ) -> ExpandResult<Fragment<'t>> {
     let fragment = match kind {
         MetaVarKind::Path => {
-            return expect_fragment(
-                ctx_edition,
-                input,
-                parser::PrefixEntryPoint::Path,
-                delim_span,
-            )
-            .map(Fragment::Path);
+            return expect_fragment(fragments, input, parser::PrefixEntryPoint::Path, delim_span)
+                .map(Fragment::Path);
         }
         MetaVarKind::Expr(expr) => {
             // `expr_2021` should not match underscores, let expressions, or inline const.
@@ -851,13 +896,8 @@ fn match_meta_var<'t>(
                 }
                 _ => {}
             };
-            return expect_fragment(
-                ctx_edition,
-                input,
-                parser::PrefixEntryPoint::Expr,
-                delim_span,
-            )
-            .map(Fragment::Expr);
+            return expect_fragment(fragments, input, parser::PrefixEntryPoint::Expr, delim_span)
+                .map(Fragment::Expr);
         }
         MetaVarKind::Ident | MetaVarKind::Tt | MetaVarKind::Lifetime | MetaVarKind::Literal => {
             let span = input.next_span();
@@ -909,7 +949,7 @@ fn match_meta_var<'t>(
         MetaVarKind::Vis => (parser::PrefixEntryPoint::Vis, TokensOrigin::Ast),
     };
     let (entry_point, origin) = fragment;
-    expect_fragment(ctx_edition, input, entry_point, delim_span)
+    expect_fragment(fragments, input, entry_point, delim_span)
         .map(|tree| Fragment::Tokens { tree, origin })
 }
 

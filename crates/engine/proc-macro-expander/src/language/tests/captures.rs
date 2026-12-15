@@ -4,6 +4,35 @@ use rg_ir_model::ProcMacroKind;
 use super::utils::{ExpanderFixture, Invocation};
 
 #[test]
+fn entries_can_skip_a_long_list_and_retry_a_partial_match() {
+    let rule = ExpanderFixture::compile(
+        ProcMacroKind::FunctionLike,
+        r#"
+macro_rules! example {
+    ($args:tokens) => {
+        ${for opt in args.entries((alias = $ty:ident), (alias = $ty:ty)) {
+            ${opt.ty};
+        }}
+    };
+}
+"#,
+        &[],
+    )
+    .unwrap();
+
+    // The first pattern can read `Result`, but only the second one reaches
+    // the separator. A lifetime and a group change the parser's token offsets.
+    let mut args = "unused, ".repeat(512);
+    args.push_str("alias = &'a str, alias = Result<A, B>, alias = (u8, B), alias = Vec<C>,");
+    rule.check(
+        Invocation::Function(&args),
+        expect![[r#"
+            output: & 'a str ; Result < A , B > ; (u8 , B) ; Vec < C > ;
+        "#]],
+    );
+}
+
+#[test]
 fn entry_reads_work_on_calls_and_optional_attribute_arguments() {
     let call = ExpanderFixture::compile(
         ProcMacroKind::FunctionLike,

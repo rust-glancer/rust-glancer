@@ -5,7 +5,7 @@
 //! text. This preserves token jointness and allows special tokens such as `$crate` to remain
 //! syntax-level facts instead of string rendering conventions.
 
-use std::collections::HashMap;
+use std::{cell::OnceCell, collections::HashMap};
 
 pub use parser::TopEntryPoint;
 use parser::{Edition, SyntaxKind, T};
@@ -250,7 +250,7 @@ pub fn token_tree_to_syntax_node(
     span_to_edition: &mut dyn FnMut(SyntaxContext) -> Edition,
 ) -> (Parse<SyntaxNode>, ExpansionSpanMap) {
     let buffer = tt.view().strip_invisible();
-    let parser_input = to_parser_input(buffer, span_to_edition);
+    let parser_input = to_parser_input(buffer, span_to_edition, |_, _| {});
     let parser_output = entry_point.parse(&parser_input);
     let mut tree_sink = TtTreeSink::new(buffer.cursor());
 
@@ -270,16 +270,56 @@ pub fn token_tree_to_syntax_node(
     tree_sink.finish()
 }
 
+/// The matcher can ask the Rust parser to read several fragments from one group.
+/// A lifetime occupies two tokens in a token tree but one in the parser. A
+/// delimited group also adds a closing token when passed to the parser.
+pub struct FragmentInput<'a> {
+    tokens: TokenTreesView<'a>,
+    parsed: OnceCell<(parser::Input, Vec<usize>)>,
+}
+
+impl<'a> FragmentInput<'a> {
+    pub fn new(tokens: TokenTreesView<'a>) -> Self {
+        Self {
+            tokens,
+            parsed: OnceCell::new(),
+        }
+    }
+
+    /// `remaining` is a suffix of the original group, starting between siblings.
+    /// Literal and identifier patterns never need the Rust parser.
+    pub fn parse(
+        &self,
+        entry: &parser::PrefixEntryPoint,
+        remaining: TokenTreesView<'a>,
+    ) -> parser::Output {
+        let (input, offsets) = self.parsed.get_or_init(|| {
+            let mut offsets = vec![0; self.tokens.len() + 1];
+            let input =
+                to_parser_input(self.tokens, &mut SyntaxContext::edition, |tree, parser| {
+                    offsets[tree] = parser;
+                });
+            offsets[self.tokens.len()] = input.len();
+            (input, offsets)
+        });
+        entry.parse(input, offsets[self.tokens.len() - remaining.len()])
+    }
+}
+
 /// Builds parser input from token trees while preserving punctuation jointness.
-pub fn to_parser_input(
+fn to_parser_input(
     buffer: TokenTreesView<'_>,
     ctx_edition: &mut dyn FnMut(SyntaxContext) -> Edition,
+    mut on_top_level_token: impl FnMut(usize, usize),
 ) -> parser::Input {
     let mut input = parser::Input::with_capacity(buffer.len());
     let mut current = buffer.cursor();
     let mut context_cache = HashMap::new();
 
     while !current.eof() {
+        if current.is_root() {
+            on_top_level_token(current.crossed().len(), input.len());
+        }
         let tt = current.token_tree();
 
         if let Some(TokenTree::Leaf(Leaf::Punct(punct))) = tt

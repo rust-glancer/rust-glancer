@@ -171,13 +171,11 @@ struct ExpandCtx<'a> {
     transformed_inputs: Vec<Span>,
 }
 
-impl ExpandCtx<'_> {
-    /// Synthesized output can use the call for diagnostics. It occupies no input token.
-    fn synthetic_call_site(&self) -> Span {
-        Span {
-            origins: TokenOrigins::synthetic(self.call_site.origins.first()),
-            ..self.call_site
-        }
+/// Synthesized output can use the call for diagnostics. It occupies no input token.
+fn synthetic_call_site(call_site: Span) -> Span {
+    Span {
+        origins: TokenOrigins::synthetic(call_site.origins.first()),
+        ..call_site
     }
 }
 
@@ -270,7 +268,7 @@ fn expand_subtree(
                     .map_or(0, |nest| nest.idx);
                 builder.push(tt::Leaf::Literal(tt::Literal {
                     text_and_suffix: Symbol::integer(index),
-                    span: ctx.synthetic_call_site(),
+                    span: synthetic_call_site(ctx.call_site),
                     kind: tt::LitKind::Integer,
                     suffix_len: 0,
                 }));
@@ -285,7 +283,7 @@ fn expand_subtree(
                     });
                 builder.push(tt::Leaf::Literal(tt::Literal {
                     text_and_suffix: Symbol::integer(length),
-                    span: ctx.synthetic_call_site(),
+                    span: synthetic_call_site(ctx.call_site),
                     kind: tt::LitKind::Integer,
                     suffix_len: 0,
                 }));
@@ -329,7 +327,7 @@ fn expand_subtree(
 
                 builder.push(tt::Leaf::Literal(tt::Literal {
                     text_and_suffix: Symbol::integer(res),
-                    span: ctx.synthetic_call_site(),
+                    span: synthetic_call_site(ctx.call_site),
                     suffix_len: 0,
                     kind: tt::LitKind::Integer,
                 }));
@@ -454,6 +452,61 @@ fn expand_subtree(
     ExpandResult { value: (), err }
 }
 
+impl Fragment<'_> {
+    /// Interpolating a capture has the same Rust semantics with or without a template.
+    pub(super) fn append(
+        &self,
+        builder: &mut TopSubtreeBuilder,
+        id: Span,
+        call_site: Span,
+        marker: impl Fn(&mut Span),
+    ) {
+        match self {
+            // rustc spacing is not like ours. Ours is like proc macros', it dictates how puncts will actually be joined.
+            // rustc uses them mostly for pretty printing. So we have to deviate a bit from what rustc does here.
+            // Basically, a metavariable can never be joined with whatever after it.
+            Fragment::Tokens { tree, origin } => {
+                let view = match origin {
+                    TokensOrigin::Raw => tree.strip_invisible(),
+                    TokensOrigin::Ast => *tree,
+                };
+                builder.extend_with_tt_alone(view);
+            }
+            Fragment::TokensOwned(tt) => builder.extend_with_tt_alone(tt.view().strip_invisible()),
+            Fragment::Expr(sub) => {
+                let sub = sub.strip_invisible();
+                let mut span = id;
+                marker(&mut span);
+
+                // Check if this is a simple negative literal (MINUS + LITERAL)
+                // that should not be wrapped in parentheses
+                let is_negative_literal = matches!(
+                    sub.iter().collect_array(),
+                    Some([
+                        tt::TtElement::Leaf(tt::Leaf::Punct(tt::Punct { char: '-', .. })),
+                        tt::TtElement::Leaf(tt::Leaf::Literal(_))
+                    ])
+                );
+
+                let wrap_in_parens = !is_negative_literal
+                    && !matches!(sub.iter().collect_array(), Some([tt::TtElement::Leaf(_)]))
+                    && sub.try_into_subtree().is_none_or(|it| {
+                        it.top_subtree().delimiter.kind == tt::DelimiterKind::Invisible
+                    });
+                if wrap_in_parens {
+                    builder.open(tt::DelimiterKind::Parenthesis, span);
+                }
+                builder.extend_with_tt_alone(sub);
+                if wrap_in_parens {
+                    builder.close(span);
+                }
+            }
+            Fragment::Path(tt) => fix_up_and_push_path_tt(builder, *tt, call_site),
+            Fragment::Empty => (),
+        };
+    }
+}
+
 fn expand_var(
     ctx: &mut ExpandCtx<'_>,
     v: &Symbol,
@@ -466,14 +519,7 @@ fn expand_var(
 
     match ctx.bindings.get_fragment(v, id, &mut ctx.nesting, marker) {
         Ok(fragment) => {
-            let count = match &fragment {
-                Fragment::Tokens { tree, .. } | Fragment::Expr(tree) | Fragment::Path(tree) => {
-                    tree.len()
-                }
-                Fragment::TokensOwned(tree) => tree.view().token_trees().len(),
-                Fragment::Empty => 0,
-            };
-            let Some(remaining) = ctx.remaining.checked_sub(count) else {
+            let Some(remaining) = ctx.remaining.checked_sub(fragment.len()) else {
                 ctx.remaining = 0;
                 return ExpandResult::only_err(ExpandError::new(
                     ctx.call_site,
@@ -481,51 +527,7 @@ fn expand_var(
                 ));
             };
             ctx.remaining = remaining;
-            match fragment {
-                // rustc spacing is not like ours. Ours is like proc macros', it dictates how puncts will actually be joined.
-                // rustc uses them mostly for pretty printing. So we have to deviate a bit from what rustc does here.
-                // Basically, a metavariable can never be joined with whatever after it.
-                Fragment::Tokens { tree, origin } => {
-                    let view = match origin {
-                        TokensOrigin::Raw => tree.strip_invisible(),
-                        TokensOrigin::Ast => tree,
-                    };
-                    builder.extend_with_tt_alone(view);
-                }
-                Fragment::TokensOwned(tt) => {
-                    builder.extend_with_tt_alone(tt.view().strip_invisible())
-                }
-                Fragment::Expr(sub) => {
-                    let sub = sub.strip_invisible();
-                    let mut span = id;
-                    marker(&mut span);
-
-                    // Check if this is a simple negative literal (MINUS + LITERAL)
-                    // that should not be wrapped in parentheses
-                    let is_negative_literal = matches!(
-                        sub.iter().collect_array(),
-                        Some([
-                            tt::TtElement::Leaf(tt::Leaf::Punct(tt::Punct { char: '-', .. })),
-                            tt::TtElement::Leaf(tt::Leaf::Literal(_))
-                        ])
-                    );
-
-                    let wrap_in_parens = !is_negative_literal
-                        && !matches!(sub.iter().collect_array(), Some([tt::TtElement::Leaf(_)]))
-                        && sub.try_into_subtree().is_none_or(|it| {
-                            it.top_subtree().delimiter.kind == tt::DelimiterKind::Invisible
-                        });
-                    if wrap_in_parens {
-                        builder.open(tt::DelimiterKind::Parenthesis, span);
-                    }
-                    builder.extend_with_tt_alone(sub);
-                    if wrap_in_parens {
-                        builder.close(span);
-                    }
-                }
-                Fragment::Path(tt) => fix_up_and_push_path_tt(ctx, builder, tt),
-                Fragment::Empty => (),
-            };
+            fragment.append(builder, id, ctx.call_site, marker);
             ExpandResult::ok(())
         }
         Err(e) if matches!(e.inner.1, ExpandErrorKind::UnresolvedBinding(_)) => {
@@ -663,11 +665,11 @@ fn expand_repeat(
 /// argument list, and then pushes into the buffer. See [`Fragment::Path`] for why
 /// we need this fixup.
 fn fix_up_and_push_path_tt(
-    ctx: &ExpandCtx<'_>,
     builder: &mut tt::TopSubtreeBuilder,
     subtree: tt::TokenTreesView<'_>,
+    call_site: Span,
 ) {
-    let span = ctx.synthetic_call_site();
+    let span = synthetic_call_site(call_site);
     let mut prev_was_ident = false;
     // Note that we only need to fix up the top-level `TokenTree`s because the
     // context of the paths in the descendant `Subtree`s won't be changed by the

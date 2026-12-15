@@ -229,7 +229,7 @@ impl StructuredArm {
         let mut scope = Scope::default();
         let pattern = pattern.map(Matcher::parse).transpose()?;
         if let Some(pattern) = &pattern {
-            let fields = pattern.fields();
+            let fields = pattern.fields.clone();
             if let Some((name, _)) = &owner {
                 anyhow::ensure!(
                     !fields.contains_key(name),

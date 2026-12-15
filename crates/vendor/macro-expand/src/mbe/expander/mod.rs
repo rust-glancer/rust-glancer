@@ -4,16 +4,17 @@
 //! `tt::TokenTree` representing an argument of macro invocation, and produces a
 //! `tt::TokenTree` for the result of the expansion.
 
+mod captures;
 mod matcher;
 mod transcriber;
 
-use rg_tt::{
-    span::{Edition, Span, SyntaxContext},
-    tt,
-    tt::symbol::Symbol,
-};
+use rg_tt::{span::Span, tt, tt::symbol::Symbol};
 use rustc_hash::FxHashMap;
 
+pub use self::{
+    captures::{ExpanderCapture, ExpanderCaptures, ExpanderMatcher},
+    matcher::MatcherInput,
+};
 use super::{
     ExpandError, ExpandErrorKind, ExpandResult, MacroCallStyle, MatchedArmIndex, Rule,
     Transcription, parser::MetaVarKind,
@@ -27,14 +28,12 @@ pub(crate) fn expand_expander_rule(
     site: Span,
     budget: &mut usize,
 ) -> Result<Option<Transcription>, ExpandError> {
-    let matched = matcher::match_(SyntaxContext::edition, &rule.lhs, args, budget);
-    if let Some(error) = matched.err {
-        if error.inner.1 == ExpandErrorKind::LimitExceeded {
-            return Err(error);
-        }
+    let Some(bindings) =
+        Bindings::match_strict(&rule.lhs, &mut MatcherInput::new(args), None, budget)?
+    else {
         return Ok(None);
-    }
-    let result = transcriber::transcribe(&rule.rhs, &matched.bindings, |_| {}, site, budget);
+    };
+    let result = transcriber::transcribe(&rule.rhs, &bindings, |_| {}, site, budget);
     match result.err {
         Some(error) => Err(error),
         None => Ok(Some(result.value)),
@@ -47,7 +46,6 @@ pub(crate) fn expand_rules(
     marker: impl Fn(&mut Span) + Copy,
     call_style: MacroCallStyle,
     call_site: Span,
-    ctx_edition: impl Copy + Fn(SyntaxContext) -> Edition,
     mut budget: usize,
 ) -> ExpandResult<(Transcription, MatchedArmIndex)> {
     let mut match_: Option<(matcher::Match<'_>, &Rule, usize)> = None;
@@ -57,7 +55,7 @@ pub(crate) fn expand_rules(
             continue;
         }
 
-        let new_match = matcher::match_(ctx_edition, &rule.lhs, input, &mut budget);
+        let new_match = matcher::match_(&rule.lhs, input, &mut budget);
 
         if budget == 0 {
             return ExpandResult::new(
@@ -219,14 +217,16 @@ enum Fragment<'a> {
 }
 
 impl Fragment<'_> {
-    fn is_empty(&self) -> bool {
+    fn len(&self) -> usize {
         match self {
-            Fragment::Empty => true,
-            Fragment::Tokens { tree, .. } => tree.len() == 0,
-            Fragment::Expr(it) => it.len() == 0,
-            Fragment::Path(it) => it.len() == 0,
-            Fragment::TokensOwned(_) => false, // A `TopSubtree` is never empty
+            Self::Empty => 0,
+            Self::Tokens { tree, .. } | Self::Expr(tree) | Self::Path(tree) => tree.len(),
+            Self::TokensOwned(tree) => tree.view().token_trees().len(),
         }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.len() == 0
     }
 }
 

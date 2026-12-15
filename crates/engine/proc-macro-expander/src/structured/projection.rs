@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use anyhow::{Context as _, Result};
 use proc_macro2::{Delimiter as ProcDelimiter, TokenStream};
 use quote::quote;
-use rg_macro_expand::ExpanderRule;
+use rg_macro_expand::ExpanderMatcher;
 use rg_syntax::ast;
 use rg_tt::{Span, TopSubtree, tt::TokenTreesView};
 use syn::{
@@ -148,7 +148,7 @@ impl Projection {
                     );
                     let fields = match selector {
                         AttributeSelector::Named(_) => Fields::new(),
-                        AttributeSelector::Matching(pattern) => pattern.fields(),
+                        AttributeSelector::Matching(pattern) => pattern.fields.clone(),
                         AttributeSelector::Options(selector) => selector.common_fields(),
                     };
                     Shape::List(Box::new(Shape::Record(vec![Record { head: None, fields }])))
@@ -191,7 +191,7 @@ impl Projection {
                         .context(*at)?
                 }
                 Step::Entries(selector) => match value.tokens(doc)? {
-                    Some(tokens) => selector.select(doc, tokens)?,
+                    Some(tokens) => selector.select(doc, &tokens)?,
                     None => Value::Unknown,
                 },
                 Step::Attributes(selector) => selector.select(doc, &value)?,
@@ -253,7 +253,7 @@ impl AttributeSelector {
 struct OptionSelector {
     attribute: String,
     children: Vec<CapturePattern>,
-    split: ExpanderRule,
+    split: ExpanderMatcher,
     patterns: Vec<CapturePattern>,
 }
 
@@ -261,9 +261,9 @@ impl OptionSelector {
     // A guard can accept (default) and (default = $value:expr). A loop over
     // the same rows can read a capture only if every alternative binds it.
     fn common_fields(&self) -> Fields {
-        let mut fields = self.patterns[0].fields();
+        let mut fields = self.patterns[0].fields.clone();
         for pattern in &self.patterns[1..] {
-            let other = pattern.fields();
+            let other = &pattern.fields;
             // Each pattern numbers its own repetitions. An unrelated loop can
             // move $name from group 0 to group 1. Give each pair one ID so
             // two captures advance together only if they do in both patterns.
@@ -326,10 +326,8 @@ impl OptionSelector {
             Ok((attribute, children, patterns))
         })
         .parse2(stream)?;
-        let split = ExpanderRule::compile(
-            &tokens::token_tree(quote!($($entry:meta),* $(,)?), span)?,
-            &tokens::token_tree(quote!($({$entry})*), span)?,
-        )?;
+        let split =
+            ExpanderMatcher::compile(&tokens::token_tree(quote!($($entry:meta),* $(,)?), span)?)?;
         Ok(Self {
             attribute,
             children,
@@ -384,14 +382,13 @@ impl OptionSelector {
         let mut complete = true;
         for list in lists {
             doc.call.spend(list.view().token_trees().len())?;
-            let Some(entries) = self.split.expand(&list, doc.call.site, &doc.call.work)? else {
+            let Some(entries) = self.split.captures(&list, doc.call.site, &doc.call.work)? else {
                 complete = false;
                 doc.call.incomplete.set(true);
                 continue;
             };
-            let mut entries = entries.iter();
-            while !entries.is_empty() {
-                visit(tokens::take_group(&mut entries)?)?;
+            for entry in entries.get("entry")?.repetitions()? {
+                visit(entry.tokens()?)?;
             }
         }
         Ok(complete)

@@ -94,8 +94,7 @@ pub(crate) fn token_tree(stream: TokenStream, span: Span) -> Result<TopSubtree> 
     Ok(builder.build())
 }
 
-/// Unwrap one group from a match result. The braces divide outputs or captures
-/// inside the matcher. The caller needs the tokens that were inside those braces.
+/// A Rust template emits `{output} {reads}` in one pass. Unwrap one of the two groups.
 pub(crate) fn take_group(input: &mut TtIter<'_>) -> Result<TopSubtree> {
     let (group, contents) = input
         .expect_subtree()

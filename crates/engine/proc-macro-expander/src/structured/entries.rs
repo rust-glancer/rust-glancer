@@ -5,6 +5,7 @@
 use anyhow::Result;
 use proc_macro2::{Delimiter, TokenStream, TokenTree};
 use quote::quote;
+use rg_macro_expand::{ExpanderMatcher, MatcherInput};
 use rg_tt::{Span, TopSubtree, tt::Delimiter as TtDelimiter};
 use syn::{
     Token,
@@ -12,25 +13,22 @@ use syn::{
 };
 
 use super::{
-    CapturePattern, Captures, Document, Selection, Value,
+    CapturePattern, Document, Selection, Value,
     capture::Matcher,
     scope::{Record, Shape},
 };
-use crate::language::{group, word};
+use crate::{
+    language::{group, word},
+    tokens,
+};
 
 // Rules can refer to the first token of an entry even when the pattern uses a literal key.
 const HEAD_CAPTURE: &str = "head";
-
-struct EntryMatch {
-    captures: Captures,
-    remaining: TopSubtree,
-}
 
 #[derive(Debug)]
 struct EntryPattern {
     head: Option<String>,
     pattern: CapturePattern,
-    tail: String,
 }
 
 impl EntryPattern {
@@ -39,51 +37,10 @@ impl EntryPattern {
             Some(TokenTree::Ident(id)) => Some(id.to_string()),
             _ => None,
         };
-        let (pattern, tail) = Matcher::entry(tokens, span)?;
         Ok(Self {
             head,
-            pattern,
-            tail,
+            pattern: Matcher::entry(tokens, span)?,
         })
-    }
-
-    fn record(&self) -> Record {
-        let mut fields = self.pattern.fields();
-        fields.remove(&self.tail);
-        Record {
-            head: self.head.clone(),
-            fields,
-        }
-    }
-
-    /// Match one entry and return the tokens after its comma.
-    fn match_prefix(
-        patterns: &[Self],
-        doc: &Document<'_>,
-        tokens: &TopSubtree,
-    ) -> Result<Option<EntryMatch>> {
-        for pattern in patterns {
-            doc.call.spend(tokens.view().token_trees().len())?;
-            let Some(mut captures) = pattern.pattern.captures(tokens, doc)? else {
-                continue;
-            };
-            let Some(Value::Repeated(tail)) = captures.remove(&pattern.tail) else {
-                unreachable!("entry matcher captures an optional tail");
-            };
-            let remaining = match tail.first() {
-                Some(tokens) => tokens.tokens(doc)?.expect("captured entry tail"),
-                None => doc.call.empty(),
-            };
-            anyhow::ensure!(
-                remaining.view().token_trees().len() < tokens.view().token_trees().len(),
-                "empty option pattern"
-            );
-            return Ok(Some(EntryMatch {
-                captures,
-                remaining,
-            }));
-        }
-        Ok(None)
     }
 }
 
@@ -93,7 +50,7 @@ impl EntryPattern {
 #[derive(Debug)]
 pub(super) struct EntrySelector {
     patterns: Vec<EntryPattern>,
-    skip: Vec<EntryPattern>,
+    skip: Vec<ExpanderMatcher>,
     capture: Option<String>,
 }
 
@@ -118,33 +75,32 @@ impl EntrySelector {
             Ok((capture, patterns))
         })
         .parse2(stream)?;
-        let compile = |pattern| EntryPattern::compile(pattern, span);
         let patterns = patterns
             .into_iter()
-            .map(compile)
+            .map(|pattern| EntryPattern::compile(pattern, span))
             .collect::<Result<Vec<_>>>()?;
-        for pattern in &patterns {
-            let record = pattern.record();
+        for entry in &patterns {
+            let fields = &entry.pattern.fields;
             anyhow::ensure!(
-                !record.fields.contains_key(HEAD_CAPTURE),
+                !fields.contains_key(HEAD_CAPTURE),
                 "entry capture head is reserved"
             );
             if let Some(capture) = &capture {
                 anyhow::ensure!(
-                    capture == HEAD_CAPTURE
-                        || record.fields.get(capture).is_some_and(Vec::is_empty),
+                    capture == HEAD_CAPTURE || fields.get(capture).is_some_and(Vec::is_empty),
                     "missing entry capture {capture}"
                 );
             }
         }
+        let compile = |pattern| ExpanderMatcher::compile(&tokens::token_tree(pattern, span)?);
         Ok(Self {
             patterns,
             skip: vec![
                 // A meta expression can read the '<' in a generic type as a comparison
                 // and stop at its first comma. Try the complete type first.
-                compile(quote!($__rg_key:ident = $__rg_ty:ty))?,
-                compile(quote!($__rg_meta:meta))?,
-                compile(quote!($__rg_key:ident $(. $__rg_part:ident)+))?,
+                compile(quote!($key:ident = $ty:ty))?,
+                compile(quote!($meta:meta))?,
+                compile(quote!($key:ident $(. $part:ident)+))?,
             ],
             capture,
         })
@@ -156,32 +112,34 @@ impl EntrySelector {
             return Ok(Shape::Tokens);
         }
         let mut alternatives = Vec::new();
-        for pattern in &self.patterns {
-            let mut record = pattern.record();
-            record.fields.insert(HEAD_CAPTURE.into(), Vec::new());
-            alternatives.push(record);
+        for entry in &self.patterns {
+            let mut fields = entry.pattern.fields.clone();
+            fields.insert(HEAD_CAPTURE.into(), Vec::new());
+            alternatives.push(Record {
+                head: entry.head.clone(),
+                fields,
+            });
         }
         Ok(Shape::List(Box::new(Shape::Record(alternatives))))
     }
 
-    pub(super) fn select(&self, doc: &Document<'_>, mut tokens: TopSubtree) -> Result<Value> {
+    pub(super) fn select(&self, doc: &Document<'_>, tokens: &TopSubtree) -> Result<Value> {
         let mut matches = Selection::complete(Vec::new());
-        while !tokens.iter().is_empty() {
-            if let Some(EntryMatch {
-                mut captures,
-                remaining,
-            }) = EntryPattern::match_prefix(&self.patterns, doc, &tokens)?
-            {
+        let mut input = MatcherInput::new(tokens);
+        'entries: while let Some(head) = input.remaining().iter().next_as_view() {
+            for entry in &self.patterns {
+                let Some(mut captures) = entry.pattern.match_prefix(&mut input, ',', doc)? else {
+                    continue;
+                };
+
                 // Literal keys have no matcher variable. Keep their first written token
                 // so a rule can document exactly this occurrence of e.g. `durability`.
-                let mut iter = tokens.iter();
-                let start = iter.savepoint();
-                iter.next();
+                doc.call.spend(head.len())?;
                 captures.insert(
                     HEAD_CAPTURE.into(),
                     Value::from(TopSubtree::from_token_trees(
                         TtDelimiter::invisible_spanned(doc.call.site),
-                        iter.from_savepoint(start),
+                        head,
                     )),
                 );
                 if let Some(name) = &self.capture {
@@ -190,15 +148,23 @@ impl EntrySelector {
                         .expect("capture checked at compile time"));
                 }
                 matches.items.push(Value::Record(captures.into()));
-                tokens = remaining;
-            } else if let Some(skipped) = EntryPattern::match_prefix(&self.skip, doc, &tokens)? {
-                tokens = skipped.remaining;
-            } else {
-                // In `@custom, skip` the matcher cannot establish where the first entry ends.
-                doc.call.incomplete.set(true);
-                matches.complete = false;
-                break;
+                continue 'entries;
             }
+
+            // Skipping an entry only advances the cursor. Its captures are never rendered.
+            for skip in &self.skip {
+                if skip
+                    .match_prefix(&mut input, ',', doc.call.site, &doc.call.work)?
+                    .is_some()
+                {
+                    continue 'entries;
+                }
+            }
+
+            // In `@custom, skip` the matcher cannot establish where the first entry ends.
+            doc.call.incomplete.set(true);
+            matches.complete = false;
+            break;
         }
         Ok(match &self.capture {
             None => Value::from(matches),
