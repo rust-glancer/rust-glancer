@@ -1,10 +1,7 @@
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    path::{Path, PathBuf},
-};
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result};
-use cargo_metadata::semver::{Prerelease, Version, VersionReq};
+use cargo_metadata::semver::{Version, VersionReq};
 use rg_cfg_eval::CfgOptions;
 use toml_edit::TableLike;
 
@@ -30,7 +27,6 @@ pub struct ProcMacroPackage<'a> {
 
 /// A source named by a bundle or disable. For path dependencies, keep the
 /// manifest path so `path:provider` and `path:provider/Cargo.toml` compare equally.
-#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum PackageSource {
     Cargo(String),
     Path(PathBuf),
@@ -63,11 +59,10 @@ impl PackageSource {
 }
 
 /// Conditions a Cargo package must meet for a bundle or export to apply.
-/// An export inherits the bundle's version range, features and target settings,
-/// and can narrow them. Each version range keeps Cargo's own prerelease rules.
-#[derive(Clone, Default)]
+/// Check the bundle first, then any additional conditions on individual exports.
+#[derive(Default)]
 pub(super) struct Requirements {
-    versions: Vec<VersionReq>,
+    version: Option<VersionReq>,
     features: Vec<String>,
     target: Vec<(String, String)>,
 }
@@ -76,7 +71,7 @@ impl Requirements {
     pub(super) fn parse(table: &dyn TableLike) -> Result<Self> {
         let mut requirements = Self::default();
         if let Some(version) = table.get("version") {
-            requirements.versions.push(VersionReq::parse(
+            requirements.version = Some(VersionReq::parse(
                 version.as_str().context("expected a version requirement")?,
             )?);
         }
@@ -95,15 +90,10 @@ impl Requirements {
         Ok(requirements)
     }
 
-    pub(super) fn and(mut self, other: Self) -> Self {
-        self.versions.extend(other.versions);
-        self.features.extend(other.features);
-        self.target.extend(other.target);
-        self
-    }
-
     pub(super) fn matches(&self, package: &ProcMacroPackage<'_>) -> bool {
-        self.versions.iter().all(|r| r.matches(package.version))
+        self.version
+            .as_ref()
+            .is_none_or(|r| r.matches(package.version))
             && self
                 .features
                 .iter()
@@ -112,68 +102,5 @@ impl Requirements {
                 .target
                 .iter()
                 .all(|(k, v)| package.cfg.contains_key_value(k, v))
-    }
-
-    /// Find an upstream version for which two bundles could both claim an export.
-    /// A package can enable the features required by both rules, and a target can
-    /// have several `target_feature` values. Requiring two different values of
-    /// `target_os`, on the other hand, rules out an overlap.
-    pub(super) fn overlap(&self, other: &Self) -> Option<Version> {
-        let mut single_values = BTreeMap::new();
-        for (key, value) in self.target.iter().chain(&other.target) {
-            if matches!(
-                key.as_str(),
-                "target_abi"
-                    | "target_arch"
-                    | "target_endian"
-                    | "target_env"
-                    | "target_os"
-                    | "target_pointer_width"
-                    | "target_vendor"
-            ) && single_values
-                .insert(key, value)
-                .is_some_and(|previous| previous != value)
-            {
-                return None;
-            }
-        }
-
-        // Between comparator boundaries Cargo's answer stays the same. Try the boundary
-        // itself and the next patch, minor and major to cover >1.2.3, >1.2 and >1.
-        let claimed = self.versions.iter().chain(&other.versions);
-        let mut versions = BTreeSet::from([Version::new(0, 0, 0)]);
-        for c in claimed.clone().flat_map(|r| &r.comparators) {
-            let major = c.major;
-            let minor = c.minor.unwrap_or(0);
-            let patch = c.patch.unwrap_or(0);
-            let base = Version::new(major, minor, patch);
-            if !c.pre.is_empty() {
-                // Cargo admits prereleases only at a tuple explicitly mentioned with a
-                // prerelease tag. "0" is the first tag and "alpha.0" follows "alpha".
-                for pre in [
-                    "0".parse().expect("valid prerelease"),
-                    c.pre.clone(),
-                    Prerelease::new(&format!("{}.0", c.pre)).expect("valid extended prerelease"),
-                ] {
-                    versions.insert(Version {
-                        pre,
-                        ..base.clone()
-                    });
-                }
-            }
-            versions.insert(base);
-            if let Some(next) = patch.checked_add(1) {
-                versions.insert(Version::new(major, minor, next));
-            }
-            if let Some(next) = minor.checked_add(1) {
-                versions.insert(Version::new(major, next, 0));
-            }
-            if let Some(next) = major.checked_add(1) {
-                versions.insert(Version::new(next, 0, 0));
-            }
-        }
-        versions
-            .into_iter()
-            .find(|v| claimed.clone().all(|r| r.matches(v)))
     }
 }

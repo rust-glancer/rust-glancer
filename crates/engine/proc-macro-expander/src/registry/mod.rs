@@ -68,8 +68,7 @@ impl ProcExpanderRegistry {
         })
     }
 
-    /// Compile the requested bundles and their peers for the same Cargo packages,
-    /// then run test cases for the requested paths. An empty list checks every bundle.
+    /// Compile the requested bundles and run their tests. An empty list checks every bundle.
     pub fn check(root: &Path, bundles: &[String]) -> Result<usize> {
         anyhow::ensure!(root.is_dir(), "expected a registry checkout directory");
         let snapshot = Snapshot::open("registry", Files::open(root)?)?;

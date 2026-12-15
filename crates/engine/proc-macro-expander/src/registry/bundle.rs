@@ -27,15 +27,16 @@ pub(super) struct CheckedBundle {
 impl CheckedBundle {
     pub(super) fn load(files: &Files, dir: &str, package: &str) -> Result<Self> {
         let bundle = files.open_bundle(dir)?;
-        let BundleManifestHeader {
-            document,
-            package: applies,
-        } = BundleManifestHeader::open(&bundle)?;
-        anyhow::ensure!(applies.name == package, "wrong indexed package in {dir}");
-        let mut manifest = BundleManifest::parse(&document, applies)?;
+        let header = BundleManifestHeader::open(&bundle)?;
+        anyhow::ensure!(
+            header.package.name == package,
+            "wrong indexed package in {dir}"
+        );
+        let mut manifest = BundleManifest::parse(&header.document)?;
         manifest.check_language()?;
         anyhow::ensure!(!manifest.macros.is_empty(), "bundle has no exports");
-        let mut contents = BTreeMap::from([("bundle.toml".to_owned(), document.raw().to_owned())]);
+        let mut contents =
+            BTreeMap::from([("bundle.toml".to_owned(), header.document.raw().to_owned())]);
         let mut bytes = 0;
         let mut rules = Vec::new();
         // Validate every row, including exports disabled by this machine's cfg.
@@ -73,7 +74,7 @@ impl CheckedBundle {
             contents.insert(path, source.as_ref().clone());
         }
         Ok(Self {
-            package: manifest.package,
+            package: header.package,
             rules,
             files: contents,
         })

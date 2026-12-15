@@ -318,103 +318,6 @@ fn matching_bundles_in_one_source_report_a_conflict() {
 }
 
 #[test]
-fn publishing_checks_overlaps_even_when_no_test_uses_the_conflicting_version() {
-    let fixture = RegistryFixture::new(
-        r#"
-//- /index.toml
-format = 1
-[packages]
-provider = ["one", "two"]
-"#,
-    );
-    for directory in ["one", "two"] {
-        fixture.derive_bundle(directory, "provider", "Primary");
-    }
-    let template = fixture.read("one/bundle.toml");
-    let write = |directory: &str, version: &str, requirements: &str| {
-        let manifest = template.replace(">=1.2", version);
-        fixture.write(
-            &format!("{directory}/bundle.toml"),
-            format!("{manifest}{requirements}\n"),
-        );
-    };
-    let root = fixture.path("");
-
-    for (left, right, req_left, req_right, conflict) in [
-        (
-            ">1.2, <2",
-            "1.*",
-            "features = ['x']",
-            "features = ['y']",
-            Some("1.3.0"),
-        ),
-        (">=1, <2", "^2.0", "", "", None),
-        (
-            ">1.2.3-alpha, <1.2.3",
-            ">=1.2.3-alpha, <1.2.3",
-            "",
-            "",
-            Some("1.2.3-alpha.0"),
-        ),
-        (
-            ">=1, <2",
-            ">=1",
-            "target = { target_os = 'none' }",
-            "target = { target_os = 'linux' }",
-            None,
-        ),
-        (
-            "~1.2",
-            "=1.2.9",
-            "target = { target_feature = 'avx' }",
-            "target = { target_feature = 'sse' }",
-            Some("1.2.9"),
-        ),
-    ] {
-        write("one", left, req_left);
-        write("two", right, req_right);
-        let result = ProcExpanderRegistry::pack(&root, &fixture.path("registry.rgpack"));
-        if let Some(version) = conflict {
-            let error = result.unwrap_err().to_string();
-            assert!(
-                error.contains(&format!("claim provider::Primary at {version}")),
-                "{error}"
-            );
-        } else {
-            result.unwrap();
-        }
-    }
-}
-
-#[test]
-fn publishing_checks_treat_a_crate_directory_and_its_manifest_as_the_same_source() {
-    let fixture = RegistryFixture::new(
-        r#"
-//- /index.toml
-format = 1
-[packages]
-provider = ["one", "two"]
-"#,
-    );
-    for (bundle, source) in [
-        ("one", "path:provider"),
-        ("two", "path:provider/Cargo.toml"),
-    ] {
-        fixture.derive_bundle(bundle, "provider", "Primary");
-        let path = format!("{bundle}/bundle.toml");
-        fixture.write(&path, fixture.read(&path).replace("crates-io", source));
-    }
-
-    let error = ProcExpanderRegistry::pack(&fixture.path(""), &fixture.path("registry.rgpack"))
-        .unwrap_err();
-    assert!(
-        error
-            .to_string()
-            .contains("bundles one and two both claim provider::Primary")
-    );
-}
-
-#[test]
 fn cases_cover_conditional_exports_and_their_rust_positions() {
     let fixture = RegistryFixture::new(
         r#"
@@ -489,8 +392,8 @@ fn a_targeted_check_skips_unrelated_bundles() {
 //- /index.toml
 format = 1
 [packages]
-provider = ["good"]
-unrelated = ["broken", "missing"]
+provider = ["good", "broken"]
+unrelated = ["missing"]
 
 //- /good/test_cases.toml
 version = "1.2.0"
@@ -501,7 +404,7 @@ contains = ["structMade;"]
 "#,
     );
     fixture.derive_bundle("good", "provider", "Primary");
-    fixture.derive_bundle("broken", "unrelated", "Broken");
+    fixture.derive_bundle("broken", "provider", "Broken");
     fixture.write("broken/rules.rge", "invalid rule");
 
     let root = fixture.path("");

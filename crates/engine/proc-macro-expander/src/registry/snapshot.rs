@@ -1,21 +1,15 @@
 //! Registry indexes and the checks used when publishing a snapshot.
 
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    path::Path,
-};
+use std::collections::{BTreeMap, BTreeSet};
 
 use anyhow::{Context as _, Result};
 use rayon::iter::{IntoParallelRefIterator as _, ParallelIterator as _};
-use rg_ir_model::ProcMacroKind;
-use rg_text::Name;
 use toml_edit::{Document, Item};
 
 use super::{
     bundle::CheckedBundle,
     files::{Files, MAX_ARCHIVE_BYTES},
     manifest::{check_keys, string_list},
-    requirements::{PackageSource, Requirements},
 };
 
 const MAX_INDEX_BYTES: usize = 8 * 1024 * 1024;
@@ -54,46 +48,32 @@ impl Snapshot {
         })
     }
 
-    /// Validate all bundles belonging to each requested package. Other bundles for
-    /// that package can overlap the requested bundle's applicability.
+    /// Compile and validate the requested bundles in index order. An empty
+    /// request covers the entire snapshot.
     pub(super) fn visit_checked_bundles(
         &self,
         requested: &[String],
         mut visit: impl FnMut(&str, CheckedBundle) -> Result<()>,
     ) -> Result<()> {
-        let paths: BTreeSet<_> = requested.iter().map(String::as_str).collect();
-        let mut found = BTreeSet::new();
+        let mut pending: BTreeSet<_> = requested.iter().map(String::as_str).collect();
         let mut size = self.index_text.len();
         let mut files = BTreeSet::new();
-        let checkout = match &self.files {
-            Files::Directory(path) => Some(path.as_path()),
-            _ => None,
-        };
         let bundles: Vec<_> = self
             .index
             .iter()
-            .filter(|(_, dirs)| {
-                paths.is_empty() || dirs.iter().any(|dir| paths.contains(dir.as_str()))
-            })
             .flat_map(|(package, dirs)| dirs.iter().map(move |dir| (package, dir)))
+            .filter(|(_, dir)| requested.is_empty() || pending.contains(dir.as_str()))
             .collect();
 
         // Compile in batches so we only keep a few dozen compiled bundles in memory.
         // Process results in index order so the first error is independent of scheduling.
-        let mut current_package = None;
-        let mut claims = PackageClaims::default();
         for batch in bundles.chunks(64) {
             let checked: Vec<_> = batch
                 .par_iter()
                 .map(|&(package, dir)| CheckedBundle::load(&self.files, dir, package))
                 .collect();
-            for (&(package, dir), result) in batch.iter().zip(checked) {
+            for (&(_, dir), result) in batch.iter().zip(checked) {
                 let bundle = result.with_context(|| format!("check bundle {dir}"))?;
-                if current_package != Some(package) {
-                    current_package = Some(package);
-                    claims = PackageClaims::default();
-                }
-                claims.record(dir, &bundle, checkout)?;
                 for (name, contents) in &bundle.files {
                     size += contents.len();
                     anyhow::ensure!(size <= MAX_ARCHIVE_BYTES, "registry snapshot is too large");
@@ -102,16 +82,14 @@ impl Snapshot {
                         "duplicate indexed file {dir}/{name}"
                     );
                 }
-                if paths.is_empty() || paths.contains(dir.as_str()) {
-                    found.insert(dir.as_str());
-                    visit(dir, bundle)?;
-                }
+                pending.remove(dir.as_str());
+                visit(dir, bundle)?;
             }
         }
-        if let Some(unknown) = paths.difference(&found).next() {
+        if let Some(unknown) = pending.first() {
             anyhow::bail!("unknown requested bundle {unknown}");
         }
-        if paths.is_empty()
+        if requested.is_empty()
             && let Files::Archive(entries) = &self.files
         {
             anyhow::ensure!(
@@ -135,45 +113,5 @@ impl Snapshot {
         })?;
         files.insert("index.toml".to_owned(), self.index_text);
         Ok(files)
-    }
-}
-
-/// Each export may have several rules as long as their applicability does not overlap.
-#[derive(Default)]
-struct PackageClaims {
-    by_export: BTreeMap<(PackageSource, ProcMacroKind, Name), Vec<(String, Requirements)>>,
-}
-
-impl PackageClaims {
-    fn record(&mut self, dir: &str, bundle: &CheckedBundle, checkout: Option<&Path>) -> Result<()> {
-        let package = &bundle.package;
-        // Local dependencies can be relative to a separate workspace. Resolve aliases
-        // in this checkout when possible, otherwise compare the manifest paths as written.
-        let source = match (&package.source, checkout) {
-            (PackageSource::Path(manifest), Some(root)) => PackageSource::Path(
-                root.join(manifest)
-                    .canonicalize()
-                    .unwrap_or_else(|_| manifest.clone()),
-            ),
-            (source, _) => source.clone(),
-        };
-        for rule in &bundle.rules {
-            let entry = &rule.entry;
-            let claimed = self
-                .by_export
-                .entry((source.clone(), entry.kind, entry.export.clone()))
-                .or_default();
-            for (previous, requirements) in claimed.iter() {
-                if let Some(version) = requirements.overlap(&entry.requirements) {
-                    anyhow::bail!(
-                        "bundles {previous} and {dir} both claim {}::{} at {version}",
-                        package.name,
-                        entry.export
-                    );
-                }
-            }
-            claimed.push((dir.to_owned(), entry.requirements.clone()));
-        }
-        Ok(())
     }
 }

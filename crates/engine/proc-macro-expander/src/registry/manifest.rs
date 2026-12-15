@@ -19,7 +19,7 @@ use crate::{ExpanderDefinition, ExpanderDocumentation, descriptions::Description
 /// The package and settings a bundle covers before per-export requirements.
 pub(super) struct BundlePackage {
     pub(super) name: String,
-    pub(super) source: PackageSource,
+    source: PackageSource,
     requirements: Requirements,
 }
 
@@ -66,7 +66,7 @@ impl BundleManifestHeader {
     }
 }
 
-/// One macro entry that applies to the package being loaded.
+/// One export and any extra conditions it adds to the bundle's requirements.
 pub(super) struct MacroEntry {
     pub(super) export: Name,
     pub(super) kind: ProcMacroKind,
@@ -75,7 +75,6 @@ pub(super) struct MacroEntry {
 }
 
 pub(super) struct BundleManifest {
-    pub(super) package: BundlePackage,
     language: String,
     pub(super) edition: RustEdition,
     description_names: Arc<DescriptionNames>,
@@ -114,7 +113,7 @@ impl BundleManifest {
 
     /// Read the export metadata. Selection looks up rule text for exports that match
     /// the package and are enabled.
-    pub(super) fn parse(document: &Document<String>, package: BundlePackage) -> Result<Self> {
+    pub(super) fn parse(document: &Document<String>) -> Result<Self> {
         let table = document.as_table();
         check_keys(
             table,
@@ -172,10 +171,6 @@ impl BundleManifest {
                 entry,
                 &["kind", "export", "rules", "version", "features", "target"],
             )?;
-            let requirements = package
-                .requirements
-                .clone()
-                .and(Requirements::parse(entry)?);
             let export = Name::new(string(entry, "export")?);
             let kind = ProcMacroKind::try_from(string(entry, "kind")?)?;
             anyhow::ensure!(
@@ -186,11 +181,10 @@ impl BundleManifest {
                 export,
                 kind,
                 rule_path: string(entry, "rules")?.into(),
-                requirements,
+                requirements: Requirements::parse(entry)?,
             });
         }
         Ok(Self {
-            package,
             language,
             edition,
             description_names: Arc::new(DescriptionNames::from_vec(description_names)),

@@ -115,7 +115,7 @@ impl ProcExpanderRegistry {
             if !header.package.matches(&self.workspace, &package) {
                 continue;
             }
-            let manifest = BundleManifest::parse(&header.document, header.package)
+            let manifest = BundleManifest::parse(&header.document)
                 .with_context(|| format!("parse bundle {}", bundle_path()))?;
             let mut sources = BTreeMap::new();
             for entry in &manifest.macros {
