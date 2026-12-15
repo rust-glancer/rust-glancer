@@ -78,60 +78,34 @@ rules = "observe.rge"
 }
 
 #[test]
-fn replacement_attribute_can_resolve_through_a_generated_import() {
-    let fixture = HostFixture::build(&attribute_fixture_spec(
-        "macro_rules! observe { attr() ($m:item) => { pub struct Replacement; }; }",
+fn replacement_attributes_resolve_through_generated_and_delayed_imports() {
+    for import in [
         r#"
 macro_rules! import_attribute {
     () => { use provider::observe as rewrite; };
 }
 import_attribute!();
-#[rewrite]
-pub mod Original {}
 "#,
-    ));
+        "#[rustfmt::skip] use provider::observe as rewrite;",
+    ] {
+        let fixture = HostFixture::build(&attribute_fixture_spec(
+            "macro_rules! observe { attr() ($m:item) => { pub struct Replacement; }; }",
+            &format!("{import}\n#[rewrite] pub mod Original {{}}"),
+        ));
+        fixture.check(
+            &[
+                HostObservation::workspace_symbols("Original"),
+                HostObservation::workspace_symbols("Replacement"),
+            ],
+            expect![[r#"
+                workspace symbols `Original`
+                - <none>
 
-    fixture.check(
-        &[
-            HostObservation::workspace_symbols("Original"),
-            HostObservation::workspace_symbols("Replacement"),
-        ],
-        expect![[r#"
-            workspace symbols `Original`
-            - <none>
-
-            workspace symbols `Replacement`
-            - struct Replacement @ consumer[lib] src/lib.rs
-        "#]],
-    );
-}
-
-#[test]
-fn replacement_attribute_can_resolve_through_a_held_back_import() {
-    let fixture = HostFixture::build(&attribute_fixture_spec(
-        "macro_rules! observe { attr() ($m:item) => { pub struct Replacement; }; }",
-        r#"
-#[rustfmt::skip]
-use provider::observe as rewrite;
-
-#[rewrite]
-pub mod Original {}
-"#,
-    ));
-
-    fixture.check(
-        &[
-            HostObservation::workspace_symbols("Original"),
-            HostObservation::workspace_symbols("Replacement"),
-        ],
-        expect![[r#"
-            workspace symbols `Original`
-            - <none>
-
-            workspace symbols `Replacement`
-            - struct Replacement @ consumer[lib] src/lib.rs
-        "#]],
-    );
+                workspace symbols `Replacement`
+                - struct Replacement @ consumer[lib] src/lib.rs
+            "#]],
+        );
+    }
 }
 
 #[test]
@@ -567,27 +541,29 @@ fn use_value(value: Value) {
 
 #[test]
 fn nested_calls_in_a_body_generated_by_an_expander_share_its_limit() {
-    use std::collections::BTreeMap;
-
     use rg_body_ir::BodyReader;
     use rg_ir_model::{BindingId, PrimitiveTy, UnsignedIntTy};
     use rg_semantic_ir::SourceSelection;
     use rg_ty::Ty;
 
+    // One batch fits by itself. Two batches in the same expansion exhaust its
+    // budget, whichever function the engine visits first.
+    const BATCH: usize = 160;
     let rule = r#"
 macro_rules! observe {
     attr(many) ($s:item) => {
         fn heavy() {
-            fn deferred() { let later = typed!(); }
-            let first = typed!();
-            /* siblings */
-            let last = typed!();
-            let excess = typed!();
+            fn nested() { /* shared */ }
+            /* shared */
         }
     };
-    attr(one) ($s:item) => { fn light() { let independent = typed!(); } };
+    attr(one) ($s:item) => { fn light() { /* independent */ } };
 }"#
-    .replace("/* siblings */", &"let _ = typed!();\n".repeat(254));
+    .replace("/* shared */", &"let shared = typed!();\n".repeat(BATCH))
+    .replace(
+        "/* independent */",
+        &"let independent = typed!();\n".repeat(BATCH),
+    );
     let fixture = ProjectFixture::build(&attribute_fixture_spec(
         &rule,
         r#"
@@ -602,23 +578,22 @@ macro_rules! typed { () => { 0u16 }; }
             .unwrap()
             .unwrap();
         let reader = BodyReader::new(snapshot.query_context(), snapshot.declarations());
-        let mut types = BTreeMap::new();
+        let mut shared = Vec::new();
+        let mut independent = Vec::new();
         for (_, body) in reader.bodies(ctx.crate_ref, SourceSelection::All).unwrap() {
             for (index, binding) in body.bindings().iter().enumerate() {
-                if let Some(name) = &binding.name {
-                    types.insert(name.as_str(), body.binding_ty(BindingId(index)).unwrap());
-                }
+                let types = match binding.name.as_ref().map(|name| name.as_str()) {
+                    Some("shared") => &mut shared,
+                    Some("independent") => &mut independent,
+                    _ => continue,
+                };
+                types.push(body.binding_ty(BindingId(index)).unwrap());
             }
         }
         let u16_ty = Ty::Primitive(PrimitiveTy::UnsignedInt(UnsignedIntTy::U16));
-        for (name, expected) in [
-            ("first", &u16_ty),
-            ("last", &u16_ty),
-            ("excess", &Ty::Unknown),
-            ("later", &Ty::Unknown),
-            ("independent", &u16_ty),
-        ] {
-            assert_eq!(types.get(name).copied(), Some(expected), "{name}");
-        }
+        assert_eq!(independent, [&u16_ty; BATCH]);
+        assert_eq!(shared.len(), BATCH * 2);
+        assert!(shared.contains(&&u16_ty));
+        assert!(shared.contains(&&Ty::Unknown));
     });
 }

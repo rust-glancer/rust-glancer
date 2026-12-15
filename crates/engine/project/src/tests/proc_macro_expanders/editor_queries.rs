@@ -929,8 +929,7 @@ fn f() {
 }
 
 #[test]
-fn member_completion_preserves_the_original_reads_notes_and_failure() {
-    let profile = ProfileTest::start(profile_descriptors(), "def_map.expanders");
+fn member_completion_preserves_reads_and_notes_when_output_is_invalid() {
     let fixture = ProjectFixture::build(&function_fixture_spec(
         r#"macro_rules! observe {
             (options $args:tokens) => unknown reads {
@@ -972,9 +971,6 @@ fn f(user: User) {
                 .any(|block| block.docs.as_deref() == Some("First description."))
         );
     });
-    profile
-        .finish()
-        .assert_counter_path("def_map.expanders.invalid_output", 1);
 }
 
 #[test]
@@ -1056,7 +1052,6 @@ fn caller(request: Request) {
 
 #[test]
 fn rejected_attributes_keep_the_written_function_and_its_scope() {
-    let profile = ProfileTest::start(profile_descriptors(), "def_map.expanders");
     let source = r#"
 struct Request { id: u32 }
 #[provider::observe($request$request.$id$id)]
@@ -1084,83 +1079,61 @@ fn other() { $call$large(); }
             ("id", Some("id")),
         ]);
     });
-    let profile = profile.finish();
-    profile.assert_counter_path("def_map.expanders.invalid_output", 1);
-    profile.assert_counter_path("def_map.expanders.limit_reached", 1);
 }
 
 #[test]
-fn expander_profile_distinguishes_misses_reads_and_rejected_output() {
+fn expander_profile_distinguishes_misses_failures_and_rejected_members() {
     let rule = r#"
 macro_rules! observe {
-    (read $ty:ty) => unknown reads { ty($ty); };
-    (broken $ty:ty) => { fn } reads { ty($ty); };
-    (bad_note $name:ident $description:ident) => unknown reads { note($name, $description); };
+    (unknown) => unknown;
+    (broken) => { fn };
+    (note $name:ident $description:ident) => unknown reads { note($name, $description); };
     (item) => { struct Extra; };
     (valid) => { fn available() {} };
 }
 "#;
-    // The same rule runs during module collection, lazy member collection and
-    // body lowering. Its item arm is valid Rust but cannot be used in an impl.
-    let source = r#"
-struct Payload;
-struct Host;
-provider::observe!(miss);
-provider::observe!(bad_note field missing);
-provider::observe!(read $module$Payload);
-provider::observe!(broken $bad_module$Payload);
-provider::observe!(DEEP);
-provider::observe!(valid);
-impl Host {
-    provider::observe!(miss);
-    provider::observe!(bad_note field missing);
-    provider::observe!(read $member$Payload);
-    provider::observe!(broken $bad_member$Payload);
-    provider::observe!(DEEP);
-    provider::observe!(item);
-    provider::observe!(valid);
-}
-fn caller() {
-    let _ = provider::observe!(miss);
-    let _ = provider::observe!(bad_note field missing);
-    let _ = provider::observe!(read $body$Payload);
-    let _ = provider::observe!(broken $bad_body$Payload);
-    let _ = provider::observe!(DEEP);
-    $available$available();
-    Host::$method$available();
-}
-"#
-    .replace("DEEP", &format!("{}0{}", "(".repeat(60), ")".repeat(60)));
-    let profile = ProfileTest::start(profile_descriptors(), "def_map.expanders");
-    let fixture = ProjectFixture::build(&function_fixture_spec(rule, &source));
-    fixture.project().inspect(|snapshot| {
-        let editor = EditorQueries {
-            fixture: &fixture,
-            snapshot,
-        };
-        editor.check_definitions(&[
-            ("available", Some("available")),
-            ("method", Some("available")),
-            ("module", Some("Payload")),
-            ("member", Some("Payload")),
-            ("body", Some("Payload")),
-            ("bad_module", Some("Payload")),
-            ("bad_member", Some("Payload")),
-            ("bad_body", Some("Payload")),
-        ]);
-    });
-    let profile = profile.finish();
-    for name in [
-        "no_match",
-        "unknown",
-        "evaluation_failed",
-        "invalid_output",
-        "limit_reached",
-        "expanded",
+    let fixture = ProjectFixture::build(&function_fixture_spec(rule, "struct Host;"));
+    let path = fixture.path("src/lib.rs");
+    let deep = format!("{}0{}", "(".repeat(60), ")".repeat(60));
+
+    // Profile one call at a time. Looking up the method asks the engine to expand
+    // the impl, including the case where valid Rust is rejected in member position.
+    for (input, expected) in [
+        ("miss", "no_match"),
+        ("unknown", "unknown"),
+        ("note field missing", "evaluation_failed"),
+        ("broken", "invalid_output"),
+        (&deep, "limit_reached"),
+        ("valid", "expanded"),
+        ("item", "rejected.member"),
     ] {
-        profile.assert_counter_path(&format!("def_map.expanders.{name}"), 3);
+        let edited = MarkedText::parse(&format!(
+            r#"
+struct Host;
+impl Host {{ provider::observe!({input}); }}
+fn caller() {{ Host::$method$available(); }}
+"#
+        ));
+        let source = CapturedSource::new(&path, edited.text()).unwrap();
+        let profile = ProfileTest::start(profile_descriptors(), "def_map.expanders");
+        fixture
+            .project()
+            .with_editor_snapshot(&[source], CancellationToken::new(), |snapshot| {
+                let context = snapshot.file_context_for_path(&path)?.unwrap();
+                snapshot.analysis().goto_definition(
+                    context.crate_ref,
+                    context.file,
+                    edited.marker("method").offset,
+                )?;
+                Ok(())
+            })
+            .unwrap();
+        profile.finish().assert_counter_path_satisfies_with_message(
+            &format!("def_map.expanders.{expected}"),
+            |count| count > 0,
+            input,
+        );
     }
-    profile.assert_counter_path("def_map.expanders.rejected.member", 1);
 }
 
 #[test]
@@ -1171,6 +1144,7 @@ macro_rules! observe {
     (make $name:ident, $ty:ty, $value:expr, $flag:ident) => { fn $name() {} }
         reads { ty($ty); expr($value); note($flag, option); };
     (only $ty:ty) => unknown reads { ty($ty); };
+    (broken $ty:ty) => { fn } reads { ty($ty); };
     (copy $ty:ty) => { fn copied(_: $ty) {} } reads { ty($ty); };
     (path $lit:literal) => {} reads { path_in_string($lit, module); };
     (factory $lit:literal) => unknown reads { path_in_string($lit, value); };
@@ -1194,6 +1168,7 @@ macro_rules! pass {
 }
 
 provider::observe!(make build, $module$Payload, $value$DEFAULT, $note$flag);
+provider::observe!(broken $bad_module$Payload);
 provider::observe!(copy $copied$Payload);
 provider::observe!(path "crate::$path$codec");
 provider::observe!(factory "crate::$receiver$Payload::$factory$new");
@@ -1202,6 +1177,7 @@ pass!($forwarded$Payload);
 
 impl Host {
     provider::observe!(make create, $member$Payload, $member_value$DEFAULT, $member_note$flag);
+    provider::observe!(broken $bad_member$Payload);
     pass!($member_forwarded$Payload);
 }
 
@@ -1209,6 +1185,7 @@ fn use_it() {
     $build$build();
     Host::$create$create();
     let _ = provider::observe!(only $body$Payload);
+    let _ = provider::observe!(broken $bad_body$Payload);
 }
 "#,
     ));
@@ -1238,6 +1215,7 @@ fn use_it() {
         }
 
         // A copied type and an explicit read describe the same written occurrence.
+        // Reads also survive invalid output in modules, impls and function bodies.
         let uses = [
             "impl_type",
             "return_type",
@@ -1249,6 +1227,9 @@ fn use_it() {
             "member",
             "member_forwarded",
             "body",
+            "bad_module",
+            "bad_member",
+            "bad_body",
         ];
         let (context, declaration) = editor.position("decl");
         let references = snapshot

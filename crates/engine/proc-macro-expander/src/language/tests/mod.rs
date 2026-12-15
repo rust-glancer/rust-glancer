@@ -98,25 +98,6 @@ macro_rules! {
 }
 
 #[test]
-fn an_undeclared_note_fails_before_any_invocation() {
-    let error = ExpanderFixture::compile(
-        ProcMacroKind::FunctionLike,
-        r#"
-macro_rules! example {
-    ($value:ident) => unknown reads { note($value, missing); };
-    ($value:ident) => { 0 };
-}
-"#,
-        &[],
-    )
-    .unwrap_err();
-    assert!(
-        format!("{error:#}").contains("unknown description missing"),
-        "{error:#}"
-    );
-}
-
-#[test]
 fn structured_rules_attach_reads_and_notes_to_the_selected_option() {
     let fixture = ExpanderFixture::compile(
         ProcMacroKind::Derive,

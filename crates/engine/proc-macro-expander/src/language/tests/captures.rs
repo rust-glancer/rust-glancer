@@ -201,6 +201,11 @@ fn invalid_uses_are_diagnosed_before_an_arm_runs() {
         ),
         (
             ProcMacroKind::FunctionLike,
+            "($($x:ident),*) => { $( $x ${index(1)} )* };",
+            "invalid repetition index depth",
+        ),
+        (
+            ProcMacroKind::FunctionLike,
             "($a:tokens) => { ${for r in a.entries(($k:ident = $v:ty), (many($($v:ty),*))) match r.head { (many) => { $(${r.v})* }; _ => {}; }} };",
             "incompatible entry field",
         ),
@@ -222,6 +227,11 @@ fn invalid_uses_are_diagnosed_before_an_arm_runs() {
             ProcMacroKind::FunctionLike,
             "($v:ident) => unknown reads { note($v, 1); };",
             "expected a description name",
+        ),
+        (
+            ProcMacroKind::FunctionLike,
+            "($v:ident) => unknown reads { note($v, missing); };",
+            "unknown description missing",
         ),
         (
             ProcMacroKind::FunctionLike,
@@ -339,20 +349,4 @@ macro_rules! example {
         format!("{error:#}").contains("copied input token"),
         "{error:#}"
     );
-}
-
-#[test]
-fn diagnostics_identify_the_failing_operation_inside_a_nested_template() {
-    let error = ExpanderFixture::compile(
-        ProcMacroKind::FunctionLike,
-        r#"macro_rules! example {
-    () => {};
-    ($($x:ident),*) => {
-        $( $x ${index()} α ${index(1)} )*
-    };
-}"#,
-        &[],
-    )
-    .unwrap_err();
-    expect!["arm 2 at 4:30: invalid repetition index depth 1"].assert_eq(&error.to_string());
 }

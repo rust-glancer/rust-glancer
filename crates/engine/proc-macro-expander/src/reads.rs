@@ -63,71 +63,54 @@ pub(crate) struct ParsedReads {
 }
 
 impl ParsedReads {
-    /// Check the parts we can see even in a branch that no invocation
-    /// reaches. For example, `note($name, typo)` has a known description.
+    /// Literal reads can use the same parser as expanded reads. A template
+    /// like `note($field, help)` still lets us check the name `help` even
+    /// though only the invocation tells us what `$field` expands to.
     pub(crate) fn check(
         name: &str,
         args: TokenStream,
         descriptions: &DescriptionNames,
         site: Span,
     ) -> Result<()> {
-        fn computed(input: &[TokenTree]) -> bool {
-            input.iter().any(|token| match token {
+        fn has_substitution(token: TokenTree) -> bool {
+            match token {
                 TokenTree::Punct(p) => p.as_char() == '$',
-                TokenTree::Group(group) => {
-                    computed(&group.stream().into_iter().collect::<Vec<_>>())
-                }
+                TokenTree::Group(group) => group.stream().into_iter().any(has_substitution),
                 _ => false,
-            })
+            }
         }
 
         let statement = Statement::parse(name)?;
+        anyhow::ensure!(!args.is_empty(), "expected an argument for {name}");
+        if !args.clone().into_iter().any(has_substitution) {
+            anyhow::ensure!(
+                !matches!(statement, Statement::Note),
+                "a note needs one input token"
+            );
+            let tree = crate::tokens::token_tree(args, site)?;
+            return ExpanderInputRead::parse(statement, tree.iter(), site)?.check_syntax();
+        }
+
+        // Only these two statements refer to a name in the second argument.
+        // Leave the rest of a computed statement to the expansion parser.
+        if !matches!(statement, Statement::Note | Statement::PathInString) {
+            return Ok(());
+        }
         let tokens = args.into_iter().collect::<Vec<_>>();
-        anyhow::ensure!(!tokens.is_empty(), "expected an argument for {name}");
-        // Generic arguments in a type or a link can contain commas. Only
-        // split at separators before the last argument of the statement.
-        let mut fields = tokens.splitn(
-            3,
-            |t| matches!(t, TokenTree::Punct(p) if p.as_char() == ','),
-        );
-        let first = fields.next().expect("first argument");
-        match statement {
-            Statement::Expr | Statement::Type | Statement::Parameter | Statement::WhereInString => {
-                if !computed(&tokens) {
-                    let tree = crate::tokens::token_tree(tokens.into_iter().collect(), site)?;
-                    ExpanderInputRead::parse(statement, tree.iter(), site)?.check_syntax()?;
-                }
+        let second = tokens
+            .split(|t| matches!(t, TokenTree::Punct(p) if p.as_char() == ','))
+            .nth(1)
+            .unwrap_or_default();
+        match (statement, second) {
+            (Statement::Note, [TokenTree::Ident(id)]) => {
+                Statement::description(&id.to_string(), descriptions)?;
             }
-            Statement::PathInString => {
-                anyhow::ensure!(
-                    computed(first) || matches!(first, [TokenTree::Literal(_)]),
-                    "expected a path literal"
-                );
-                let namespace = fields.next().context("expected a path namespace")?;
-                if !computed(namespace) {
-                    let [TokenTree::Ident(id)] = namespace else {
-                        anyhow::bail!("expected a path namespace")
-                    };
-                    Statement::namespace(&id.to_string())?;
-                }
-                anyhow::ensure!(fields.next().is_none(), "unexpected path role argument");
+            (Statement::PathInString, [TokenTree::Ident(id)]) => {
+                Statement::namespace(&id.to_string())?;
             }
-            Statement::Note => {
-                anyhow::ensure!(computed(first), "a note needs one input token");
-                let description = fields.next().context("expected a description name")?;
-                if !computed(description) {
-                    let [TokenTree::Ident(id)] = description else {
-                        anyhow::bail!("expected a description name")
-                    };
-                    Statement::description(&id.to_string(), descriptions)?;
-                }
-                if let Some(target) = fields.next()
-                    && !computed(target)
-                {
-                    let tree = crate::tokens::token_tree(target.iter().cloned().collect(), site)?;
-                    ExpanderNote::destination(&tree)?;
-                }
-            }
+            (_, tokens) if tokens.iter().cloned().any(has_substitution) => {}
+            (Statement::Note, _) => anyhow::bail!("expected a description name"),
+            _ => anyhow::bail!("expected a path namespace"),
         }
         Ok(())
     }

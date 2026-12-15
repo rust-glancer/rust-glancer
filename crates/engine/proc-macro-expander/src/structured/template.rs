@@ -26,7 +26,7 @@ use super::{
 };
 use crate::{
     descriptions::DescriptionNames,
-    language::{RuleContext, RuleLocation, word},
+    language::{RuleContext, word},
     reads::ParsedReads,
     tokens,
 };
@@ -143,9 +143,9 @@ enum Part {
     Block(Box<Block>),
     Repeat(Repeat),
     Name(Box<Name>, Span),
-    Index(usize, Span, RuleLocation),
-    Count(String, usize, Span, RuleLocation),
-    Ignore(String, RuleLocation),
+    Index(usize, Span),
+    Count(String, usize, Span),
+    Ignore(String),
     DollarCrate(Span),
     // A read is atomic. An unfinished payload must not leave a dangling
     // `expr(` or swallow the next complete statement.
@@ -170,7 +170,6 @@ impl Part {
                 Ok(Self::Name(Box::new(Name::parse(stream, context)?), span))
             }
             "ignore" | "index" | "count" if call => Ok((|input: ParseStream| {
-                let at = RuleLocation::new(input.span());
                 let op = word(input)?;
                 let args;
                 syn::parenthesized!(args in input);
@@ -195,9 +194,9 @@ impl Part {
                     return Err(args.error("unexpected repetition argument"));
                 }
                 Ok(match op.as_str() {
-                    "index" => Self::Index(depth, span, at),
-                    "count" => Self::Count(name, depth, span, at),
-                    _ => Self::Ignore(name, at),
+                    "index" => Self::Index(depth, span),
+                    "count" => Self::Count(name, depth, span),
+                    _ => Self::Ignore(name),
                 })
             })
             .parse2(stream)?),
@@ -241,7 +240,7 @@ impl Template {
                             literal.extend([TokenTree::Ident(value)]);
                             continue;
                         }
-                        Part::Variable(Projection::binding(name))
+                        Part::Variable(Projection::binding(name.to_string()))
                     }
                     Some(TokenTree::Group(g)) if g.delimiter() == ProcDelimiter::Brace => {
                         Part::substitution(g.stream(), context, reads)?
@@ -255,30 +254,23 @@ impl Template {
                     }
                     _ => anyhow::bail!("expected a capture or a substitution"),
                 },
-                TokenTree::Ident(role) if reads.is_some() => {
-                    let at = RuleLocation::new(role.span());
+                TokenTree::Ident(role) if let Some(descriptions) = reads => {
                     let Some(TokenTree::Group(group)) = input.next() else {
-                        return Err(anyhow::anyhow!("expected arguments for {role}").context(at));
+                        anyhow::bail!("expected arguments for {role}");
                     };
                     if group.delimiter() != ProcDelimiter::Parenthesis
                         || !matches!(input.next(), Some(TokenTree::Punct(p)) if p.as_char() == ';')
                     {
-                        return Err(
-                            anyhow::anyhow!("expected {role}(...) followed by ';'").context(at)
-                        );
+                        anyhow::bail!("expected {role}(...) followed by ';'");
                     }
+                    let role = role.to_string();
                     ParsedReads::check(
-                        &role.to_string(),
+                        &role,
                         context.read_arguments(group.stream())?,
-                        reads.expect("read template"),
+                        descriptions,
                         span,
-                    )
-                    .context(at)?;
-                    Part::Read(
-                        role.to_string(),
-                        Self::compile(group.stream(), context)?,
-                        span,
-                    )
+                    )?;
+                    Part::Read(role, Self::compile(group.stream(), context)?, span)
                 }
                 TokenTree::Group(g) => Part::Group(
                     tokens::delimiter_kind(g.delimiter()),
@@ -330,14 +322,11 @@ impl Template {
                 Part::Repeat(repeat) => {
                     repeat.captures = scope.repeat(repeat.op, |scope| repeat.body.check(scope))?;
                 }
-                Part::Index(depth, _, at) => scope.index(*depth).context(*at)?,
-                Part::Count(name, depth, _, at) => scope
-                    .resolve(name, Some(*depth))
-                    .context(*at)?
-                    .require_tokens()?,
-                Part::Ignore(name, at) => {
-                    scope.resolve(name, None).context(*at)?.require_tokens()?
+                Part::Index(depth, _) => scope.index(*depth)?,
+                Part::Count(name, depth, _) => {
+                    scope.resolve(name, Some(*depth))?.require_tokens()?
                 }
+                Part::Ignore(name) => scope.resolve(name, None)?.require_tokens()?,
                 Part::Name(name, _) => name.check(scope)?,
                 Part::Literal(_) | Part::DollarCrate(_) => {}
             }
@@ -420,7 +409,7 @@ impl Template {
                     };
                     output.push(Leaf::Ident(ident));
                 }
-                Part::Index(depth, span, _) | Part::Count(_, depth, span, _) => {
+                Part::Index(depth, span) | Part::Count(_, depth, span) => {
                     let number = if let Part::Count(name, ..) = part {
                         bindings.values[name].count(*depth, doc)?
                     } else {

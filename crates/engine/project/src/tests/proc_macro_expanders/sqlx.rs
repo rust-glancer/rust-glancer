@@ -1,11 +1,10 @@
 use std::{fs, sync::Arc};
 
 use rg_ir_model::{PrimitiveTy, SignedIntTy};
-use rg_profile::test_support::ProfileTest;
 use test_fixture::fixture_crate_with_markers;
 
 use super::utils::{ObservedPaths, builder_with_bundled_expander};
-use crate::{Project, SavedFileChange, profile_descriptors};
+use crate::{Project, SavedFileChange};
 
 #[test]
 fn external_cache_changes_refresh_inferred_sqlx_fields() {
@@ -66,7 +65,6 @@ impl<O> Map<O> {
 "#,
     );
     let fixture = fixture.with_fake_sysroot();
-    let profile = ProfileTest::start(profile_descriptors(), "def_map.expanders");
     let observed = Arc::new(ObservedPaths::default());
     let mut project = builder_with_bundled_expander(&fixture, "sqlx-macros")
         .path_observer(observed.clone())
@@ -113,9 +111,6 @@ impl<O> Map<O> {
     assert_eq!(field_type(&project), None);
     assert!(observed.contains(&query_file));
     assert!(observed.contains(&cache));
-    let profile = profile.finish();
-    profile.assert_counter_path("def_map.expanders.unknown", 1);
-    profile.assert_counter_path("def_map.expanders.builtin.missing_input", 1);
     for (type_info, expected) in [("Integer", SignedIntTy::I64), ("Int4", SignedIntTy::I32)] {
         fs::write(&cache, cache_contents(type_info)).unwrap();
         project

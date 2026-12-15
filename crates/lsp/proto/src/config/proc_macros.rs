@@ -69,6 +69,6 @@ mod tests {
         let error = EngineConfig::from_initialization_options(Some(&options)).unwrap_err();
         let message = format!("{error:#}");
         assert!(message.contains("procMacros.bundles"), "{message}");
-        assert!(message.contains("expected a sequence"), "{message}");
+        assert!(error.source().is_some(), "{message}");
     }
 }

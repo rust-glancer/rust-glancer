@@ -1949,7 +1949,6 @@ dependencies = [
  "derive_more",
  "expect-test",
  "prettyplease",
- "proc-macro2",
  "pulldown-cmark",
  "rg_body_ir",
  "rg_ir_model",

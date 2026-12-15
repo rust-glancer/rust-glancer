@@ -13,7 +13,7 @@ use super::{
     scope::{Fields, MatcherGroup, Scope},
 };
 use crate::{
-    language::{RuleContext, RuleLocation, group},
+    language::{RuleContext, group},
     tokens,
 };
 
@@ -80,14 +80,12 @@ impl Matcher {
                         } else {
                             pattern.extend(quote!($ #name #colon #fragment));
                         }
-                        if self
-                            .fields
-                            .insert(name.to_string(), self.path.clone())
-                            .is_some()
-                        {
-                            return Err(anyhow::anyhow!("duplicate matcher capture {name}"))
-                                .context(RuleLocation::new(name.span()));
-                        }
+                        anyhow::ensure!(
+                            self.fields
+                                .insert(name.to_string(), self.path.clone())
+                                .is_none(),
+                            "duplicate matcher capture {name}"
+                        );
                     }
                     Some(TokenTree::Group(g)) => {
                         let op = input

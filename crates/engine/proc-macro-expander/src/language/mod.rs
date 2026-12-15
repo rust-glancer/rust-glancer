@@ -2,10 +2,7 @@
 //! calls attached to Rust items. The parser checks the macro name and the kind
 //! of input each arm accepts against the export declared in `bundle.toml`.
 
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    fmt,
-};
+use std::collections::{BTreeMap, BTreeSet};
 
 use anyhow::Result;
 use proc_macro2::TokenStream;
@@ -41,31 +38,6 @@ mod parse;
 #[cfg(test)]
 mod tests;
 
-/// A position in the rule file. This is independent of the caller spans
-/// carried by generated Rust. Do not retain proc_macro2 spans across files.
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct RuleLocation {
-    line: u32,
-    column: u32,
-}
-
-impl RuleLocation {
-    pub(crate) fn new(span: proc_macro2::Span) -> Self {
-        let at = span.start();
-        // The file size limit bounds both numbers.
-        Self {
-            line: at.line as u32,
-            column: at.column as u32 + 1,
-        }
-    }
-}
-
-impl fmt::Display for RuleLocation {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "at {}:{}", self.line, self.column)
-    }
-}
-
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum ArmOutputKind {
     Rust,
@@ -74,8 +46,8 @@ pub(crate) enum ArmOutputKind {
     Opaque,
 }
 
-/// All exports in one file share a parse. Keep the parser's spans only
-/// while compiling this file, never in a selected expander.
+/// All exports in one file share the same body. Each export supplies its
+/// own parameters when we compile the arms.
 pub(crate) struct RuleFile {
     exports: BTreeMap<String, Export>,
     body: TokenStream,
@@ -101,10 +73,6 @@ impl RuleFile {
                 _ => {}
             }
         }
-        // proc_macro2 keeps source text for span lookups on this thread.
-        // Arms contain only our own tokens once compilation is over. It is
-        // safe to release the previous source before starting the next file.
-        proc_macro2::extra::invalidate_current_thread_spans();
         let source: ItemMacro = syn::parse_str(text)?;
         anyhow::ensure!(
             source.mac.path.is_ident("macro_rules"),
@@ -113,23 +81,18 @@ impl RuleFile {
         // The flat lexer and the parser can disagree about delimiters in literals.
         tokens::check_limits(source.mac.tokens.clone())?;
         if let Some(name) = source.ident {
-            let export = Export {
-                location: RuleLocation::new(name.span()),
-                parameters: BTreeMap::new(),
-            };
             return Ok(Self {
-                exports: BTreeMap::from([(name.unraw().to_string(), export)]),
+                exports: BTreeMap::from([(name.unraw().to_string(), Export::default())]),
                 body: source.mac.tokens,
             });
         }
-        (|input: ParseStream| {
+        Ok((|input: ParseStream| {
             Ok(Self {
                 exports: Export::parse_table(input)?,
                 body: input.parse()?,
             })
         })
-        .parse2(source.mac.tokens)
-        .map_err(|err| anyhow::anyhow!("{}: {err}", RuleLocation::new(err.span())))
+        .parse2(source.mac.tokens)?)
     }
 
     pub(crate) fn check_exports<'a>(&self, declared: impl Iterator<Item = &'a str>) -> Result<()> {
@@ -142,10 +105,7 @@ impl RuleFile {
             anyhow::ensure!(remaining.remove(name), "missing export {name}");
         }
         if let Some(name) = remaining.first() {
-            anyhow::bail!(
-                "{}: no manifest entry uses {name} from this file",
-                self.exports[*name].location
-            );
+            anyhow::bail!("no manifest entry uses {name} from this file");
         }
         Ok(())
     }
@@ -167,21 +127,8 @@ impl RuleFile {
                 if arms.len() >= 128 {
                     return Err(input.error("too many expander arms"));
                 }
-                let start = input.span();
-                let compiled = ParsedArm::parse(input, context)
-                    .map_err(anyhow::Error::from)
-                    .and_then(|arm| Arm::compile(arm, definition, context))
-                    .map_err(|error| {
-                        let at = error
-                            .downcast_ref::<syn::Error>()
-                            .map_or(start, syn::Error::span);
-                        let error = if error.is::<RuleLocation>() {
-                            error
-                        } else {
-                            error.context(RuleLocation::new(at))
-                        };
-                        syn::Error::new(at, format!("arm {} {error:#}", arms.len() + 1))
-                    })?;
+                let compiled = Arm::compile(input, definition, context)
+                    .map_err(|error| input.error(format!("arm {}: {error:#}", arms.len() + 1)))?;
                 arms.push(compiled);
             }
             Ok(arms)
@@ -203,7 +150,7 @@ pub(crate) enum Arm {
 
 impl Arm {
     fn compile(
-        arm: ParsedArm,
+        input: ParseStream<'_>,
         definition: &ExpanderDefinition,
         context: RuleContext<'_>,
     ) -> Result<Self> {
@@ -213,7 +160,7 @@ impl Arm {
             pattern,
             output,
             reads,
-        } = arm;
+        } = ParsedArm::parse(input, context)?;
         anyhow::ensure!(style == definition.kind, "arm kind differs from manifest");
         let capture = syn::parse2::<SingleCapture>(pattern.clone()).ok();
 

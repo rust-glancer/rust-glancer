@@ -9,11 +9,11 @@ use rg_macro_expand::ExpanderRule;
 use rg_tt::Span;
 use syn::{Token, ext::IdentExt as _, parse::ParseStream, token::Paren};
 
-use super::{RuleLocation, word};
+use super::word;
 use crate::structured::OwnerShape;
 
+#[derive(Default)]
 pub(super) struct Export {
-    pub(super) location: RuleLocation,
     pub(super) parameters: BTreeMap<String, Ident>,
 }
 
@@ -70,7 +70,6 @@ impl Export {
                 ));
             }
             let export = Self {
-                location: RuleLocation::new(name.span()),
                 parameters: parameters
                     .iter()
                     .map(ToString::to_string)
@@ -109,19 +108,13 @@ impl RuleContext<'_> {
         if self.parameters.is_empty() {
             return None;
         }
-        let mut value = self.parameters.get(&name.to_string())?.clone();
-        value.set_span(name.span());
-        Some(value)
+        self.parameters.get(&name.to_string()).cloned()
     }
 
     pub(crate) fn binding(self, input: ParseStream<'_>) -> syn::Result<String> {
-        let at = input.span();
         let name = word(input)?;
         if self.parameters.contains_key(&name) {
-            return Err(syn::Error::new(
-                at,
-                format!("${name} is reserved by the exports table"),
-            ));
+            return Err(input.error(format!("${name} is reserved by the exports table")));
         }
         Ok(name)
     }
@@ -146,9 +139,7 @@ impl RuleContext<'_> {
         while let Some(token) = input.next() {
             match token {
                 TokenTree::Group(g) => {
-                    let mut group =
-                        Group::new(g.delimiter(), self.substitute(g.stream(), pattern)?);
-                    group.set_span(g.span());
+                    let group = Group::new(g.delimiter(), self.substitute(g.stream(), pattern)?);
                     output.extend([TokenTree::Group(group)]);
                 }
                 TokenTree::Punct(ref p)

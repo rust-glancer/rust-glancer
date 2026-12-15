@@ -21,14 +21,14 @@ use super::{
     view::{NodeKind, Property},
 };
 use crate::{
-    language::{RuleContext, RuleLocation, group, word},
+    language::{RuleContext, group, word},
     tokens,
 };
 
 #[derive(Debug)]
 enum Step {
     Entries(EntrySelector),
-    Field(String, RuleLocation, Option<Template>),
+    Field(String, Option<Template>),
     Property(Property, Option<Template>),
     Attributes(AttributeSelector),
 }
@@ -39,15 +39,13 @@ enum Step {
 #[derive(Debug)]
 pub(super) struct Projection {
     root: String,
-    location: RuleLocation,
     steps: Vec<Step>,
 }
 
 impl Projection {
-    pub(super) fn binding(root: Ident) -> Self {
+    pub(super) fn binding(root: String) -> Self {
         Self {
-            location: RuleLocation::new(root.span()),
-            root: root.to_string(),
+            root,
             steps: Vec::new(),
         }
     }
@@ -58,11 +56,9 @@ impl Projection {
 
     pub(super) fn parse(input: ParseStream<'_>, context: RuleContext<'_>) -> syn::Result<Self> {
         let span = context.span;
-        let mut projection = Self::binding(input.call(syn::ext::IdentExt::parse_any)?);
+        let mut projection = Self::binding(word(input)?);
         while input.peek(Token![.]) {
             input.parse::<Token![.]>()?;
-            let selector = input.span();
-            let location = RuleLocation::new(selector);
             let name = word(input)?;
             let step = if input.peek(Paren) {
                 let args = group(input, ProcDelimiter::Parenthesis)?;
@@ -82,22 +78,16 @@ impl Projection {
                         }
                     }
                     "options" => Step::Attributes(AttributeSelector::Options(
-                        OptionSelector::parse(context.pattern(args)?, span).map_err(|e| {
-                            e.downcast::<syn::Error>()
-                                .unwrap_or_else(|e| syn::Error::new(selector, e))
-                        })?,
+                        OptionSelector::parse(context.pattern(args)?, span)
+                            .map_err(|e| input.error(e))?,
                     )),
                     _ => Step::Field(
                         name,
-                        location,
-                        Some(
-                            Template::compile(args, context)
-                                .map_err(|e| syn::Error::new(selector, e))?,
-                        ),
+                        Some(Template::compile(args, context).map_err(|e| input.error(e))?),
                     ),
                 }
             } else {
-                Step::Field(name, location, None)
+                Step::Field(name, None)
             };
             projection.steps.push(step);
         }
@@ -105,7 +95,7 @@ impl Projection {
     }
 
     pub(super) fn narrow(&self, scope: &mut Scope, pattern: &CapturePattern) {
-        if let [Step::Field(key, _, None)] = self.steps.as_slice()
+        if let [Step::Field(key, None)] = self.steps.as_slice()
             && key == "head"
             && let Some(literal) = &pattern.literal
         {
@@ -114,18 +104,17 @@ impl Projection {
     }
 
     pub(super) fn check(&mut self, scope: &mut Scope) -> Result<Shape> {
-        let mut shape = scope.resolve(&self.root, None).context(self.location)?;
+        let mut shape = scope.resolve(&self.root, None)?;
         for step in &mut self.steps {
             shape = match step {
-                Step::Field(key, location, additions) => {
+                Step::Field(key, additions) => {
                     if let Shape::Record(fields) = &shape {
-                        anyhow::ensure!(additions.is_none(), "{location}: unknown selector {key}");
-                        scope.field(&self.root, key, fields).context(*location)?;
+                        anyhow::ensure!(additions.is_none(), "unknown selector {key}");
+                        scope.field(&self.root, key, fields)?;
                         Shape::Tokens
                     } else {
                         let (property, result) =
-                            Property::resolve(&shape, key, additions.is_some())
-                                .context(*location)?;
+                            Property::resolve(&shape, key, additions.is_some())?;
                         if let Some(template) = additions {
                             template.check(scope)?;
                         }
@@ -180,15 +169,14 @@ impl Projection {
                         property.get(doc, &value, extra.view().token_trees())?
                     }
                 },
-                Step::Field(key, at, _) => {
+                Step::Field(key, _) => {
                     let Value::Record(record) = value else {
                         anyhow::bail!("expected selector record")
                     };
                     record
                         .get(key)
                         .cloned()
-                        .with_context(|| format!("missing match capture {key}"))
-                        .context(*at)?
+                        .with_context(|| format!("missing match capture {key}"))?
                 }
                 Step::Entries(selector) => match value.tokens(doc)? {
                     Some(tokens) => selector.select(doc, &tokens)?,

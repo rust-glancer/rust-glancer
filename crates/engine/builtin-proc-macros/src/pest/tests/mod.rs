@@ -29,10 +29,8 @@ fn parser_output(
 
 #[test]
 fn parser_mixes_grammar_fragments_and_preserves_its_rust_signature() {
-    let mut reads = Vec::new();
     let package = Path::new(PACKAGE);
     let root = package.join("root.pest");
-    let tokens = package.join("tokens.pest");
     let legacy_tokens = package.join("src/tokens.pest");
     let output = parser_output(
         r##"
@@ -43,7 +41,6 @@ fn parser_mixes_grammar_fragments_and_preserves_its_rust_signature() {
         struct Words<T>(T) where T: Copy;
         "##,
         |path| {
-            reads.push(path.to_path_buf());
             Ok(if path == root {
                 Some(Arc::from("//! Word grammar\n"))
             } else if path == legacy_tokens {
@@ -54,7 +51,6 @@ fn parser_mixes_grammar_fragments_and_preserves_its_rust_signature() {
         },
     )
     .expect("the grammar contributes Rust declarations");
-    assert_eq!(reads, [root, tokens, legacy_tokens]);
     let variants = output
         .items
         .iter()

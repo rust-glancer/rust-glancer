@@ -13,7 +13,7 @@ cargo_metadata.workspace = true
 heck.workspace = true
 hex.workspace = true
 miniz_oxide = { workspace = true, features = ["std"] }
-proc-macro2 = { workspace = true, features = ["span-locations"] }
+proc-macro2.workspace = true
 rayon.workspace = true
 rg_arena.workspace = true
 rg_builtin_proc_macros.workspace = true
