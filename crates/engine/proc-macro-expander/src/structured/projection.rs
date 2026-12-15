@@ -1,7 +1,5 @@
 //! The paths a structured rule uses to get from a capture to part of its input.
 
-use std::collections::BTreeMap;
-
 use anyhow::{Context as _, Result};
 use proc_macro2::{Delimiter as ProcDelimiter, TokenStream};
 use quote::quote;
@@ -246,31 +244,13 @@ struct OptionSelector {
 }
 
 impl OptionSelector {
-    // A guard can accept (default) and (default = $value:expr). A loop over
-    // the same rows can read a capture only if every alternative binds it.
+    // A single pattern keeps its repetitions. Across alternatives a loop
+    // can only read names that every pattern binds outside a repetition.
     fn common_fields(&self) -> Fields {
         let mut fields = self.patterns[0].fields.clone();
         for pattern in &self.patterns[1..] {
-            let other = &pattern.fields;
-            // Each pattern numbers its own repetitions. An unrelated loop can
-            // move $name from group 0 to group 1. Give each pair one ID so
-            // two captures advance together only if they do in both patterns.
-            let mut groups = BTreeMap::new();
             fields.retain(|key, path| {
-                let Some(next) = other.get(key) else {
-                    return false;
-                };
-                if path.len() != next.len() {
-                    return false;
-                }
-                for (left, right) in path.iter_mut().zip(next) {
-                    if left.op != right.op {
-                        return false;
-                    }
-                    let id = groups.len();
-                    left.id = *groups.entry((left.id, right.id)).or_insert(id);
-                }
-                true
+                path.is_empty() && pattern.fields.get(key).is_some_and(Vec::is_empty)
             });
         }
         fields

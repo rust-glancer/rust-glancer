@@ -121,28 +121,6 @@ fn yield_checks_the_item_type_and_keeps_its_bindings_local() {
 }
 
 #[test]
-fn option_alternatives_can_repeat_the_same_field_in_different_positions() {
-    let rule = ExpanderFixture::compile(
-        ProcMacroKind::Derive,
-        r#"
-macro_rules! example {
-    derive() ($s:struct_or_enum) => {
-        ${for opt in s.options(build, (add($($n:ident),*)), (more([$($flag:ident),*] $($n:ident),*))) {
-            $(fn ${opt.n}() {})*
-        }}
-    };
-}
-"#,
-        &[],
-    )
-    .unwrap();
-    rule.check(
-        Invocation::Derive("#[build(add(a), more([fast] b, c))] struct S;"),
-        expect!["output: fn a () {} fn b () {} fn c () {}\n"],
-    );
-}
-
-#[test]
 fn option_alternatives_match_once_per_entry_and_expose_common_captures() {
     let rule = ExpanderFixture::compile(
         ProcMacroKind::Derive,
