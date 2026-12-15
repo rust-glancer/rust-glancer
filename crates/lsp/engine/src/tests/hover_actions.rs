@@ -86,12 +86,17 @@ async fn hover_actions_resolve_supertraits_opaque_bounds_and_local_items() {
         pub trait Host: Send + 'static {}
         pub trait Oth$where_trait$er where Self: Send {}
         pub trait Source { type Item; }
+        pub trait Parent<T> {}
+        pub trait Chi$child$ld: Parent<Reply> {}
         pub struct Reply;
         pub struct Wrapper<T>(T);
         pub async fn dis$async$patch<H: Ho$bound$st>(host: H) -> Reply { Reply }
         pub fn con$where_fn$sume<T>(host: T) where T: Host + Sized {}
         pub fn imp$return$lied() -> Wrapper<impl Source<Item = Reply>> { loop {} }
         pub fn ex$argument$ecute(host: impl Host) {}
+        pub fn ins$named$pect<T: Source<Item = Reply>>(src: T) {}
+        pub fn ac$associated$cept(src: impl Source<Item = Reply>) {}
+        pub fn ta$nested$ke(src: impl Parent<Wrapper<Reply>>) {}
         pub fn bo$relaxed$rrow(src: &(impl Source + ?Sized)) {}
         pub fn run() {
             struct Local;
@@ -116,6 +121,21 @@ async fn hover_actions_resolve_supertraits_opaque_bounds_and_local_items() {
             ],
         ),
         ("argument", &["app::Host", "core::marker::Sized"]),
+        ("child", &["app::Parent"]),
+        ("named", &["app::Source"]),
+        (
+            "associated",
+            &["app::Reply", "app::Source", "core::marker::Sized"],
+        ),
+        (
+            "nested",
+            &[
+                "app::Parent",
+                "app::Reply",
+                "app::Wrapper",
+                "core::marker::Sized",
+            ],
+        ),
         (
             "return",
             &[

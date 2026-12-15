@@ -15,14 +15,14 @@ use rg_ir_model::{
 use rg_item_tree::FunctionQualifiers;
 use rg_semantic_ir::{GenericParamSource, Generics, SemanticItemSource};
 use rg_source::ReadError;
-use rustc_type_ir::{ClauseKind, TypeVisitableExt as _, inherent::IntoKind as _};
+use rustc_type_ir::TypeVisitableExt as _;
 
 use crate::{
     Clause, ConstructorRef, GenericArg, GenericArgs, OpaqueTy, Substitution, TraitApplication,
     TraitRefLowering, Ty,
     lookup::ItemPathQuery,
     lowering::{TypeLoweringAnchor, TypeLoweringEnv, TypeLoweringQuery, TypePathResolver},
-    solver::{DefId, InferenceSubstitution, InferenceTable, Outcome, Solver, TyShape},
+    solver::{InferenceSubstitution, InferenceTable, Outcome, Solver, TyShape},
 };
 
 /// One function's parameter types, return type, and qualifiers before choosing call arguments.
@@ -242,22 +242,14 @@ where
 
     /// Read all declared trait bounds together, including supertraits and where-clauses.
     /// For `trait Child: Parent` this includes the requirement `Self: Parent`.
-    pub fn trait_bounds(&self, owner: GenericDefRef) -> Result<Vec<TraitDefRef>, ReadError> {
+    pub fn predicates(&self, owner: GenericDefRef) -> Result<Vec<Clause>, ReadError> {
         let lowering = TypeLoweringQuery::new(&self.item_paths, &self.resolver);
         lowering.with_storage(|cx| {
             Ok(lowering
                 .predicates(cx, owner)?
                 .unwrap_or_default()
                 .into_iter()
-                .filter_map(|clause| {
-                    if let ClauseKind::Trait(predicate) = clause.kind().skip_binder()
-                        && let DefId::Trait(def) = predicate.trait_ref.def_id
-                    {
-                        Some(def)
-                    } else {
-                        None
-                    }
-                })
+                .map(|clause| cx.raise_clause(clause))
                 .collect())
         })
     }
