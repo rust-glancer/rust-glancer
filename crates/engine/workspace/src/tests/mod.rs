@@ -6,8 +6,8 @@ use expect_test::expect;
 use test_fixture::{CrateFixture, fixture_crate};
 
 use crate::{
-    CargoMetadataConfig, CargoMetadataTarget, RustcTarget, SysrootSources, TargetKind,
-    WorkspaceLoweringConfig, WorkspaceMetadata,
+    CargoMetadataConfig, CargoMetadataTarget, LoadedCargoMetadata, RustcTarget, SysrootCrate,
+    SysrootSources, TargetKind, WorkspaceLoweringConfig, WorkspaceMetadata,
 };
 
 #[test]
@@ -368,6 +368,60 @@ pub struct TokenStream;
     assert!(
         SysrootSources::from_library_root(complete.path("sysroot/library")).is_some(),
         "all modeled crate roots should form a usable sysroot",
+    );
+}
+
+#[test]
+fn sysroot_atomic_aliases_use_only_supported_load_store_widths() {
+    let fixture = fixture_crate(
+        r#"
+//- /Cargo.toml
+[package]
+name = "app"
+version = "0.1.0"
+edition = "2024"
+//- /src/lib.rs
+pub struct App;
+"#,
+    )
+    .with_fake_sysroot();
+    let sysroot = SysrootSources::from_library_root(fixture.path("sysroot/library"))
+        .expect("fixture sysroot should be complete");
+    let loaded = LoadedCargoMetadata {
+        metadata: fixture.metadata(),
+        target_cfg: rg_cfg_eval::CfgOptions::from_rustc_cfg_output(
+            "target_has_atomic=\"8\"\ntarget_has_atomic=\"ptr\"\ntarget_has_atomic_load_store=\"16\"",
+        ),
+        configured_lockfile: None,
+    };
+    let workspace = WorkspaceMetadata::lower(loaded, WorkspaceLoweringConfig::default())
+        .expect("workspace metadata")
+        .with_sysroot_sources(Some(sysroot));
+    let core = workspace.sysroot_package(SysrootCrate::Core).expect("core");
+    for width in ["8", "ptr", "16"] {
+        assert!(
+            core.cfg_options
+                .contains_key_value("target_has_atomic_load_store", width)
+        );
+    }
+    assert!(
+        !core
+            .cfg_options
+            .contains_key_value("target_has_atomic_load_store", "32")
+    );
+    assert!(
+        !core
+            .cfg_options
+            .contains_key_value("target_has_atomic", "16")
+    );
+    let app = workspace
+        .packages()
+        .iter()
+        .find(|package| package.name == "app")
+        .expect("test package");
+    assert!(
+        !app.cfg_options
+            .contains_key_value("target_has_atomic_load_store", "8")
     );
 }
 
