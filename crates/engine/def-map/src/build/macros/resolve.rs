@@ -119,8 +119,18 @@ where
     ) -> Result<Option<ResolvedMacroDefinition<'a>>> {
         // Textual `macro_rules!` scope shadows ordinary macro bindings. This covers the
         // source-order behavior that cannot be represented by a normal module-scope map.
-        if let Some(resolved) = self.resolve_textual_macro_rules(module, order, name)? {
-            return Ok(Some(resolved));
+        if let Some(local_def) = self
+            .scopes
+            .textual_macro_scopes
+            .resolve(module, name, order)
+        {
+            let def = DefId::Local(LocalDefRef {
+                origin: DefMapRef::Crate(self.crate_ref),
+                local_def,
+            });
+            if let Some(resolved) = self.macro_record_for_def(def, true)? {
+                return Ok(Some(resolved));
+            }
         }
 
         if let Some(resolved) = self.resolve_scope_macro(module, order, name)? {
@@ -154,55 +164,6 @@ where
         }
 
         self.resolve_scope_macro_binding(module, order, bindings.standard_prelude)
-    }
-
-    /// Searches retained textual `macro_rules!` scopes for the definition visible at this call.
-    fn resolve_textual_macro_rules(
-        &self,
-        module: ModuleId,
-        order: &ItemOrder,
-        name: &Name,
-    ) -> Result<Option<ResolvedMacroDefinition<'a>>> {
-        let mut module = module;
-        let mut boundary = order;
-
-        loop {
-            // In the current module, use the latest declaration that appears before the call. When
-            // we climb to a parent, `boundary` becomes the child module declaration instead.
-            if let Some(local_def) = self
-                .scopes
-                .textual_macro_scopes
-                .latest_before(module, name, boundary)
-            {
-                return self.macro_record_for_def(
-                    DefId::Local(LocalDefRef {
-                        origin: DefMapRef::Crate(self.crate_ref),
-                        local_def,
-                    }),
-                    true,
-                );
-            }
-
-            // A parent module contributes only declarations that appeared before the child module
-            // was declared, matching the textual file view used by `macro_rules!`.
-            let Some(parent) = self.env.parent_module(ModuleRef {
-                origin: DefMapRef::Crate(self.crate_ref),
-                module,
-            })?
-            else {
-                return Ok(None);
-            };
-            let Some(parent_boundary) = self
-                .scopes
-                .textual_macro_scopes
-                .module_declaration_order(module)
-            else {
-                return Ok(None);
-            };
-
-            boundary = parent_boundary;
-            module = parent.module;
-        }
     }
 
     /// Consults legacy `#[macro_use] extern crate` imports after ordinary unqualified lookup fails.

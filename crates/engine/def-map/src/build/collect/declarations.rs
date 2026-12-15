@@ -508,10 +508,14 @@ impl<'a> DeclarationCollector<'a> {
                 NameBindingProvenance::Direct,
             ),
         );
+        let macro_use = module_item
+            .macro_use
+            .as_ref()
+            .and_then(|attr| attr.active_selector(&self.state.cfg_evaluator()));
         self.state
             .macro_scopes
             .textual_macro_scopes
-            .record_module_declaration(child, order.clone());
+            .record_module_declaration(parent_module, child, order.clone(), macro_use);
         match &module_item.source {
             ModuleSource::Inline { items } => {
                 let child_context = Arc::new(
@@ -548,14 +552,6 @@ impl<'a> DeclarationCollector<'a> {
                     self.collect_file_items(child, file, ItemOrder::real, child_context)?;
                 }
             }
-        }
-        if let Some(macro_use) = &module_item.macro_use
-            && let Some(selector) = macro_use.active_selector(&self.state.cfg_evaluator())
-        {
-            self.state
-                .macro_scopes
-                .textual_macro_scopes
-                .import_module_definitions(parent_module, child, order, &selector);
         }
         Ok(())
     }

@@ -135,6 +135,38 @@ pub mod Original {}
 }
 
 #[test]
+fn macro_use_keeps_definitions_delayed_by_attributes() {
+    // An unrelated expander makes the collector wait for attribute resolution.
+    let fixture = HostFixture::build(&attribute_fixture_spec(
+        "macro_rules! observe { attr() ($m:item) => keep; }",
+        r#"
+#[macro_use]
+mod macros;
+
+make!();
+select!();
+
+//- /src/macros.rs
+#[rustfmt::skip]
+macro_rules! make { () => { pub struct FromDelayed; }; }
+
+#[rustfmt::skip]
+macro_rules! select { () => { pub struct FromEarlier; }; }
+macro_rules! select { () => { pub struct FromLater; }; }
+"#,
+    ));
+
+    fixture.check(
+        &[HostObservation::workspace_symbols("From")],
+        expect![[r#"
+            workspace symbols `From`
+            - struct FromDelayed @ consumer[lib] src/lib.rs
+            - struct FromLater @ consumer[lib] src/lib.rs
+        "#]],
+    );
+}
+
+#[test]
 fn deferred_modules_stop_file_cycles_but_can_share_a_file() {
     // Even an unrelated expander delays these modules until the attributes are resolved.
     let fixture = HostFixture::build(&attribute_fixture_spec(
