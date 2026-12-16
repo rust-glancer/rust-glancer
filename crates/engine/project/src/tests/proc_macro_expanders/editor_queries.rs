@@ -1285,6 +1285,64 @@ fn use_it() {
 }
 
 #[test]
+fn rename_follows_parameters_and_locals_in_rewritten_functions() {
+    let fixture = ProjectFixture::build(&attribute_fixture_spec(
+        r#"macro_rules! observe {
+            attr($($other:ident)?) (fn $name:ident($arg:ident: u32) $body:block) => {
+                fn $name($arg: u32) { (|| $body)(); }
+                $(fn $other($arg: u32) {})?
+            };
+        }"#,
+        r#"
+struct Record { value: u32 }
+#[provider::observe]
+fn run($param$input: u32) {
+    let $local$value = $read$input;
+    let _ = Record { $shorthand$value };
+}
+
+#[provider::observe(another)]
+fn twice($shared$input: u32) { let _ = $use_shared$input; }
+"#,
+    ));
+    fixture.project().inspect(|snapshot| {
+        let editor = EditorQueries {
+            fixture: &fixture,
+            snapshot,
+        };
+        for start in ["param", "read"] {
+            editor.check_rename(
+                start,
+                "number",
+                &[("param", "input", "number"), ("read", "input", "number")],
+            );
+        }
+        for start in ["local", "shorthand"] {
+            editor.check_rename(
+                start,
+                "amount",
+                &[
+                    ("local", "value", "amount"),
+                    ("shorthand", "value", "value: amount"),
+                ],
+            );
+        }
+        // Editing the parameter of `twice` would also rename the parameter of `another`.
+        for start in ["shared", "use_shared"] {
+            let (context, at) = editor.position(start);
+            assert!(
+                snapshot
+                    .analysis()
+                    .prepare_rename(context.crate_ref, context.file, at)
+                    .unwrap()
+                    .is_none(),
+                "{start}"
+            );
+        }
+    });
+}
+
+#[test]
 fn rename_expands_only_the_shorthand_written_in_proc_macro_input() {
     let fixture = ProjectFixture::build(&function_fixture_spec(
         r#"macro_rules! observe {

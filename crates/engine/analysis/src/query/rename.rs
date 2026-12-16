@@ -13,7 +13,7 @@
 use std::collections::HashSet;
 
 use anyhow::Context as _;
-use rg_ir_model::{CrateRef, FileId, SourceLocationKind, Span, identity::DeclarationRef};
+use rg_ir_model::{CrateRef, FileId, Span, identity::DeclarationRef};
 use rg_ir_view::{
     display::syntax::SyntaxRenderer,
     item::declaration::{Declaration, DeclarationView},
@@ -175,29 +175,12 @@ impl<'a, 'db> RenameResolver<'a, 'db> {
         })
     }
 
-    /// Returns whether rename should leave this occurrence untouched because it uses an alias.
-    ///
-    /// A selected cursor or a declaration-backed occurrence can still refer through an alias.
-    /// Rename is stricter: editing `Account` while renaming `User`, or `alias_text!()` while
-    /// renaming `make_text`, would break the alias surface instead of renaming the declaration.
-    fn source_symbol_uses_different_spelling(
-        &self,
-        symbol: &SourceSymbol,
-        canonical_name: &str,
-    ) -> anyhow::Result<bool> {
+    fn source_symbol_spelling(&self, symbol: &SourceSymbol) -> anyhow::Result<Option<String>> {
         // In a proc macro expansion the generated identifier can differ
         // from the token that supplied its name. Only edit the written spelling.
         if symbol.provenance() == IndexedSourceProvenance::ProcMacroInput {
-            let text = self.source_text_for_span(symbol, symbol.span())?;
-            return Ok(Self::identifier_semantic_spelling(&text) != canonical_name);
+            return self.source_text_for_span(symbol, symbol.span()).map(Some);
         }
-        let Some(spelling) = self.source_symbol_spelling(symbol)? else {
-            return Ok(false);
-        };
-        Ok(Self::identifier_semantic_spelling(&spelling) != canonical_name)
-    }
-
-    fn source_symbol_spelling(&self, symbol: &SourceSymbol) -> anyhow::Result<Option<String>> {
         if let IndexedSourceSurface::RecordShorthandValue { key, .. } = symbol.surface() {
             return Ok(Some(key.declaration_label()));
         }
@@ -337,15 +320,15 @@ impl<'a, 'db> RenameResolver<'a, 'db> {
         let Some(name) = declaration.semantic_name().map(|name| name.as_str()) else {
             return Ok(None);
         };
-        if name.is_empty()
-            || matches!(name, "self" | "Self" | "crate" | "super")
-            || self.source_symbol_uses_different_spelling(&symbol, name)?
-        {
+        if name.is_empty() || matches!(name, "self" | "Self" | "crate" | "super") {
             return Ok(None);
         }
 
         let mut primary = DeclarationRename::new(self, declaration_ref, declaration);
-        if !primary.accepts(&symbol)? || !primary.accepts_declaration()? {
+        if !primary.matches_spelling(&symbol)? || !primary.accepts(&symbol)? {
+            return Ok(None);
+        }
+        if symbol.role() == SourceSymbolRole::Reference && !primary.accepts_declaration()? {
             return Ok(None);
         }
 
@@ -438,6 +421,19 @@ impl<'a, 'analysis, 'db> DeclarationRename<'a, 'analysis, 'db> {
         }
     }
 
+    /// An alias like `User as Account` and a name built by a macro can resolve to
+    /// this declaration without spelling its name. Leave those occurrences alone.
+    fn matches_spelling(&self, symbol: &SourceSymbol) -> anyhow::Result<bool> {
+        let Some(spelling) = self.resolver.source_symbol_spelling(symbol)? else {
+            return Ok(true);
+        };
+        let name = self
+            .declaration
+            .semantic_name()
+            .expect("rename subject has a name");
+        Ok(RenameResolver::identifier_semantic_spelling(&spelling) == name.as_str())
+    }
+
     /// Plan the edits for one declaration, including any shorthand rewrites.
     /// An ambiguous macro argument invalidates the whole operation.
     fn collect_edits(
@@ -446,18 +442,10 @@ impl<'a, 'analysis, 'db> DeclarationRename<'a, 'analysis, 'db> {
         new_name: &str,
         edits: &mut Vec<RenameEdit>,
     ) -> anyhow::Result<bool> {
-        let old_name = self
-            .declaration
-            .semantic_name()
-            .expect("rename subject has a name")
-            .clone();
         let symbols = ReferenceResolver::new(self.resolver.analysis, query)
             .source_symbols_matching_declarations(&[self.identity], ReferenceSearchKind::Rename)?;
         for symbol in symbols {
-            if self
-                .resolver
-                .source_symbol_uses_different_spelling(&symbol, &old_name)?
-            {
+            if !self.matches_spelling(&symbol)? {
                 continue;
             }
             // A rename of `acc` must also update `increment!(acc)`. If we cannot rewrite
@@ -480,14 +468,11 @@ impl<'a, 'analysis, 'db> DeclarationRename<'a, 'analysis, 'db> {
             .declaration
             .exact_name_location()
             .expect("rename subject has an exact name location");
-        match location.kind {
-            SourceLocationKind::Direct => return Ok(true),
-            SourceLocationKind::MacroArgument => {}
-            SourceLocationKind::ProcMacroInput | SourceLocationKind::NavigationFallback => {
-                return Ok(false);
-            }
+        if !location.is_macro_argument() {
+            return Ok(true);
         }
-        // A direct use can point to a declaration whose name came from a macro input.
+        // From a use, check the declaration just as if the cursor were on it.
+        // A macro may have changed the spelling of the input that supplied the name.
         let index = SourceSymbolIndex::new(self.resolver.analysis.view_db());
         for candidate in index.symbols_at(
             self.declaration.crate_ref(),
@@ -501,7 +486,7 @@ impl<'a, 'analysis, 'db> DeclarationRename<'a, 'analysis, 'db> {
                     .unique_declaration(candidate.symbol().clone())?
                     == Some(self.identity)
             {
-                return self.accepts(&candidate);
+                return Ok(self.matches_spelling(&candidate)? && self.accepts(&candidate)?);
             }
         }
         Ok(false)
@@ -566,8 +551,12 @@ impl<'a, 'analysis, 'db> DeclarationRename<'a, 'analysis, 'db> {
     /// A rule might use the same input in both `left::Item` and `right::Item`.
     /// Check for conflicts among the uses the rule actually describes.
     fn accepts_proc_macro_input(&mut self, symbol: &SourceSymbol) -> anyhow::Result<bool> {
-        if symbol.role() != SourceSymbolRole::Reference {
-            return Ok(false);
+        // An attribute can wrap a function body and copy its parameters and locals
+        // verbatim. Item names can also supply generated API, such as a derive's setters.
+        match (symbol.role(), self.identity) {
+            (SourceSymbolRole::Reference, _)
+            | (SourceSymbolRole::Declaration, DeclarationRef::BodyBinding(_)) => {}
+            _ => return Ok(false),
         }
         let mut evidence = MacroCopyEvidence::default();
         let occurrences = self.sources.occurrences(

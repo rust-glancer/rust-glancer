@@ -63,19 +63,10 @@ impl<'a, 'db> MacroEditSourceView<'a, 'db> {
         occurrences.extend(view.expander_occurrences(krate, selection)?);
         occurrences.retain(|entry| entry.written_span() == (file, span));
         let mut keys = UniqueVec::new();
+        // Owner selection already checks the macro input range. An attribute can copy
+        // the same parameter into several bodies that all point back to the attribute.
         for owner in self.db.body_ir.owners(krate, selection)? {
             rg_std::check_cancel!(self.db, "macro argument owners");
-            // Narrow the candidate bodies by their declaration ranges before opening their source
-            // or inferred facts.
-            if !self
-                .db
-                .body_ir
-                .declaration_location(krate, owner.source, owner.location)?
-                .span
-                .contains_span(span)
-            {
-                continue;
-            }
             let key = BodyKey {
                 krate,
                 owner: owner.owner,
