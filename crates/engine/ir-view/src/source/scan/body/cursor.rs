@@ -21,7 +21,7 @@ use rg_ir_model::{
     BodyRef, CrateRef, DefMapRef, ExprId, FileId, SemanticItemRef, identity::DeclarationRef,
 };
 use rg_item_tree::SourceLocations;
-use rg_semantic_ir::SemanticItemSource as _;
+use rg_semantic_ir::{SemanticItemSource as _, SourceSelection};
 use rg_source::ReadError;
 
 use super::{
@@ -63,11 +63,10 @@ impl<'txn, 'db> BodyCursorScanner<'txn, 'db> {
     pub(crate) fn scan(&self) -> Result<Vec<BodySourceCandidate>, ReadError> {
         let mut candidates = Vec::new();
         let mut written = NarrowestSourceSite::new();
-        for (body_ref, body) in
-            self.db
-                .body_ir
-                .bodies_at(self.crate_ref, self.file_id, self.offset, None)?
-        {
+        for (body_ref, body) in self.db.body_ir.bodies(
+            self.crate_ref,
+            SourceSelection::at(self.file_id, self.offset),
+        )? {
             let source = body.source();
             if source.file_id != self.file_id || !body.source_bounds().contains(self.offset) {
                 continue;

@@ -18,10 +18,8 @@ use rg_item_tree::{TypePath, TypeRef};
 pub(super) use self::{
     attribute::AttributeSourceScanner,
     body::{
-        BodyCursorScanner, BodyQualifiedPathContext, BodySourceCandidate, BodySourceScanner,
-        BodyUnqualifiedNameContext, DotCompletionSiteScanner, LabelScopeScanner,
-        PathCompletionSiteScanner, PatternCompletionKind, RecordFieldCompletionSiteScanner,
-        UnqualifiedCompletionSiteScanner, ValueReferenceSource,
+        BodyCompletionScanner, BodyCursorScanner, BodyQualifiedPathContext, BodySourceCandidate,
+        BodySourceScanner, BodyUnqualifiedNameContext, PatternCompletionKind, ValueReferenceSource,
     },
     definition::{DefinitionSourceCandidate, DefinitionSourceScanner},
     import_completion::ImportPathCompletionSiteScanner,

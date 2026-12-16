@@ -619,14 +619,14 @@ pub mod local {
             - v2 let tripled `tripled` => i32 @ 23:17-23:24
             body
             expr e7 block s1 => i32 @ 16:32-31:2
-              stmt s0 let v1 @ 17:5-28:6
+              stmt s0 let v1 @ 22:13-22:41
                 initializer
                   expr e2 binary + => i32 @ 22:27-22:40
                     lhs
                       expr e0 path input -> local v0 => i32 @ 22:27-22:32
                     rhs
                       expr e1 path input -> local v0 => i32 @ 22:35-22:40
-              stmt s1 let v2 @ 17:5-28:6
+              stmt s1 let v2 @ 23:13-23:43
                 initializer
                   expr e5 binary + => i32 @ 23:27-23:42
                     lhs

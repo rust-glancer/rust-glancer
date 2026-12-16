@@ -158,13 +158,13 @@ impl<'a, 'db> AttributeSourceScanner<'a, 'db> {
         inline_module: Option<ast::Module>,
     ) -> anyhow::Result<Option<(ModuleRef, ModuleRef)>> {
         let span = Span::from_text_range(block.syntax().text_range());
-        for (body_ref, body) in
-            self.db
-                .body_ir
-                .bodies_at(self.krate, self.file, self.offset, None)?
+        for (body_ref, body) in self
+            .db
+            .body_ir
+            .bodies(self.krate, SourceSelection::at(self.file, self.offset))?
         {
             for expr in body.exprs() {
-                if let ExprKind::Block { scope, .. } = expr.kind {
+                if let ExprKind::Block { .. } = expr.kind {
                     let source = body.source_at(expr.source);
                     if source.is_written_in_file(self.file) && source.span == span {
                         let origin = DefMapRef::Body(body_ref);
@@ -176,7 +176,7 @@ impl<'a, 'db> AttributeSourceScanner<'a, 'db> {
                         }
                         let module = ModuleRef {
                             origin,
-                            module: ModuleId(scope.0),
+                            module: ModuleId(expr.scope.0),
                         };
                         return Ok(Some((module, body.fallback_module())));
                     }

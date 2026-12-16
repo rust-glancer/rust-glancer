@@ -13,60 +13,26 @@
 //! model::$0                  qualifier `model`, empty replacement span
 //! ```
 
-use rg_body_ir::{BodyPath, BodyReader, BodySourceStore, BodyView, ExprKind, PatData, PatKind};
-use rg_ir_model::{BodyRef, CrateRef, FileId, ScopeId, Span};
+use rg_body_ir::{BodyPath, BodySourceStore, BodyView, ExprKind, PatData, PatKind};
+use rg_ir_model::{BodyRef, ScopeId, Span};
 use rg_item_tree::{SourceLocations, TypePath};
 use rg_source::ReadError;
 
 use super::{
-    BodyAssociatedTypeBindingSite, BodyQualifiedPathContext, PathCompletionSite,
-    PatternCompletionKind, sites::BodyScanSites,
+    BodyAssociatedTypeBindingSite, BodyCompletionScanner, BodyQualifiedPathContext,
+    PathCompletionSite, PatternCompletionKind, sites::BodyScanSites,
 };
 use crate::source::scan::{
     NarrowestSourceSite, TypeNamePosition,
     type_path::{AssociatedTypeBindingSyntax, TypePathCompletionSite},
 };
 
-/// Finds the source site that belongs to a qualified-path completion offset.
-///
-/// The surrounding syntax supplies the expected namespace: type annotations and record
-/// constructors request types, while ordinary expression and tuple/unit pattern paths request
-/// values.
-pub(crate) struct PathCompletionSiteScanner<'txn, 'db> {
-    body_ir: &'txn BodyReader<'db>,
-    crate_ref: CrateRef,
-    file_id: FileId,
-    offset: u32,
-}
-
-impl<'txn, 'db> PathCompletionSiteScanner<'txn, 'db> {
-    pub(crate) fn new(
-        body_ir: &'txn BodyReader<'db>,
-        crate_ref: CrateRef,
-        file_id: FileId,
-        offset: u32,
-    ) -> Self {
-        Self {
-            body_ir,
-            crate_ref,
-            file_id,
-            offset,
-        }
-    }
-
+impl BodyCompletionScanner<'_, '_> {
     /// Returns the smallest type or value path whose segment prefix accepts completions.
     pub(crate) fn site_at_path(&self) -> Result<Option<PathCompletionSite>, ReadError> {
         let mut best = NarrowestSourceSite::new();
 
-        for (body_ref, body) in
-            self.body_ir
-                .bodies_at(self.crate_ref, self.file_id, self.offset, None)?
-        {
-            // A body can end at the cursor while its last path is still being typed.
-            if !body.source().span.touches(self.offset) {
-                continue;
-            }
-
+        for (body_ref, body) in self.bodies(None)? {
             self.scan_type_paths(body_ref, body, &mut best);
             self.scan_body_paths(body_ref, body, &mut best);
         }
@@ -100,15 +66,8 @@ impl<'txn, 'db> PathCompletionSiteScanner<'txn, 'db> {
     ) -> Result<Option<BodyAssociatedTypeBindingSite>, ReadError> {
         let mut best = NarrowestSourceSite::new();
 
-        for (body_ref, body) in
-            self.body_ir
-                .bodies_at(self.crate_ref, self.file_id, self.offset, None)?
-        {
-            if !body.source().span.touches(self.offset) {
-                continue;
-            }
-
-            BodyScanSites::written(body).walk_type_paths(Some(self.file_id), |site| {
+        for (body_ref, body) in self.bodies(None)? {
+            BodyScanSites::exact(body).walk_type_paths(Some(self.file_id), |site| {
                 let Some(binding) = site_at(site.path, self.offset, body.sources()) else {
                     return;
                 };
@@ -192,7 +151,7 @@ impl<'txn, 'db> PathCompletionSiteScanner<'txn, 'db> {
             }
         }
 
-        let sites = BodyScanSites::written(body);
+        let sites = BodyScanSites::exact(body);
         sites.walk_pats(Some(self.file_id), Some(self.offset), |site| {
             self.scan_pat_data(body_ref, body, site.scope, site.data, best);
         });

@@ -110,8 +110,19 @@ impl BodyLowering<'_> {
         let kind = self.lower_block_kind(&block, parent_scope);
         let block_scope = self.builder.alloc_scope(Some(parent_scope));
         let mut tail = None;
+        let source = self.fragment_source(block.syntax());
+        let location = self.builder.sources.record(source);
+        let mut scope_location = location;
 
         if let Some(stmt_list) = block.stmt_list() {
+            // In `async move $body`, the whole expression is generated. The copied
+            // braces still tell us which scope owns a blank line between statements.
+            if !source.location().is_exact() {
+                let inner = self.fragment_source(stmt_list.syntax());
+                if inner.location().is_exact() {
+                    scope_location = self.builder.sources.record(inner);
+                }
+            }
             let mut active_statements = stmt_list
                 .statements()
                 .filter_map(|statement| self.cfg_enabled_statement(statement))
@@ -145,13 +156,13 @@ impl BodyLowering<'_> {
         }
 
         let label = self.lower_label(block.label());
-        self.alloc_expr(
-            block.syntax(),
+        self.alloc_expr_at(
+            location,
             block_scope,
             ExprKind::Block {
                 kind,
                 label,
-                scope: block_scope,
+                scope_location,
                 statements,
                 tail,
             },
@@ -378,7 +389,9 @@ impl BodyLowering<'_> {
             .unwrap_or_default();
         let (pat, bindings) = bindings;
 
-        let source = self.source_id(statement.syntax());
+        // A copied `let` gives completion a scope even before the type or initializer
+        // has a name of its own, as in `let x: $0 = value;`.
+        let source = self.source_location(statement.syntax().text_range());
         self.builder.alloc_statement(StmtData {
             source,
             kind: StmtKind::Let {

@@ -2,6 +2,7 @@
 
 use rg_def_map::{DefMapQuery, ExpanderInputNote, NamespaceSet};
 use rg_ir_model::{CrateRef, FileId, Span, identity::DeclarationRef};
+use rg_semantic_ir::SourceSelection;
 use rg_syntax::{AstNode as _, algo::find_node_at_offset, ast};
 
 use super::SourceOccurrenceView;
@@ -30,7 +31,11 @@ impl<'db> SourceOccurrenceView<'_, 'db> {
                 })
             });
         if has_body_notes {
-            for (_, body) in self.db.body_ir.bodies_at(krate, file, offset, None)? {
+            for (_, body) in self
+                .db
+                .body_ir
+                .bodies(krate, SourceSelection::at(file, offset))?
+            {
                 records.extend(
                     body.sources()
                         .macro_notes()

@@ -209,7 +209,9 @@ pub enum ExprKind {
     Block {
         kind: ExprBlockKind,
         label: Option<LabelData>,
-        scope: ScopeId,
+        /// Where the block's scope applies. A macro can copy the braces and their
+        /// contents even when it supplies the modifiers before them.
+        scope_location: SourceId,
         statements: Vec<StmtId>,
         tail: Option<ExprId>,
     },

@@ -282,13 +282,13 @@ fn example() {
 }
 
 #[test]
-fn copied_body_in_a_rewritten_function_keeps_navigation() {
+fn copied_body_in_a_rewritten_function_keeps_navigation_and_completion() {
     let fixture = ProjectFixture::build(&attribute_fixture_spec(
         r#"
 macro_rules! observe {
     attr() (fn $name:ident() -> u16 $body:block) => {
         fn $name() -> Option<u16> {
-            Some((|| $body)())
+            Some(unsafe $body)
         }
     };
     attr(helper) (fn $name:ident() -> u16 $body:block) => {
@@ -304,17 +304,19 @@ macro_rules! pass_pat { ($pat:pat) => { $pat }; }
 macro_rules! pass_type { ($ty:ty) => { $ty }; }
 macro_rules! evaluate { ($body:block) => { (|| $body)() }; }
 
-struct $payload_decl$Payload;
+struct $payload_decl$Payload { size: u16 }
 impl Payload {
-    fn $method_decl$measure(self) -> u16 { 3 }
+    fn $method_decl$measure(self) -> u16 { self.size }
 }
 
 #[provider::observe]
 fn run() -> u16 {
-    let $binding$value = Payload.$method$measure();
-    let pass_pat!($pattern_binding$other): pass_type!($type_use$Payload) = Payload;
+    let payload: Payload$annotation$ = Payload { si$field$: 3 };
+    $blank_line$
+    let $binding$value = payload$local$.$method$measure$member$();
+    let pass_pat!($pattern_binding$other): pass_type!($type_use$Payload) = Payload { size: 4 };
     pass!($statement_use$value);
-    let _ = $pattern_use$other;
+    let _ = Payload::measure$associated$($pattern_use$other);
     $direct_use$value + pass!($nested_use$value)
 }
 
@@ -338,6 +340,15 @@ fn call() {
         editor.check_hover_signatures(&[
             ("rewritten", "fn run() -> Option<u16>"),
             ("method", "fn measure(self) -> u16"),
+        ]);
+        editor.check_completions(&[
+            ("member", "measure", Some("measure")),
+            ("associated", "measure", Some("measure")),
+            ("local", "payload", Some("payload")),
+            ("field", "size", Some("si")),
+            ("annotation", "Payload", Some("Payload")),
+            ("blank_line", "payload", Some("")),
+            ("blank_line", "value", None),
         ]);
         for (marker, declaration, name) in [
             ("direct_use", "binding", "value"),
@@ -590,6 +601,24 @@ impl EditorQueries<'_, '_> {
             ))
             .unwrap();
         (offset, completion)
+    }
+
+    /// Each expected prefix is the text a completion would replace. `None` means
+    /// the item should be absent, and `Some("")` means insertion at the cursor.
+    #[track_caller]
+    fn check_completions(&self, cases: &[(&str, &str, Option<&str>)]) {
+        for &(marker, label, prefix) in cases {
+            let (offset, completion) = self.completions_at(marker);
+            let item = completion.items.iter().find(|item| item.label == label);
+            assert_eq!(
+                item.map(|item| item.edit.unwrap().replace),
+                prefix.map(|prefix| Span {
+                    start: offset - prefix.len() as u32,
+                    end: offset
+                }),
+                "{marker}: {label}"
+            );
+        }
     }
 
     #[track_caller]
@@ -904,7 +933,7 @@ fn f() {
             fixture: &fixture,
             snapshot,
         };
-        for (marker, label, prefix) in [
+        editor.check_completions(&[
             ("prefix", "MAX_SIZE", Some("MA")),
             ("empty", "MAX_SIZE", Some("")),
             ("associated", "new", Some("")),
@@ -913,18 +942,7 @@ fn f() {
             ("type_empty", "MAX_SIZE", None),
             ("type_argument", "Options", Some("")),
             ("ignored", "MAX_SIZE", None),
-        ] {
-            let (offset, completion) = editor.completions_at(marker);
-            let item = completion.items.iter().find(|item| item.label == label);
-            assert_eq!(
-                item.map(|item| item.edit.unwrap().replace),
-                prefix.map(|prefix| Span {
-                    start: offset - prefix.len() as u32,
-                    end: offset
-                }),
-                "{marker}: {label}"
-            );
-        }
+        ]);
     });
 }
 

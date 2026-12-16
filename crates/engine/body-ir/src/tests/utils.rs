@@ -870,9 +870,7 @@ impl CrateBodyIrSnapshot<'_> {
 
     fn render_expr_head(&self, body: BodyView<'_>, data: &ExprData) -> String {
         match &data.kind {
-            ExprKind::Block {
-                kind, label, scope, ..
-            } => {
+            ExprKind::Block { kind, label, .. } => {
                 let modifier = match kind {
                     ExprBlockKind::Plain => String::new(),
                     kind => format!(" {kind}"),
@@ -881,7 +879,7 @@ impl CrateBodyIrSnapshot<'_> {
                     "block{}{} s{}",
                     Self::render_label_suffix(label.as_ref()),
                     modifier,
-                    scope.0
+                    data.scope.0
                 )
             }
             ExprKind::Path { path } => format!("path {path}"),

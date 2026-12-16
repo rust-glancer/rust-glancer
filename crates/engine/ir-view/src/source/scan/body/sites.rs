@@ -109,14 +109,15 @@ pub(super) struct TypePathSite<'body> {
 /// keep, such as preferring the binding at a handwritten record pattern's shorthand field.
 pub(super) struct BodyScanSites<'body> {
     body: BodyView<'body>,
-    include_expansions: bool,
+    include_fallbacks: bool,
 }
 
 impl<'body> BodyScanSites<'body> {
-    pub(super) fn written(body: BodyView<'body>) -> Self {
+    /// Walk syntax written directly or copied intact from a macro input.
+    pub(super) fn exact(body: BodyView<'body>) -> Self {
         Self {
             body,
-            include_expansions: false,
+            include_fallbacks: false,
         }
     }
 
@@ -125,13 +126,13 @@ impl<'body> BodyScanSites<'body> {
     pub(super) fn including_expansions(body: BodyView<'body>) -> Self {
         Self {
             body,
-            include_expansions: true,
+            include_fallbacks: true,
         }
     }
 
     fn includes(&self, source: BodySource, file_id: Option<FileId>) -> bool {
         file_id.is_none_or(|file| source.file_id == file)
-            && (source.is_written() || self.include_expansions)
+            && (source.location().is_exact() || self.include_fallbacks)
     }
 
     /// The name may come from the invocation even when the enclosing expression came from

@@ -235,34 +235,6 @@ impl<'db> BodyReader<'db> {
             })
     }
 
-    /// Speculative completion syntax may end before the cursor. Its declaration start can still
-    /// select the ordinary owner; the speculative syntax itself never enters the semantic graph.
-    pub fn bodies_at(
-        &self,
-        krate: CrateRef,
-        file: FileId,
-        offset: u32,
-        owner_start: Option<u32>,
-    ) -> Result<Vec<(BodyRef, BodyView<'_>)>, ReadError> {
-        let Some(owner_start) = owner_start else {
-            return self.bodies(krate, SourceSelection::at(file, offset));
-        };
-        let selection = SourceSelection::at(file, owner_start);
-        let mut selected = Vec::new();
-        for owner in self.owners(krate, selection)? {
-            let span = self
-                .declaration_location(krate, owner.source, owner.location)?
-                .span;
-            if span.touches(offset) || owner_start == span.start {
-                selected.push(BodyKey {
-                    krate,
-                    owner: owner.owner,
-                });
-            }
-        }
-        self.bodies_for_owners(&selected)
-    }
-
     /// Read the initializer's computed value without loading source maps.
     pub fn initializer_value(
         &self,

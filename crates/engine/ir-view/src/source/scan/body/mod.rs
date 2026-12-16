@@ -29,20 +29,58 @@ mod source;
 mod unqualified_completion_site;
 mod walk;
 
-use rg_body_ir::{BodyMacroCallData, BodySourceStore};
+use rg_body_ir::{BodyMacroCallData, BodyReader, BodySourceStore, BodyView};
 use rg_ir_model::{
-    BindingId, BodyRef, ExprId, FieldKey, FileId, GenericDefRef, LocalDefRef, Path, ScopeId,
-    SourceId, SourceLocation, Span, identity::DeclarationRef,
+    BindingId, BodyRef, CrateRef, ExprId, FieldKey, FileId, GenericDefRef, LocalDefRef, Path,
+    ScopeId, SourceId, SourceLocation, Span, identity::DeclarationRef,
 };
 use rg_item_tree::TypeRef;
+use rg_semantic_ir::SourceSelection;
+use rg_source::ReadError;
 
-pub(crate) use self::{
-    cursor::BodyCursorScanner, dot_completion_site::DotCompletionSiteScanner,
-    label::LabelScopeScanner, path_completion_site::PathCompletionSiteScanner,
-    record_field_completion_site::RecordFieldCompletionSiteScanner, source::BodySourceScanner,
-    unqualified_completion_site::UnqualifiedCompletionSiteScanner,
-};
+pub(crate) use self::{cursor::BodyCursorScanner, source::BodySourceScanner};
 use crate::source::IndexedSourceSurface;
+
+/// Finds completion sites in the bodies that can contain the cursor.
+pub(crate) struct BodyCompletionScanner<'txn, 'db> {
+    body_ir: &'txn BodyReader<'db>,
+    crate_ref: CrateRef,
+    file_id: FileId,
+    offset: u32,
+}
+
+impl<'txn, 'db> BodyCompletionScanner<'txn, 'db> {
+    pub(crate) fn new(
+        body_ir: &'txn BodyReader<'db>,
+        crate_ref: CrateRef,
+        file_id: FileId,
+        offset: u32,
+    ) -> Self {
+        Self {
+            body_ir,
+            crate_ref,
+            file_id,
+            offset,
+        }
+    }
+
+    /// An attribute can rewrite a whole impl. Each method then points at the attribute
+    /// for navigation, but its expressions can come from anywhere in the input.
+    /// Keep all matching bodies and let the individual scans check the spelling at the cursor.
+    fn bodies(&self, owner_start: Option<u32>) -> Result<Vec<(BodyRef, BodyView<'_>)>, ReadError> {
+        // For incomplete syntax the indexed body can end before the cursor.
+        // The recovered declaration start still selects its owner in that case.
+        let selection = SourceSelection::at(self.file_id, owner_start.unwrap_or(self.offset));
+        let mut bodies = self.body_ir.bodies(self.crate_ref, selection)?;
+        bodies.retain(|(_, body)| {
+            let source = body.source();
+            source.file_id == self.file_id
+                && (body.source_bounds().touches(self.offset)
+                    || owner_start == Some(source.span.start))
+        });
+        Ok(bodies)
+    }
+}
 
 /// Source site selected for a dot-completion query.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

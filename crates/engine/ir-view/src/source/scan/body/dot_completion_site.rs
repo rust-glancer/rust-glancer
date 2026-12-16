@@ -11,53 +11,19 @@
 //! user.name($0) not a dot-completion site: the cursor is inside the arguments
 //! ```
 
-use rg_body_ir::{BodyReader, BodyView, ExprData, ExprKind};
-use rg_ir_model::{BodySource, CrateRef, ExprId, FileId, Span};
+use rg_body_ir::{BodyView, ExprData, ExprKind};
+use rg_ir_model::{BodySource, ExprId, Span};
 use rg_source::ReadError;
 use rg_ty::Ty;
 
-use super::DotCompletionSite;
+use super::{BodyCompletionScanner, DotCompletionSite};
 
-/// Finds the source site that belongs to a dot-completion offset.
-///
-/// The result identifies the lowered receiver separately from the source span to replace. Candidate
-/// generation can therefore inspect the receiver type without having to rediscover dot syntax.
-pub(crate) struct DotCompletionSiteScanner<'txn, 'db> {
-    body_ir: &'txn BodyReader<'db>,
-    crate_ref: CrateRef,
-    file_id: FileId,
-    offset: u32,
-}
-
-impl<'txn, 'db> DotCompletionSiteScanner<'txn, 'db> {
-    pub(crate) fn new(
-        body_ir: &'txn BodyReader<'db>,
-        crate_ref: CrateRef,
-        file_id: FileId,
-        offset: u32,
-    ) -> Self {
-        Self {
-            body_ir,
-            crate_ref,
-            file_id,
-            offset,
-        }
-    }
-
+impl BodyCompletionScanner<'_, '_> {
     /// Returns the narrowest access at the cursor, keeping distinct copies at the same site.
     pub(crate) fn sites_at_dot(&self) -> Result<Vec<DotCompletionSite>, ReadError> {
         let mut best: Vec<DotCandidate<'_>> = Vec::new();
 
-        for (body_ref, body) in
-            self.body_ir
-                .bodies_at(self.crate_ref, self.file_id, self.offset, None)?
-        {
-            // An unfinished body can end exactly at the cursor. Completion therefore accepts the
-            // closed end of the body span in addition to ordinary offsets inside it.
-            if !body.source().span.touches(self.offset) {
-                continue;
-            }
-
+        for (body_ref, body) in self.bodies(None)? {
             for expr in body.exprs().iter() {
                 let source = body.source_at(expr.source);
                 if !source.is_exact_in_file(self.file_id) {
