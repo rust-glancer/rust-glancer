@@ -8,7 +8,7 @@ use std::{
 use anyhow::Result;
 use rg_cfg_eval::CfgEvaluator;
 use rg_ir_model::{CrateRef, Path, ProcMacroKind};
-use rg_item_tree::{DeriveMacroCall, ItemLowering};
+use rg_item_tree::{DerivePath, ItemLowering};
 use rg_proc_macro_expander::ExpanderDefinition;
 use rg_source::QueryContext;
 use rg_syntax::{
@@ -69,21 +69,15 @@ impl<'defs> ExpanderCalls<'defs> {
         // A derive can declare helper attributes even when it has no expander in the registry.
         // Look those names up first so `#[serde(...)]` is recognized as a helper attribute.
         for meta in &active_attributes {
-            let Some((name, args)) = meta.as_simple_call() else {
-                continue;
-            };
-            if name != "derive" {
-                continue;
-            }
-            for (path, range) in DeriveMacroCall::parse_paths(args, dollar_crate) {
-                let Some(definition) = resolve(&path)? else {
+            for derive in DerivePath::from_meta(meta, dollar_crate) {
+                let Some(definition) = resolve(&derive.path)? else {
                     calls.has_unresolved_derives = true;
                     continue;
                 };
                 for helper_attr in definition.helper_attrs() {
                     helper_attr_introductions
                         .entry(helper_attr.as_str())
-                        .or_insert(range.start());
+                        .or_insert(derive.range.start());
                 }
                 if let Some(rule) = definition
                     .expander_definition(db)?
@@ -92,7 +86,7 @@ impl<'defs> ExpanderCalls<'defs> {
                     calls.derives.push(ResolvedCall {
                         definition,
                         rule,
-                        site: owner.invocation_site(range),
+                        site: owner.invocation_site(derive.range),
                     });
                 }
             }

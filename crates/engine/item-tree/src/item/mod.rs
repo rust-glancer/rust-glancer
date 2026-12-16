@@ -14,7 +14,7 @@ pub use self::{
         StaticItem, StructItem, TraitItem, TypeAliasItem, TypeOrConstParamData, TypeParamData,
         UnionItem, WherePredicate,
     },
-    derive::{BuiltinDeriveKind, DeriveAttrs, DeriveMacroCall},
+    derive::{BuiltinDeriveKind, DeriveAttrs, DeriveMacroCall, DerivePath},
     docs::{Documentation, DocumentationPlacement, DocumentationSource},
     import::{
         ExternCrateItem, ImportAlias, UseImport, UseImportKind, UseItem, UsePath, UsePathSegment,

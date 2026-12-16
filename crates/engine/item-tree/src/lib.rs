@@ -15,9 +15,9 @@ pub use self::{
     item::{
         BuiltinDeriveKind, BuiltinMacroItem, BuiltinMacroKind, CfgAttrMacroUse, CfgSelectArmItem,
         CfgSelectArmPayload, ConstExpr, ConstExprData, ConstItem, ConstParamData, DeriveAttrs,
-        DeriveMacroCall, Documentation, DocumentationPlacement, DocumentationSource, EnumItem,
-        EnumVariantItem, ExternAbi, ExternBlockItem, ExternCrateItem, FieldItem, FieldList,
-        FromAst, FunctionItem, FunctionQualifiers, GenericArg, GenericParams, ImplItem,
+        DeriveMacroCall, DerivePath, Documentation, DocumentationPlacement, DocumentationSource,
+        EnumItem, EnumVariantItem, ExternAbi, ExternBlockItem, ExternCrateItem, FieldItem,
+        FieldList, FromAst, FunctionItem, FunctionQualifiers, GenericArg, GenericParams, ImplItem,
         ImplPolarity, ImportAlias, IncludePathExpression, InnerDocs, ItemKind, ItemNode, ItemTag,
         ItemTreeId, ItemTreeRef, LangItem, LifetimeParamData, MacroAttribute, MacroCallContext,
         MacroCallInput, MacroCallItem, MacroDefAst, MacroDefContext, MacroDefinitionAttrs,

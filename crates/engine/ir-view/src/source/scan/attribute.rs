@@ -1,22 +1,20 @@
-//! Find the declaration behind a written attribute such as `#[macros::trace(skip(request))]`.
+//! Find the declaration behind an attribute or derive written on an item.
 //!
-//! The cursor selects the `trace` token, and the full path resolves in the item's enclosing scope.
+//! In `#[macros::trace(skip(request))]` the cursor selects `trace`, and the full path
+//! resolves in the item's enclosing scope. Each entry in `#[derive(...)]` works the same way.
 //! The macro declaration provides Rustdoc and a source location even without an expander rule.
 
 use rg_body_ir::ExprKind;
 use rg_cfg_eval::CfgEvaluator;
 use rg_def_map::{DefMapQuery, MacroDefinitionKind, ModuleOrigin};
 use rg_ir_model::{
-    CrateRef, DefMapRef, FileId, GenericDefRef, ModuleId, ModuleRef, Path, Span,
-    identity::DeclarationRef,
+    CrateRef, DefMapRef, FileId, GenericDefRef, ModuleId, ModuleRef, Span, identity::DeclarationRef,
 };
-use rg_item_tree::ItemLowering;
+use rg_item_tree::{DerivePath, ItemLowering};
 use rg_parse::enclosing_inline_module_path;
 use rg_semantic_ir::{ItemStoreQuery, SemanticItemSource as _, SourceSelection};
 use rg_std::ExpectedUnique;
-use rg_syntax::{
-    AstNode as _, SyntaxNode, algo::find_node_at_offset, ast, utils::normalized_syntax_text,
-};
+use rg_syntax::{AstNode as _, SyntaxNode, algo::find_node_at_offset, ast};
 
 use crate::IndexedViewDb;
 
@@ -63,14 +61,22 @@ impl<'a, 'db> AttributeSourceScanner<'a, 'db> {
         // and select only the final name in the path, leaving argument tokens to their own lookup.
         let mut active_metas = Vec::new();
         CfgEvaluator::collect_active_metas(Some(cfg), meta, &mut active_metas);
-        let Some((path, span)) = active_metas.into_iter().find_map(|meta| {
-            if !ItemLowering::may_be_macro_attribute(meta.clone()) {
-                return None;
+        let at_cursor = |path, name_range, kind| {
+            let span = Span::from_text_range(name_range);
+            span.touches(self.offset).then_some((path, span, kind))
+        };
+        let Some((path, span, expected_kind)) = active_metas.iter().find_map(|meta| {
+            if let Some(path) = ItemLowering::macro_attribute_path(meta, None) {
+                let name = meta.path()?.segment()?.name_ref()?;
+                return at_cursor(
+                    path,
+                    name.syntax().text_range(),
+                    MacroDefinitionKind::Attribute,
+                );
             }
-            let path = meta.path()?;
-            let name = path.segment()?.name_ref()?;
-            let span = Span::from_text_range(name.syntax().text_range());
-            span.touches(self.offset).then_some((path, span))
+            DerivePath::from_meta(meta, None).find_map(|derive| {
+                at_cursor(derive.path, derive.name_range, MacroDefinitionKind::Derive)
+            })
         }) else {
             return Ok(None);
         };
@@ -82,9 +88,6 @@ impl<'a, 'db> AttributeSourceScanner<'a, 'db> {
         {
             return Ok(None);
         }
-        let Some(path) = Path::from_text(&normalized_syntax_text(&path), None) else {
-            return Ok(None);
-        };
 
         // For `#[decorate] mod nested { ... }`, look up `decorate` in the enclosing module.
         let Some(parent) = owner.syntax().parent() else {
@@ -120,7 +123,7 @@ impl<'a, 'db> AttributeSourceScanner<'a, 'db> {
         let Some(definition) = resolver.attribute_definition(module, &path)? else {
             return Ok(None);
         };
-        Ok((definition.data.kind == MacroDefinitionKind::Attribute)
+        Ok((definition.data.kind == expected_kind)
             .then(|| (DeclarationRef::local_def(definition.def_ref), span)))
     }
 

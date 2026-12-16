@@ -118,16 +118,10 @@ impl DeriveMacroCall {
     ) -> Vec<Self> {
         let mut calls = Vec::new();
         visit_guarded_outer_metas(item, UnsafeAttrHandling::Keep, |meta, predicate| {
-            let Some((name, tokens)) = meta.as_simple_call() else {
-                return;
-            };
-            if name != "derive" {
-                return;
-            }
             calls.extend(
-                Self::parse_paths(tokens, dollar_crate).map(|(path, range)| Self {
-                    path,
-                    location: source.record(range),
+                DerivePath::from_meta(&meta, dollar_crate).map(|derive| Self {
+                    path: derive.path,
+                    location: source.record(derive.range),
                     predicate: predicate.clone(),
                 }),
             );
@@ -171,36 +165,50 @@ impl DeriveMacroCall {
         }
         Some(cfg)
     }
+}
 
+/// In `#[derive(serde::Serialize)]` the call covers `serde::Serialize`, while the
+/// name under the cursor is just `Serialize`. We only need both ranges while reading syntax.
+pub struct DerivePath {
+    pub path: Path,
+    pub range: TextRange,
+    pub name_range: TextRange,
+}
+
+impl DerivePath {
     /// Syntax exposes the arguments of `#[derive(...)]` as a token tree.
     /// A derive list contains paths separated by commas. Reading tokens skips comments
     /// without losing the original range of each path, including a renamed import.
     /// The expansion's defining crate gives a path like `$crate::Duplicate` its root;
     /// ordinary source lowering has no such origin.
-    pub fn parse_paths(
-        tokens: ast::TokenTree,
+    pub fn from_meta(
+        meta: &ast::Meta,
         dollar_crate: Option<CrateRef>,
-    ) -> impl Iterator<Item = (Path, TextRange)> {
+    ) -> impl Iterator<Item = Self> {
         let mut path_text = String::new();
-        let mut range = None::<TextRange>;
-        tokens
-            .syntax()
-            .children_with_tokens()
+        let mut start = None;
+        let mut name_range = TextRange::default();
+        meta.as_simple_call()
+            .filter(|(name, _)| name == "derive")
+            .into_iter()
+            .flat_map(|(_, tokens)| tokens.syntax().children_with_tokens())
             .filter_map(|it| it.into_token())
             .filter_map(move |token| {
                 if token.kind().is_trivia() || token.kind() == T!['('] {
                     return None;
                 }
                 if matches!(token.kind(), T![,] | T![')']) {
-                    let path = range.take().and_then(|range| {
-                        Path::from_text(&path_text, dollar_crate).map(|path| (path, range))
+                    let start = start.take()?;
+                    let path = Path::from_text(&path_text, dollar_crate).map(|path| Self {
+                        path,
+                        range: TextRange::new(start, name_range.end()),
+                        name_range,
                     });
                     path_text.clear();
                     path
                 } else {
-                    range = Some(
-                        range.map_or(token.text_range(), |range| range.cover(token.text_range())),
-                    );
+                    name_range = token.text_range();
+                    start.get_or_insert(name_range.start());
                     path_text.push_str(token.text());
                     None
                 }

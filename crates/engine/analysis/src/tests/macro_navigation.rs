@@ -47,8 +47,7 @@ pub fn repeated_meanings() { let _ = both!($ambiguous$run); }
 
 #[test]
 fn attribute_names_use_the_proc_macro_declaration() {
-    // There is no expander rule for this fixture's macro. The declaration in the dependency
-    // supplies the Rustdoc and definition for both the qualified and aliased names.
+    // The declarations in the dependency supply Rustdoc and definitions without expander rules.
     check_analysis_queries(
         r#"
 //- /macros/src/lib.rs crate:decorators root:macros kind:proc-macro
@@ -57,6 +56,10 @@ extern crate proc_macro;
 /// Records a call to the annotated item.
 #[proc_macro_attribute]
 pub fn trace(_attr: proc_macro::TokenStream, item: proc_macro::TokenStream) -> proc_macro::TokenStream { item }
+
+/// Implements the model trait.
+#[proc_macro_derive(Model)]
+pub fn derive_model(item: proc_macro::TokenStream) -> proc_macro::TokenStream { item }
 
 //- /app/src/lib.rs crate:attribute_app root:app deps:decorators
 use decorators as api;
@@ -87,6 +90,13 @@ pub mod nested {
     }
 }
 
+#[derive(Debug, api::Mo$qualified_derive$del)]
+struct Record;
+
+use decorators::Model as Renamed;
+#[cfg_attr(all(), derive(Ren$alias_derive$amed))]
+struct Other;
+
 //- /app/src/included.rs
 #[rec$included$ord]
 pub fn included() {}
@@ -100,6 +110,8 @@ pub fn included() {}
             AnalysisQuery::goto("alias in a block-local module", "module").in_lib("attribute_app"),
             AnalysisQuery::goto("alias in an included file", "included").in_lib("attribute_app"),
             AnalysisQuery::hover("attribute argument", "argument").in_lib("attribute_app"),
+            AnalysisQuery::hover("qualified derive", "qualified_derive").in_lib("attribute_app"),
+            AnalysisQuery::goto("aliased derive", "alias_derive").in_lib("attribute_app"),
         ],
         expect![[r#"
             // qualified attribute
@@ -129,6 +141,18 @@ pub fn included() {}
             macro trace @ 5:8-5:13 // alias in a block-local module
             macro trace @ 5:8-5:13 // alias in an included file
             <none> // attribute argument
+
+            // qualified derive
+            range: 29:22-29:27
+            block:
+              kind: macro
+              path: decorators::Model
+              signature:
+                macro_definition Model
+              docs:
+                Implements the model trait.
+
+            macro Model @ 9:8-9:20 // aliased derive
         "#]],
     );
 }
