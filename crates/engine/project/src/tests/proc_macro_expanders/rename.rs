@@ -1,4 +1,4 @@
-//! Check the edits from a derive using the same file selection as the editor.
+//! Check rename across generated declarations using the same file selection as the editor.
 
 use rg_analysis::{ReferenceQuery, ReferenceSearchKind};
 use rg_std::CancellationToken;
@@ -9,7 +9,7 @@ use crate::Project;
 
 #[test]
 fn rename_updates_written_names_and_serde_references_across_derives() {
-    let fixture = DeriveFixture::new(include_str!("derive_rename.fixture"), "serde_derive");
+    let fixture = RenameFixture::new(include_str!("derive_rename.fixture"), "serde_derive");
 
     // A generated impl can mention Record again. Edit its declaration only
     // once. The wire name "value" is not a reference to the Rust field.
@@ -25,7 +25,7 @@ fn rename_updates_written_names_and_serde_references_across_derives() {
 
 #[test]
 fn rename_follows_builder_names_from_the_declaration_and_its_uses() {
-    let fixture = DeriveFixture::new(
+    let fixture = RenameFixture::new(
         include_str!("builder_rename.fixture"),
         "derive_builder_macro",
     );
@@ -45,13 +45,29 @@ fn rename_follows_builder_names_from_the_declaration_and_its_uses() {
     fixture.check("time", &["short"], &[]);
 }
 
-struct DeriveFixture {
+#[test]
+fn rename_follows_mock_names_from_the_trait_and_its_uses() {
+    let fixture = RenameFixture::new(include_str!("mock_rename.fixture"), "mockall_derive");
+
+    fixture.check(
+        "Search",
+        &["lookup", "trait_use"],
+        &[("mock", "MockSearch")],
+    );
+    fixture.check(
+        "provide",
+        &["item", "call"],
+        &[("expect", "expect_provide")],
+    );
+}
+
+struct RenameFixture {
     fixture: CrateFixture,
     markers: FixtureMarkers,
     project: Project,
 }
 
-impl DeriveFixture {
+impl RenameFixture {
     fn new(spec: &str, package: &str) -> Self {
         let (fixture, markers) = fixture_crate_with_markers(spec);
         let fixture = fixture.with_fake_sysroot();

@@ -13,7 +13,7 @@ use rg_body_ir::ExprKind;
 use rg_def_map::{ExpanderRead, MacroCopyRef, SourceOccurrenceLocation};
 use rg_ir_model::{
     BodyBindingRef, BodyKey, CrateRef, FieldKey, FileId, GenericDefRef, ModuleRef, Path,
-    SemanticItemRef, SourceLocation, SourceLocationKind, Span,
+    SourceLocation, SourceLocationKind, Span,
     identity::{DeclarationRef, ExprRef, FunctionBodyRef, LexicalScopeRef},
 };
 use rg_item_tree::TypeRef;
@@ -441,8 +441,8 @@ impl<'a, 'db> SourceOccurrenceView<'a, 'db> {
         Ok(occurrences)
     }
 
-    /// Find declarations generated from the written name of a type, variant
-    /// or field. For example, a derive can use the name of a field for a setter.
+    /// Find declarations generated from the written name of an item, variant or field.
+    /// For example, an attribute can use a trait method's name to generate `expect_item`.
     /// Only declaration sources are needed, even when the request started in a body.
     pub fn generated_declarations(
         &self,
@@ -450,9 +450,7 @@ impl<'a, 'db> SourceOccurrenceView<'a, 'db> {
     ) -> anyhow::Result<Vec<DeclarationRef>> {
         if !matches!(
             original,
-            DeclarationRef::Item(SemanticItemRef::TypeDef(_))
-                | DeclarationRef::EnumVariant(_)
-                | DeclarationRef::Field(_)
+            DeclarationRef::Item(_) | DeclarationRef::EnumVariant(_) | DeclarationRef::Field(_)
         ) || !self.db.has_expanders(original.origin().origin_crate())?
         {
             return Ok(Vec::new());

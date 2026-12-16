@@ -1,3 +1,4 @@
 # Source: https://github.com/rust-glancer/proc-macro-registry
+# This snapshot includes the automock rule update on top of the recorded revision.
 revision = "fdbd529accbe2bb4ddadf62ad85f3d56a1181d31"
-sha256 = "b0b762895ffaa79189848180dbc86dc1f81e68312f9a2e779a1f1bbecbf0b29a"
+sha256 = "ee02c3cd3a021e927526f20ff110c92185750abc13a4a517770232e53442cd0f"

@@ -83,7 +83,7 @@ impl<'a, 'db> RenameResolver<'a, 'db> {
             return Ok(None);
         }
 
-        // The derive will regenerate its declarations. Only their written
+        // The macro will regenerate its declarations. Only their written
         // uses need edits, e.g. OrderBuilder and the setter in builder.amount(1).
         let old_name = primary
             .declaration
