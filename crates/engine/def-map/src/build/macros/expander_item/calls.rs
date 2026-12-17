@@ -97,7 +97,7 @@ impl ExpanderCalls {
     /// Start with the active outer attributes in source order. A `cfg_attr` can supply both a
     /// derive and its helper, so expand it before checking which attributes are macro calls.
     pub(super) fn discover(
-        owner: &OwnerSyntax,
+        owner: &OwnerSyntax<'_>,
         dollar_crate: Option<CrateRef>,
         include_attributes: bool,
         db: &QueryContext<'_>,

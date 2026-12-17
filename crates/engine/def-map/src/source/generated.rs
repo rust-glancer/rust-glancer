@@ -20,7 +20,7 @@ use super::{
     GeneratedItemExpansion, GeneratedItemRef, GeneratedSourceId, GeneratedSourceStoreId,
     ItemMacroCopySource, ItemSource,
     expander_read::{ExpanderBodyExpression, ExpanderInputLocations, ExpanderInputSources},
-    expansion::SavedItemExpansion,
+    expansion::{GeneratedExpanderOwners, SavedItemExpansion, saved_expander_owners},
 };
 
 /// Item-tree-shaped payload produced for one macro expansion or synthetic declaration.
@@ -28,11 +28,14 @@ use super::{
 /// DefMap uses this while collecting scopes, and Semantic IR copies the declaration facts it
 /// needs. The item payload is then dropped. Locations and handles to body tokens move into
 /// [`GeneratedSourceStore`].
-#[derive(Debug, Clone, PartialEq, Eq, MemorySize, Shrink)]
+#[derive(Debug, Clone, MemorySize, Shrink)]
 pub(crate) struct GeneratedSourceData {
     pub(crate) origin_file_id: FileId,
     pub(crate) locations: GeneratedLocations,
     pub(crate) expansion: Option<GeneratedItemExpansion>,
+    #[memsize(skip)]
+    #[shrink(skip)]
+    pub(crate) expander_owners: Option<Box<GeneratedExpanderOwners>>,
     pub(crate) origin_source: ItemTreeRef,
     pub(crate) top_level: Vec<ItemTreeId>,
     pub(crate) items: Arena<ItemTreeId, ItemNode>,
@@ -164,6 +167,13 @@ impl GeneratedItemStore {
 
     pub(crate) fn source(&self, source: GeneratedSourceId) -> Option<&GeneratedSourceData> {
         self.sources.get(source)
+    }
+
+    pub(crate) fn expander_owners(
+        &self,
+        source: GeneratedSourceId,
+    ) -> Option<&GeneratedExpanderOwners> {
+        self.source(source)?.expander_owners.as_deref()
     }
 
     pub fn item(&self, item: GeneratedItemRef) -> Option<&ItemNode> {
@@ -365,15 +375,15 @@ impl GeneratedSourceStore {
         self.sources.get(source.0)
     }
 
-    pub(crate) fn owner_expansion<'db>(
+    pub(crate) fn expander_owners<'db>(
         &self,
         db: &'db QueryContext<'db>,
         id: GeneratedSourceId,
-    ) -> ajika::Result<Option<&'db GeneratedItemExpansion>> {
+    ) -> ajika::Result<Option<&'db GeneratedExpanderOwners>> {
         let Ok(index) = self.bodies.binary_search_by_key(&id.0, |(id, _)| id.0) else {
             return Ok(None);
         };
-        self.bodies[index].1.value_ref(db).map(Some)
+        saved_expander_owners(db, self.bodies[index].1.clone()).map(Some)
     }
 
     pub fn rewritten_body_input_span(

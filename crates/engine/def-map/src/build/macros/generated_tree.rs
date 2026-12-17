@@ -4,7 +4,7 @@
 //! It collects the result as item-tree nodes so semantic lowering can read the declarations in
 //! the usual shape.
 
-use std::cell::RefCell;
+use std::{cell::RefCell, collections::HashMap, sync::Arc};
 
 use anyhow::{Context as _, Result};
 use rg_arena::Arena;
@@ -23,8 +23,8 @@ use rg_tt::{Span as TtSpan, TokenOrigins, TokenOwner, syntax_bridge::ExpansionSp
 use crate::{
     macro_copies::{ForwardedMacroInputs, expansion_argument_origin, is_argument_origin},
     source::{
-        GeneratedExpansionLocations, GeneratedItemExpansion, GeneratedLocation, GeneratedLocations,
-        GeneratedSourceData,
+        GeneratedExpanderOwners, GeneratedExpansionLocations, GeneratedItemExpansion,
+        GeneratedLocation, GeneratedLocations, GeneratedSourceData,
     },
 };
 
@@ -43,11 +43,13 @@ pub(super) struct GeneratedSourceLowering<'expansion> {
     items: Arena<ItemTreeId, ItemNode>,
     body_items: Vec<(ItemTreeId, Span)>,
     expander_items: Vec<(ItemTreeId, Span)>,
+    expander_owners: Option<HashMap<ItemTreeId, ast::Item>>,
     raw_spans: &'expansion ExpansionSpanMap,
     forwarding: Option<&'expansion ForwardedMacroInputs>,
 }
 
 impl GeneratedSourceLowering<'_> {
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn lower(
         origin_source: ItemTreeRef,
         file_id: FileId,
@@ -56,6 +58,7 @@ impl GeneratedSourceLowering<'_> {
         dollar_crate: Option<CrateRef>,
         expansion: ExpansionSyntax,
         forwarding: Option<&ForwardedMacroInputs>,
+        may_have_expanders: bool,
     ) -> Result<GeneratedSourceData> {
         let ExpansionSyntax {
             origin: expansion_origin,
@@ -81,33 +84,54 @@ impl GeneratedSourceLowering<'_> {
             items: Arena::new(),
             body_items: Vec::new(),
             expander_items: Vec::new(),
+            expander_owners: may_have_expanders.then(HashMap::new),
             raw_spans: &span_map,
             forwarding,
         };
         let top_level = file.items().map(|item| lowering.lower_item(item)).collect();
+        let GeneratedSourceLowering {
+            locations,
+            items,
+            body_items,
+            expander_items,
+            expander_owners,
+            ..
+        } = lowering;
+        // Body locations only accept copied tokens from the call site's input table.
+        let macro_input_span = macro_input_span.filter(|input| input.anchor == call_site.anchor);
+        // Keep the original nodes for queued expanders. Only the ranges are
+        // published, so deferred member queries can reopen the same items.
+        let expander_owners = expander_owners
+            .filter(|items| !items.is_empty())
+            .map(|items| {
+                Box::new(GeneratedExpanderOwners {
+                    items,
+                    spans: Arc::new(restored_spans.unwrap_or(span_map)),
+                    call_site,
+                    macro_input_span,
+                })
+            });
 
         Ok(GeneratedSourceData {
             origin_file_id: file_id,
-            locations: GeneratedLocations::Expansion(GeneratedExpansionLocations::new(
-                lowering.locations,
-            )),
+            expander_owners,
+            locations: GeneratedLocations::Expansion(GeneratedExpansionLocations::new(locations)),
             expansion: Some(GeneratedItemExpansion {
-                expander_items: lowering.expander_items,
-                // Body locations only accept copied tokens from the call site's input table.
-                macro_input_span: macro_input_span.filter(|input| input.anchor == call_site.anchor),
+                expander_items,
+                macro_input_span,
                 syntax: ExpandedItemSyntax {
                     expansion_origin,
                     tokens: item_tokens.expect("item expansion keeps its expanded tokens"),
                     call_site,
                     dollar_crate,
-                    body_items: lowering.body_items,
+                    body_items,
                 },
                 transformed_inputs,
                 forwarding: forwarding.cloned(),
             }),
             origin_source,
             top_level,
-            items: lowering.items,
+            items,
         })
     }
 
@@ -208,6 +232,9 @@ impl GeneratedSourceLowering<'_> {
         if expander_candidate {
             self.expander_items
                 .push((id, Span::from_text_range(item.syntax().text_range())));
+            if let Some(owners) = &mut self.expander_owners {
+                owners.insert(id, item);
+            }
         }
         if let Some(range) = body_range {
             self.body_items.push((id, Span::from_text_range(range)));

@@ -104,6 +104,7 @@ impl GeneratedOrigin {
             self.dollar_crate,
             expansion,
             self.forwarding.as_ref(),
+            state.expander_items.may_have_expanders,
         )
         .context("lower macro expansion declarations")?;
         let source = state.generated_items.alloc_source(source);

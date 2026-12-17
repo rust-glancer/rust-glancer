@@ -561,6 +561,70 @@ struct Handle {
 }
 
 #[test]
+fn generated_siblings_keep_their_own_attribute_inputs() {
+    let fixture = ProjectFixture::build(&attribute_fixture_spec(
+        r#"
+macro_rules! observe {
+    attr($ty:ident) (fn $name:ident() {}) => { fn $name() -> $ty { unimplemented!() } };
+}
+"#,
+        r#"
+struct Left;
+struct Right;
+struct Host;
+struct Other;
+
+macro_rules! generate {
+    ($($name:ident: $ty:ident),+) => {
+        $(#[provider::observe($ty)] fn $name() {})+
+        impl Host {
+            $(#[provider::observe($ty)] fn $name() {})+
+        }
+    };
+    (@members $($name:ident: $ty:ident),+) => {
+        $(#[provider::observe($ty)] fn $name() {})+
+    };
+}
+macro_rules! forward {
+    ($($args:tt)*) => { generate!($($args)*); };
+}
+forward!(left: $left_type$Left, right: $right_type$Right);
+impl Other {
+    generate!(@members left: Right, right: Left);
+}
+
+fn use_generated() {
+    $left$left();
+    $right$right();
+    Host::$method_left$left();
+    Host::$method_right$right();
+    Other::$other_left$left();
+    Other::$other_right$right();
+}
+"#,
+    ));
+
+    fixture.project().inspect(|snapshot| {
+        let editor = EditorQueries {
+            fixture: &fixture,
+            snapshot,
+        };
+        // The free functions expand during collection. The associated functions
+        // on Host come from the same invocation, but their attributes run on
+        // demand. Other has a separate expansion with the types reversed.
+        editor.check_hover_signatures(&[
+            ("left", "fn left() -> Left"),
+            ("right", "fn right() -> Right"),
+            ("method_left", "fn left() -> Left"),
+            ("method_right", "fn right() -> Right"),
+            ("other_left", "fn left() -> Right"),
+            ("other_right", "fn right() -> Left"),
+        ]);
+        editor.check_definitions(&[("left_type", Some("Left")), ("right_type", Some("Right"))]);
+    });
+}
+
+#[test]
 fn consumed_parameter_navigation_follows_the_unsaved_source() {
     let fixture = ProjectFixture::build(&attribute_fixture_spec(
         "macro_rules! observe { attr(skip($name:ident)) ($item:item) => keep reads { parameter($name); }; }",

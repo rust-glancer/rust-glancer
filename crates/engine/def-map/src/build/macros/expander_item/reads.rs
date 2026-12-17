@@ -25,7 +25,7 @@ impl AnnotatedItemInputs {
     /// `#[instrument(fields(user = request.user))]` needs the function's parameters.
     pub(super) fn record_expansion(
         &mut self,
-        owner: &OwnerSyntax,
+        owner: &OwnerSyntax<'_>,
         module: ModuleRef,
         call: &ResolvedCall,
         keeps_owner: bool,

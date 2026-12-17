@@ -27,7 +27,10 @@ pub use crate::source::{
     },
     generated_bodies::GeneratedBodySyntax,
 };
-pub(crate) use crate::source::{expansion::GeneratedItemExpansion, generated::GeneratedSourceData};
+pub(crate) use crate::source::{
+    expansion::{GeneratedExpanderOwners, GeneratedItemExpansion},
+    generated::GeneratedSourceData,
+};
 
 pub(crate) mod expander_read;
 mod expansion;

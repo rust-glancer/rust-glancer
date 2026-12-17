@@ -268,12 +268,9 @@ impl<E: CrateResolutionEnv + MacroDefinitionEnv> MemberExpansionBuilder<'_, '_, 
             {
                 self.target_sources
                     .value_ref(self.db)?
-                    .owner_expansion(self.db, id.source())?
+                    .expander_owners(self.db, id.source())?
             }
-            ItemSourceKind::Generated(id) => self
-                .generated
-                .source(id.source())
-                .and_then(|data| data.expansion.as_ref()),
+            ItemSourceKind::Generated(id) => self.generated.expander_owners(id.source()),
             _ => None,
         };
         let Some(owner) = OwnerSyntax::open(
@@ -516,6 +513,7 @@ impl<E: CrateResolutionEnv + MacroDefinitionEnv> MemberExpansionBuilder<'_, '_, 
                     dollar_crate,
                     syntax,
                     forwarding,
+                    self.expanders_in_scope,
                 )?;
                 let source_id = self.generated.alloc_source(data);
                 let data = self

@@ -170,7 +170,7 @@ impl<T> ExpanderEvaluation<T> {
     /// item survives, each derive runs on the same capture of the item that remains.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn run(
-        owner: &OwnerSyntax,
+        owner: &OwnerSyntax<'_>,
         module: ModuleRef,
         dollar_crate: Option<CrateRef>,
         include_attributes: bool,
@@ -274,7 +274,7 @@ impl<T> ExpanderEvaluation<T> {
     /// Keep the inputs even when the generated declarations could not be used.
     fn accept(
         &mut self,
-        owner: &OwnerSyntax,
+        owner: &OwnerSyntax<'_>,
         expansion: ExpanderOutput<Option<ExpansionSyntax>>,
         call: &ResolvedCall,
         module: ModuleRef,

@@ -189,6 +189,7 @@ impl BuiltinDeriveExpansion {
                 origin_file_id: file_id,
                 locations: GeneratedLocations::Inherited(source),
                 expansion: None,
+                expander_owners: None,
                 origin_source,
                 top_level: vec![impl_id],
                 items,

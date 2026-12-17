@@ -41,7 +41,7 @@ mod written;
 /// reachable through a dependency or through the package's own proc-macro library. We still
 /// look up each queued item's macro names against the scope in which it appears.
 pub(crate) struct ExpanderItems {
-    may_have_expanders: bool,
+    pub(super) may_have_expanders: bool,
     pending: Vec<ExpanderItem>,
 }
 
@@ -169,10 +169,7 @@ impl ExpanderItem {
         }
 
         let generated = match self.source.kind {
-            ItemSourceKind::Generated(id) => state
-                .generated_items
-                .source(id.source())
-                .and_then(|data| data.expansion.as_ref()),
+            ItemSourceKind::Generated(id) => state.generated_items.expander_owners(id.source()),
             _ => None,
         };
         let Some(owner) = OwnerSyntax::open(
