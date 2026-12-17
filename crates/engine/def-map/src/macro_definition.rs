@@ -257,7 +257,7 @@ impl<'a> MacroDefinitionView<'a> {
         Ok(Some(SourceInput::entry(db, file)?.text()?))
     }
 
-    fn expander_definition_input(self) -> Option<ExpanderDefinitionInput> {
+    pub(crate) fn expander_definition_input(self) -> Option<ExpanderDefinitionInput> {
         if !self.is_proc_macro() {
             return None;
         }

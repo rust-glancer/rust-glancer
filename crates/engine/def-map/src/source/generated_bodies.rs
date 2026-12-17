@@ -117,7 +117,7 @@ fn body_expansion(
         .ok_or_else(|| ajika::Error::contract("generated body invocation range is absent"))?;
     let input_span = generated
         .and_then(|data| data.macro_input_span)
-        .and_then(|input| inputs.token_span(input))
+        .and_then(|input| inputs.rewritten_input_span(input))
         .unwrap_or(span);
     let expansion = ExpandedBodyMacro::new(
         root.clone(),

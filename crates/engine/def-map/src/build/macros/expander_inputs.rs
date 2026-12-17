@@ -15,6 +15,7 @@ use rg_tt::{
     Span as TtSpan, TopSubtree,
     tt::{Leaf, LitKind},
 };
+use wincode::{SchemaRead, SchemaWrite};
 
 use crate::{
     ExpanderInputNote, ExpanderRead, ExpanderReadTarget,
@@ -24,7 +25,7 @@ use crate::{
 };
 
 /// Written references and help from one or more rules on the same item.
-#[derive(Default)]
+#[derive(Clone, Default, PartialEq, Eq, SchemaRead, SchemaWrite)]
 pub(super) struct ItemMacroInputs {
     pub(super) reads: Vec<ExpanderRead<ExpanderOrigin>>,
     pub(super) notes: Vec<ExpanderInputNote<ExpanderOrigin>>,

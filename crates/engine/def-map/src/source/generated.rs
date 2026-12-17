@@ -394,7 +394,7 @@ impl GeneratedSourceStore {
             return Ok(None);
         }
         let inputs = file_declaration_sources(db, PackageSlot(anchor.package as usize), file)?;
-        Ok(inputs.token_span(site))
+        Ok(inputs.rewritten_input_span(site))
     }
 
     pub fn body_syntax(

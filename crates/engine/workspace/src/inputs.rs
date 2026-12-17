@@ -13,6 +13,7 @@ use rg_ir_model::{CrateRef, PackageSlot, ProcMacroKind};
 use rg_proc_macro_expander::{ExpanderDefinition, ExpanderDocumentation};
 use rg_std::NativeOsString;
 use rg_text::{Name, RustEdition};
+use wincode::{SchemaRead, SchemaWrite};
 
 use crate::{CargoGeneratedSources, PackageOrigin, TargetKind};
 
@@ -35,6 +36,7 @@ pub struct PackageInput {
 /// A macro is looked up by its defining package and exported name, including through re-exports.
 /// Tracking the absence of a rule lets a later installation invalidate exactly those callers.
 #[ajika::input(key = (PackageSlot, ProcMacroKind, Name), durability = High)]
+#[derive(Clone, PartialEq, Eq, Hash, SchemaRead, SchemaWrite)]
 pub struct ExpanderDefinitionInput {
     #[input(initialize = ExpanderDefinitionInput::missing)]
     definition: Option<Arc<ExpanderDefinition>>,

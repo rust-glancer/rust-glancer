@@ -87,9 +87,28 @@ macro_rules! import_attribute {
 import_attribute!();
 "#,
         "#[rustfmt::skip] use provider::observe as rewrite;",
+        // The outer attribute consumes the derive and supplies the next item's import.
+        r#"
+#[provider::observe(setup)]
+#[cfg_attr(all(), derive(provider::Marker))]
+fn setup() {}
+"#,
     ] {
-        let fixture = HostFixture::build(&attribute_fixture_spec(
-            "macro_rules! observe { attr() ($m:item) => { pub struct Replacement; }; }",
+        let fixture = HostFixture::build(&expander_fixture_spec(
+            "attribute",
+            r#"
+use proc_macro::TokenStream;
+#[proc_macro_derive(Marker)]
+pub fn marker(_: TokenStream) -> TokenStream { TokenStream::new() }
+#[proc_macro_attribute]
+pub fn observe(_: TokenStream, item: TokenStream) -> TokenStream { item }
+"#,
+            r#"
+macro_rules! observe {
+    attr(setup) ($m:item) => { use provider::observe as rewrite; };
+    attr() ($m:item) => { pub struct Replacement; };
+}
+"#,
             &format!("{import}\n#[rewrite] pub mod Original {{}}"),
         ));
         fixture.check(

@@ -13,13 +13,13 @@ use std::{mem, sync::Arc};
 
 use anyhow::Result;
 use rg_ir_model::{CrateRef, ModuleId, ModuleRef};
-use rg_item_tree::{ItemNode, ItemTreeRef};
+use rg_item_tree::{ItemKind, ItemNode, ItemTreeRef};
 use rg_macro_runtime::MacroExpansionRuntime;
 use rg_parse::ModuleFileContext;
 use rg_source::QueryContext;
 
 pub(crate) use self::evaluation::{ExpanderEvaluation, OwnerDecision};
-use self::{evaluation::Contribution, owner::OwnerSyntax};
+use self::{evaluation::Contribution, owner::OwnerSyntax, written::written_expansion};
 use super::{GeneratedOrigin, ItemOrder, MacroCallOrigin};
 use crate::{
     CrateResolutionEnv, ItemSource, ItemSourceKind, MacroDefinitionEnv, NameResolver,
@@ -33,6 +33,7 @@ mod calls;
 mod evaluation;
 pub(super) mod owner;
 mod reads;
+mod written;
 
 /// Items waiting for attribute or derive expansion during module collection.
 ///
@@ -129,6 +130,44 @@ impl ExpanderItem {
             return Ok(evaluation);
         }
 
+        // Imports can change between passes. Resolve the active names in this
+        // scope before asking what the attribute contributes for this body.
+        if matches!(self.source.kind, ItemSourceKind::ItemTree(_))
+            && matches!(
+                node.kind,
+                ItemKind::Function(_)
+                    | ItemKind::Impl(_)
+                    | ItemKind::Trait(_)
+                    | ItemKind::Module(_)
+                    | ItemKind::ExternBlock(_)
+                    | ItemKind::Const(_)
+                    | ItemKind::Static(_)
+            )
+        {
+            let mut bindings = Vec::new();
+            for attr in &node.macro_attributes {
+                if attr
+                    .predicate
+                    .as_ref()
+                    .is_some_and(|p| !cfg.is_predicate_enabled(p))
+                {
+                    continue;
+                }
+                let definition = resolver.attribute_definition(module, &attr.path)?;
+                bindings.push((attr.path.clone(), definition.map(Into::into)));
+            }
+            if let Some(evaluation) = written_expansion(
+                db,
+                module,
+                self.source,
+                node.location,
+                self.dollar_crate,
+                bindings,
+            )? {
+                return Ok(evaluation.clone().parse());
+            }
+        }
+
         let generated = match self.source.kind {
             ItemSourceKind::Generated(id) => state
                 .generated_items
@@ -154,7 +193,7 @@ impl ExpanderItem {
             self.kind == ExpanderItemKind::Attribute,
             db,
             cfg,
-            |path| Ok(resolver.attribute_definition(module, path)?),
+            |path| Ok(resolver.attribute_definition(module, path)?.map(Into::into)),
             |id, rule| runtime.expander(id, rule),
             Some,
         )

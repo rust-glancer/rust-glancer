@@ -1,6 +1,5 @@
 use std::collections::HashSet;
 
-use anyhow::Result;
 use rg_cfg_eval::CfgEvaluator;
 use rg_ir_model::{BodySource, CrateRef, FileId, SourceId};
 use rg_item_tree::expander_input;
@@ -71,7 +70,7 @@ impl OwnerSyntax {
         krate: CrateRef,
         edition: RustEdition,
         generated: Option<&GeneratedItemExpansion>,
-    ) -> Result<Option<Self>> {
+    ) -> ajika::Result<Option<Self>> {
         let file = source.file_id;
         let (root, range, origin) = match source.kind {
             ItemSourceKind::ItemTree(_) => {
@@ -203,11 +202,12 @@ impl OwnerSyntax {
         }
     }
 
-    /// An attribute rule can copy from the entire item. If another expansion produced the
-    /// item, use that expansion's input bounds for the tokens it passed on.
-    pub(super) fn macro_input_span(&self) -> TtSpan {
+    /// For a written item the call site already identifies the whole input owner.
+    /// Keep its length out of the result, since the rule may discard the body.
+    /// A generated item inherits the input of the expansion that produced it.
+    pub(super) fn macro_input_span(&self, site: TtSpan) -> TtSpan {
         match &self.origin {
-            OwnerOrigin::Written(source) => source.span(self.item.syntax().text_range()),
+            OwnerOrigin::Written(_) => site,
             OwnerOrigin::Generated {
                 fallback,
                 macro_input_span,

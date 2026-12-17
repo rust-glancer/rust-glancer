@@ -14,9 +14,10 @@ use rg_source::QueryContext;
 use rg_syntax::{AstNode as _, ast};
 use rg_text::RustEdition;
 use rg_tt::Span as TtSpan;
+use wincode::{SchemaRead, SchemaWrite};
 
 use super::{
-    calls::{ExpanderCalls, ResolvedCall},
+    calls::{ExpanderBinding, ExpanderCalls, ResolvedCall},
     owner::OwnerSyntax,
     reads::AnnotatedItemInputs,
 };
@@ -27,7 +28,7 @@ use crate::{
 
 /// Decide the fate of the written item independently of any siblings queued
 /// by an earlier attribute. Only replacement requires a new source file.
-#[derive(Default)]
+#[derive(Clone, Default, PartialEq, Eq, SchemaRead, SchemaWrite)]
 pub(crate) enum OwnerDecision<T> {
     #[default]
     Keep,
@@ -37,10 +38,11 @@ pub(crate) enum OwnerDecision<T> {
 
 /// The destination accepts the syntax before the attribute walk can stop.
 /// A module accepts item contributions, a trait accepts associated items.
+#[derive(Clone, PartialEq, Eq, SchemaRead, SchemaWrite)]
 pub(crate) struct ExpanderEvaluation<T = Contribution> {
     pub(crate) additions: Vec<T>,
     pub(crate) decision: OwnerDecision<T>,
-    inputs: AnnotatedItemInputs,
+    pub(super) inputs: AnnotatedItemInputs,
     /// A missing name may resolve on retry. Other macros may still contribute usable output.
     pub(crate) has_unresolved_names: bool,
 }
@@ -143,7 +145,7 @@ impl ExpanderEvaluation {
             |path| {
                 let resolver = defs.name_resolver();
                 let scope = resolver.attribute_scope(module, fallback, path)?;
-                Ok(resolver.attribute_definition(scope, path)?)
+                Ok(resolver.attribute_definition(scope, path)?.map(Into::into))
             },
             |id, rule| runtime.expander(id, rule),
             Some,
@@ -167,14 +169,14 @@ impl<T> ExpanderEvaluation<T> {
     /// next attribute. The first replacement that passes syntax checks ends the walk. If the
     /// item survives, each derive runs on the same capture of the item that remains.
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn run<'defs>(
+    pub(crate) fn run(
         owner: &OwnerSyntax,
         module: ModuleRef,
         dollar_crate: Option<CrateRef>,
         include_attributes: bool,
         db: &QueryContext<'_>,
         cfg: CfgEvaluator<'_>,
-        mut resolve: impl FnMut(&Path) -> Result<Option<MacroDefinitionView<'defs>>>,
+        mut resolve: impl FnMut(&Path) -> Result<Option<ExpanderBinding>>,
         mut compile: impl FnMut(LocalDefRef, &Arc<ExpanderDefinition>) -> Option<Arc<ProcExpander>>,
         accept: impl Fn(Contribution) -> Option<T>,
     ) -> Result<Self> {
@@ -203,17 +205,10 @@ impl<T> ExpanderEvaluation<T> {
                 result.has_unresolved_names = true;
                 continue;
             };
-            let Some(rule) = definition
-                .expander_definition(db)?
-                .filter(|rule| rule.kind == ProcMacroKind::Attribute)
-            else {
-                continue;
-            };
             let range = attribute.meta.syntax().text_range();
-            let call = ResolvedCall {
-                definition,
-                rule,
-                site: owner.invocation_site(range),
+            let site = owner.invocation_site(range);
+            let Some(call) = definition.into_call(db, ProcMacroKind::Attribute, site)? else {
+                continue;
             };
             // Given `#[first] #[second] fn f() {}`, the first rule sees `#[second]`.
             // If the item survives, the second rule receives the function with both removed.
@@ -233,7 +228,7 @@ impl<T> ExpanderEvaluation<T> {
                 arguments: &arguments,
                 owner: &owner_tokens,
             };
-            let compiled = compile(call.definition.def_ref, &call.rule);
+            let compiled = compile(call.def_ref, &call.rule);
             if let Some(expansion) = invocation.expand_items(compiled, input, cfg) {
                 result.accept(owner, expansion, &call, module, &accept);
                 if !matches!(result.decision, OwnerDecision::Keep) {
@@ -255,12 +250,12 @@ impl<T> ExpanderEvaluation<T> {
                     }
                 };
                 let input = ExpanderInput::Derive(owner_tokens);
-                let compiled = compile(call.definition.def_ref, &call.rule);
+                let compiled = compile(call.def_ref, &call.rule);
                 let Some(mut expansion) = invocation.expand_items(compiled, input, cfg) else {
                     continue;
                 };
                 // Keep the bundle's input help when a built-in supplies the Rust.
-                if let Some(builtin) = call.definition.builtin_proc_macro(db)?
+                if let Some(builtin) = call.input.builtin(db)?
                     && let Some(output) = invocation.builtin_derive(
                         db,
                         builtin,
@@ -281,7 +276,7 @@ impl<T> ExpanderEvaluation<T> {
         &mut self,
         owner: &OwnerSyntax,
         expansion: ExpanderOutput<Option<ExpansionSyntax>>,
-        call: &ResolvedCall<'_>,
+        call: &ResolvedCall,
         module: ModuleRef,
         accept: &impl Fn(Contribution) -> Option<T>,
     ) {
@@ -292,9 +287,9 @@ impl<T> ExpanderEvaluation<T> {
             let contribution = Contribution {
                 syntax,
                 name: call.rule.export.to_string(),
-                defining_crate: call.definition.data.dollar_crate,
+                defining_crate: call.dollar_crate,
                 site: call.site,
-                macro_input_span: replaces.then(|| owner.macro_input_span()),
+                macro_input_span: replaces.then(|| owner.macro_input_span(call.site)),
             };
             if let Some(output) = accept(contribution) {
                 if replaces {
@@ -333,8 +328,9 @@ impl<T> ExpanderEvaluation<T> {
     }
 }
 
-pub(crate) struct Contribution {
-    pub(crate) syntax: ExpansionSyntax,
+#[derive(Clone, PartialEq, Eq, SchemaRead, SchemaWrite)]
+pub(crate) struct Contribution<S = ExpansionSyntax> {
+    pub(crate) syntax: S,
     pub(crate) name: String,
     pub(crate) defining_crate: CrateRef,
     pub(crate) site: TtSpan,

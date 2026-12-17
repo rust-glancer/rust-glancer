@@ -4,6 +4,7 @@ use rg_ir_model::{DefMapRef, ModuleRef};
 use rg_proc_macro_expander::{ExpanderInputRead, ExpanderInputReadKind, ExpanderNote};
 use rg_syntax::ast;
 use rg_tt::TopSubtree;
+use wincode::{SchemaRead, SchemaWrite};
 
 use super::{calls::ResolvedCall, owner::OwnerSyntax};
 use crate::{
@@ -12,7 +13,7 @@ use crate::{
     source::expander_read::{ExpanderBodyExpression, ExpanderOrigin},
 };
 
-#[derive(Default)]
+#[derive(Clone, Default, PartialEq, Eq, SchemaRead, SchemaWrite)]
 pub(super) struct AnnotatedItemInputs {
     pub(super) written: ItemMacroInputs,
     pub(super) expressions: Vec<ExpanderBodyExpression>,
@@ -26,7 +27,7 @@ impl AnnotatedItemInputs {
         &mut self,
         owner: &OwnerSyntax,
         module: ModuleRef,
-        call: &ResolvedCall<'_>,
+        call: &ResolvedCall,
         keeps_owner: bool,
         notes: Vec<ExpanderNote>,
         roles: Vec<ExpanderInputRead>,
@@ -37,12 +38,12 @@ impl AnnotatedItemInputs {
             generics: owner.item.generic_param_list(),
             input_token: &|token| owner.input_token(token),
         };
-        resolver.record_notes(call.definition.def_ref, notes, &mut self.written);
+        resolver.record_notes(call.def_ref, notes, &mut self.written);
         let keeps_function = keeps_owner && matches!(owner.item, ast::Item::Fn(_));
         let body_expression = |tokens: TopSubtree| ExpanderBodyExpression {
             tokens: tokens.into(),
             site: call.site,
-            defining_crate: call.definition.data.dollar_crate,
+            defining_crate: call.dollar_crate,
         };
         for role in roles {
             match role.kind {

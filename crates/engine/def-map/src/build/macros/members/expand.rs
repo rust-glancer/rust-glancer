@@ -7,8 +7,7 @@ use rg_item_tree::{
     MacroCallItem, file_declarations,
 };
 use rg_macro_runtime::{
-    ExpansionOrigin, ExpansionParseKind, ExpansionSyntax, MacroExpansionRequest,
-    SharedMacroExpansionRuntime, expander_limits,
+    ExpansionOrigin, ExpansionParseKind, ExpansionSyntax, MacroExpansionRequest, expander_limits,
 };
 use rg_source::{QueryContext, SourceInput};
 use rg_syntax::{AstNode as _, ast};
@@ -27,27 +26,12 @@ use crate::{
         expander_item::OwnerDecision,
         generated_tree::GeneratedSourceLowering,
         resolve::{ItemMacroCallee, ItemMacroResolver},
+        shared_macro_runtime,
     },
     expander::ExpanderCall,
     macro_copies::ForwardedMacroInputs,
     profile::metric,
 };
-
-/// Share one macro cache across this crate's member queries during one Ajika operation.
-/// The crate argument groups callers even though constructing the runtime needs no input reads.
-/// Each caller still resolves its macro and observes the definition before using the cache.
-///
-/// `transient` releases the cache at operation end. Compiled macros are keyed by definition ID,
-/// so keeping them across source revisions could reuse a body changed by an edit. `returns(ref)`
-/// borrows that shared runtime from the operation, including when owners expand in parallel.
-#[ajika::query(transient, returns(ref))]
-fn member_macro_runtime(
-    db: &QueryContext<'_>,
-    krate: CrateRef,
-) -> ajika::Result<SharedMacroExpansionRuntime> {
-    let _ = (db, krate);
-    Ok(SharedMacroExpansionRuntime::new())
-}
 
 /// One declaration and the context inherited by calls nested inside its expansion.
 /// `source` addresses this node's arena; `origin_source` keeps the written declaration from
@@ -303,7 +287,7 @@ impl<E: CrateResolutionEnv + MacroDefinitionEnv> MemberExpansionBuilder<'_, '_, 
         else {
             return Ok(false);
         };
-        let runtime = member_macro_runtime(self.db, self.krate)?;
+        let runtime = shared_macro_runtime(self.db, self.krate)?;
         let mut outcome = ExpanderEvaluation::run(
             &owner,
             module,
@@ -311,7 +295,7 @@ impl<E: CrateResolutionEnv + MacroDefinitionEnv> MemberExpansionBuilder<'_, '_, 
             true,
             self.db,
             self.cfg,
-            |path| Ok(resolver.attribute_definition(module, path)?),
+            |path| Ok(resolver.attribute_definition(module, path)?.map(Into::into)),
             |id, rule| runtime.expander(id, rule),
             |contribution| {
                 MemberExpansion::from_syntax(
@@ -399,7 +383,7 @@ impl<E: CrateResolutionEnv + MacroDefinitionEnv> MemberExpansionBuilder<'_, '_, 
                 }));
             }
             ItemMacroCallee::ProcExpander(rule) => {
-                let runtime = member_macro_runtime(self.db, self.krate)?;
+                let runtime = shared_macro_runtime(self.db, self.krate)?;
                 let (syntax, inputs) = ItemMacroInputs::from_bang(
                     ExpanderCall::items(&rule, input.call_site),
                     runtime.expander(definition.def_ref, &rule),
@@ -412,7 +396,7 @@ impl<E: CrateResolutionEnv + MacroDefinitionEnv> MemberExpansionBuilder<'_, '_, 
                 inputs.record_into(&mut self.generated.expander_inputs);
                 syntax
             }
-            ItemMacroCallee::Declarative(declarative) => member_macro_runtime(self.db, self.krate)?
+            ItemMacroCallee::Declarative(declarative) => shared_macro_runtime(self.db, self.krate)?
                 .expand(MacroExpansionRequest {
                     expansion_origin: member.expansion_origin,
                     def_ref: definition.def_ref,

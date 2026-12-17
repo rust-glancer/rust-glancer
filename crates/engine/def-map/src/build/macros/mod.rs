@@ -19,8 +19,9 @@ use std::{collections::HashMap, sync::Arc};
 use rg_arena::Arena;
 use rg_ir_model::{CrateRef, FileId, LocalDefId, ModuleId, ModuleRef};
 use rg_item_tree::{BuiltinMacroItem, ItemTreeRef, MacroUseSelector};
-use rg_macro_runtime::ExpansionOrigin;
+use rg_macro_runtime::{ExpansionOrigin, SharedMacroExpansionRuntime};
 use rg_parse::ModuleFileContext;
+use rg_source::QueryContext;
 use rg_text::Name;
 use rg_tt::{Span as TtSpan, TopSubtree};
 use wincode::{SchemaRead, SchemaWrite};
@@ -55,6 +56,22 @@ mod limits;
 mod members;
 mod resolve;
 mod textual_scope;
+
+/// Share one macro cache across this crate's item and member queries during one Ajika operation.
+/// The crate argument groups callers even though constructing the runtime needs no input reads.
+/// Each caller still resolves its macro and observes the definition before using the cache.
+///
+/// `transient` releases the cache at operation end. Compiled macros are keyed by definition ID,
+/// so keeping them across source revisions could reuse a body changed by an edit. `returns(ref)`
+/// borrows that shared runtime from the operation, including when owners expand in parallel.
+#[ajika::query(transient, returns(ref))]
+fn shared_macro_runtime(
+    db: &QueryContext<'_>,
+    krate: CrateRef,
+) -> ajika::Result<SharedMacroExpansionRuntime> {
+    let _ = (db, krate);
+    Ok(SharedMacroExpansionRuntime::new())
+}
 
 rg_arena::arena_id!(
     /// One item macro invocation recorded during a crate build.

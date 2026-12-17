@@ -109,35 +109,67 @@ fn resolved_expanders_contribute_declarations_and_consumed_references() {
 }
 
 #[test]
-fn hovers_with_the_abi_of_a_rewritten_function() {
+fn hover_tracks_the_abi_selected_by_the_function_body() {
     let fixture = ProjectFixture::build(&attribute_fixture_spec(
         r#"
 macro_rules! observe {
+    attr() (pub fn $name:ident(value: u32) -> u32 { 0 }) => {
+        pub extern "C" fn $name(value: u32) -> u32 { 0 }
+    };
     attr() (pub fn $name:ident(value: u32) -> u32 $body:block) => {
-        pub extern "system" fn $name(value: u32) -> u32 $body
+        pub extern "system" fn $name(value: u32) -> u32 { value }
     };
 }
 "#,
         r#"
-#[provider::observe]
-pub fn callback(value: u32) -> u32 { value }
-
 fn use_callback() {
     let _ = $callback$callback;
 }
+
+#[provider::observe]
+pub fn callback(value: u32) -> u32 { value }
 "#,
     ));
 
-    fixture.project().inspect(|snapshot| {
+    let check = |snapshot: ProjectSnapshot<'_>, signature: &str| {
         let editor = EditorQueries {
             fixture: &fixture,
             snapshot,
         };
-        editor.check_hover_signatures(&[(
-            "callback",
-            "pub extern \"system\" fn callback(value: u32) -> u32",
-        )]);
-    });
+        editor.check_hover_signatures(&[("callback", signature)]);
+    };
+    let system = r#"pub extern "system" fn callback(value: u32) -> u32"#;
+    fixture
+        .project()
+        .inspect(|snapshot| check(snapshot, system));
+
+    let path = fixture.path("src/lib.rs");
+    let text = fs::read_to_string(&path).unwrap();
+    let edit = |body: &str, signature: &str| {
+        let source = CapturedSource::new(&path, text.replace("{ value }", body)).unwrap();
+        fixture
+            .project()
+            .with_editor_snapshot(&[source], CancellationToken::new(), |snapshot| {
+                check(snapshot, signature);
+                Ok(())
+            })
+            .unwrap();
+    };
+
+    // The rule discards this body, even though the written item grows.
+    let profile = ProfileTest::start(profile_descriptors(), "def_map.construction");
+    edit("{ value + 1 }", system);
+    assert_eq!(
+        profile
+            .finish()
+            .inner()
+            .counter("def_map.construction.import_resolution.runs")
+            .unwrap_or_default(),
+        0
+    );
+
+    // The header is still unchanged, but this body selects a different rule.
+    edit("{ 0 }", r#"pub extern "C" fn callback(value: u32) -> u32"#);
 }
 
 #[test]
@@ -857,14 +889,15 @@ provider::bind!(decl help);
     };
     project.inspect(|snapshot| check(snapshot, original, "value: u16"));
 
-    // The second edit changes the annotated function itself, but no rule
-    // handles rustfmt::skip. The comment moves all of the macro inputs.
+    // Edit a plain function, one with an unknown attribute and one whose
+    // attribute reads a parameter. Then move all of the macro inputs.
     let plain = original.replace("100", "101");
     let skipped = plain.replace("200", "201");
+    let instrumented = skipped.replace("new(request)", "new(request + 1)");
     let moved =
-        format!("// Move the declarations, including their attributes and inputs.\n{skipped}");
+        format!("// Move the declarations, including their attributes and inputs.\n{instrumented}");
     let profile = ProfileTest::start(profile_descriptors(), "def_map.construction");
-    for text in [&plain, &skipped, &moved] {
+    for text in [&plain, &skipped, &instrumented, &moved] {
         project
             .with_editor_snapshot(
                 &[CapturedSource::new(&path, text.clone()).unwrap()],
