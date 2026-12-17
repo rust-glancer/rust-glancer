@@ -55,11 +55,20 @@ pub struct SysrootSources {
 }
 
 impl SysrootSources {
-    /// Discovers rust-src using the toolchain selected for `workspace_root`.
+    /// Discovers rust-src using `RUST_SRC_PATH` or the toolchain selected for `workspace_root`.
     ///
     /// Missing `rustc`, a failing command, or missing rust-src all disable sysroot support for the
     /// caller. The LSP remains useful without standard-library sources.
     pub fn discover(workspace_root: &Path) -> Option<Self> {
+        // Respect `RUST_SRC_PATH` first (used by Nix and custom toolchain layouts where
+        // standard-library sources live outside `rustc --print sysroot`).
+        if let Some(rust_src_path) = std::env::var_os("RUST_SRC_PATH")
+            && !rust_src_path.is_empty()
+            && let Some(sources) = Self::from_library_root(PathBuf::from(rust_src_path))
+        {
+            return Some(sources);
+        }
+
         let output = Command::new("rustc")
             .arg("--print")
             .arg("sysroot")
