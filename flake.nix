@@ -4,7 +4,7 @@
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixpkgs-unstable";
 
   outputs =
-    { self, nixpkgs }:
+    { nixpkgs, ... }:
     let
       inherit (nixpkgs.lib) fromTOML;
       inherit (nixpkgs.lib.attrsets) genAttrs;
@@ -63,14 +63,13 @@
 
       devShells = forAllSystems (pkgs: {
         default = pkgs.mkShell {
-          inputsFrom = [ self.packages.${pkgs.stdenv.hostPlatform.system}.rust-glancer ];
           packages = [
-            pkgs.clippy
-            pkgs.rustfmt
+            pkgs.pkg-config
+            pkgs.zstd
+            pkgs.rustup
             pkgs.just
             pkgs.cargo-nextest
           ];
-          RUST_SRC_PATH = "${pkgs.rustPlatform.rustLibSrc}";
         };
       });
     };

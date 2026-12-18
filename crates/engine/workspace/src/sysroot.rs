@@ -5,6 +5,7 @@
 //! rust-glancer models.
 
 use std::{
+    ffi::OsStr,
     fmt,
     path::{Path, PathBuf},
     process::Command,
@@ -60,31 +61,37 @@ impl SysrootSources {
     /// Missing `rustc`, a failing command, or missing rust-src all disable sysroot support for the
     /// caller. The LSP remains useful without standard-library sources.
     pub fn discover(workspace_root: &Path) -> Option<Self> {
+        Self::discover_with(std::env::var_os("RUST_SRC_PATH").as_deref(), || {
+            let output = Command::new("rustc")
+                .arg("--print")
+                .arg("sysroot")
+                .current_dir(workspace_root)
+                .output()
+                .ok()?;
+            if !output.status.success() {
+                return None;
+            }
+
+            let sysroot = String::from_utf8(output.stdout).ok()?;
+            let sysroot_root = PathBuf::from(sysroot.trim());
+            (!sysroot_root.as_os_str().is_empty()).then_some(sysroot_root)
+        })
+    }
+
+    pub(crate) fn discover_with(
+        rust_src_path: Option<&OsStr>,
+        rustc_sysroot: impl FnOnce() -> Option<PathBuf>,
+    ) -> Option<Self> {
         // Respect `RUST_SRC_PATH` first (used by Nix and custom toolchain layouts where
         // standard-library sources live outside `rustc --print sysroot`).
-        if let Some(rust_src_path) = std::env::var_os("RUST_SRC_PATH")
+        if let Some(rust_src_path) = rust_src_path
             && !rust_src_path.is_empty()
             && let Some(sources) = Self::from_library_root(PathBuf::from(rust_src_path))
         {
             return Some(sources);
         }
 
-        let output = Command::new("rustc")
-            .arg("--print")
-            .arg("sysroot")
-            .current_dir(workspace_root)
-            .output()
-            .ok()?;
-        if !output.status.success() {
-            return None;
-        }
-
-        let sysroot = String::from_utf8(output.stdout).ok()?;
-        let sysroot_root = PathBuf::from(sysroot.trim());
-        if sysroot_root.as_os_str().is_empty() {
-            return None;
-        }
-
+        let sysroot_root = rustc_sysroot()?;
         let library_root = sysroot_root
             .join("lib")
             .join("rustlib")

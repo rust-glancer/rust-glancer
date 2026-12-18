@@ -1,6 +1,6 @@
 mod utils;
 
-use std::{collections::BTreeSet, fs, process::Command};
+use std::{collections::BTreeSet, ffi::OsStr, fs, process::Command};
 
 use expect_test::expect;
 use test_fixture::{CrateFixture, fixture_crate};
@@ -369,6 +369,74 @@ pub struct TokenStream;
         SysrootSources::from_library_root(complete.path("sysroot/library")).is_some(),
         "all modeled crate roots should form a usable sysroot",
     );
+}
+
+#[test]
+fn sysroot_discovery_prefers_valid_rust_src_path_and_falls_back_to_rustc() {
+    let fixture = fixture_crate(
+        r#"
+//- /Cargo.toml
+[package]
+name = "app"
+version = "0.1.0"
+
+//- /override/library/core/src/lib.rs
+pub struct Core;
+//- /override/library/alloc/src/lib.rs
+pub struct Alloc;
+//- /override/library/std/src/lib.rs
+pub struct Std;
+//- /override/library/proc_macro/src/lib.rs
+pub struct TokenStream;
+
+//- /incomplete/library/core/src/lib.rs
+pub struct Core;
+//- /incomplete/library/alloc/src/lib.rs
+pub struct Alloc;
+//- /incomplete/library/std/src/lib.rs
+pub struct Std;
+
+//- /rustc-sysroot/lib/rustlib/src/rust/library/core/src/lib.rs
+pub struct Core;
+//- /rustc-sysroot/lib/rustlib/src/rust/library/alloc/src/lib.rs
+pub struct Alloc;
+//- /rustc-sysroot/lib/rustlib/src/rust/library/std/src/lib.rs
+pub struct Std;
+//- /rustc-sysroot/lib/rustlib/src/rust/library/proc_macro/src/lib.rs
+pub struct TokenStream;
+"#,
+    );
+
+    let override_root = fixture.path("override/library");
+    let incomplete_root = fixture.path("incomplete/library");
+    let missing_root = fixture.path("missing/library");
+    let rustc_sysroot = fixture.path("rustc-sysroot");
+    let expected_override = SysrootSources::from_library_root(&override_root).unwrap();
+    let expected_fallback =
+        SysrootSources::from_library_root(rustc_sysroot.join("lib/rustlib/src/rust/library"))
+            .unwrap();
+
+    // A complete `RUST_SRC_PATH` override wins without invoking the `rustc` fallback.
+    let discovered = SysrootSources::discover_with(Some(override_root.as_os_str()), || {
+        panic!("valid RUST_SRC_PATH should take priority over rustc fallback")
+    });
+    assert_eq!(discovered, Some(expected_override));
+
+    // Empty, missing, or incomplete overrides fall back to `rustc --print sysroot`.
+    for invalid_override in [
+        None,
+        Some(OsStr::new("")),
+        Some(missing_root.as_os_str()),
+        Some(incomplete_root.as_os_str()),
+    ] {
+        let discovered =
+            SysrootSources::discover_with(invalid_override, || Some(rustc_sysroot.clone()));
+        assert_eq!(
+            discovered,
+            Some(expected_fallback.clone()),
+            "override {invalid_override:?} should fall back to rustc sysroot",
+        );
+    }
 }
 
 #[test]
