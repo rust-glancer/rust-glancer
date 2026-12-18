@@ -307,7 +307,7 @@ fn matching_bundles_in_one_source_report_a_conflict() {
     let fixture = layered_registry().with_sources(&[], &["central"]);
     fixture.derive_bundle("central/two", "provider", "Primary");
 
-    let error = format!("{:#}", select_provider(&fixture, []).unwrap_err());
+    let error = format!("{:#}", select_provider(&fixture, []).unwrap_err()).replace('\\', "/");
     for expected in [
         "conflicting expanders for provider::Primary",
         "central/one",

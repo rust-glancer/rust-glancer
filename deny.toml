@@ -15,6 +15,10 @@ allow = [
   "CC0-1.0",
   "Zlib",
 ]
+exceptions = [
+  # pest_meta pulls in psm, which uses this crate only at build time.
+  { crate = "ar_archive_writer", allow = ["Apache-2.0 WITH LLVM-exception"] },
+]
 
 [bans]
 multiple-versions = "warn"

@@ -117,7 +117,7 @@ rustc_type_ir = { package = "ra-ap-rustc_type_ir", version = "=0.166.0", default
 rustc-literal-escaper = "=0.0.7"
 rustc_apfloat = "=0.2.3"
 serde = "1.0.228"
-serde_json = "1.0.149"
+serde_json = "1.0.157"
 sha2 = "0.11"
 smallvec = "1.15.1"
 smol_str = "0.3.2"
