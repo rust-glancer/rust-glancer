@@ -4,7 +4,7 @@ use std::{cell::RefCell, sync::Arc};
 
 use rg_arena::Arena;
 use rg_ir_model::{FileId, PackageSlot, Span};
-use rg_macro_expand::CfgSelect;
+use rg_macro_expand::{CfgSelect, ExpansionOrigin};
 use rg_parse::syntax_edition;
 use rg_syntax::{
     AstNode as _, Parse, TextRange, TextSize,
@@ -12,7 +12,7 @@ use rg_syntax::{
 };
 use rg_text::RustEdition;
 use rg_tt::{
-    Span as TtSpan, TokenOwner,
+    Span as TtSpan,
     syntax_bridge::{ExpansionSpanMap, SpanFactory},
 };
 
@@ -53,7 +53,8 @@ impl FileLowering<'_> {
             expansion: None,
         }
         .collect_items(&mut builder, source_file.items());
-        // TODO: Track source-sensitive attributes when attribute macro expansion is supported.
+        // An expander reads the annotated item from the source snapshot when needed.
+        // A potential macro attribute alone doesn't make the whole file source-sensitive.
         (
             FileTree {
                 file,
@@ -129,10 +130,10 @@ impl FileLowering<'_> {
         }
 
         let source = source.record(range);
-        SpanFactory::new(
+        SpanFactory::declaration(
             builder.package,
             builder.current_file_id.as_raw(),
-            TokenOwner::Declaration(source.owner),
+            source.owner,
             edition,
         )
         .span_for(source.local)
@@ -167,6 +168,8 @@ impl FileLowering<'_> {
         }
         .lower(&item, children, &mut recorder)
         .expect("file lowering retains every item kind");
+        // Expander tokens use the first occurrence as their base.
+        debug_assert_eq!(node.location.local, 0);
         builder.sources.finish_owner(recorder);
         let id = builder.items.alloc(node);
 
@@ -246,6 +249,7 @@ impl FileLowering<'_> {
                 let body_items = expansion.body_items.into_inner();
                 if !body_items.is_empty() {
                     builder.cfg_select_bodies.push(ExpandedItemSyntax {
+                        expansion_origin: ExpansionOrigin::Rust,
                         tokens: Arc::new(arm.payload.clone()),
                         call_site,
                         dollar_crate: None,

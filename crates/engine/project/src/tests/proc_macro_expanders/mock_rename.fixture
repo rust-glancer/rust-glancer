@@ -1,0 +1,37 @@
+//- /Cargo.toml
+[package]
+name = "consumer"
+version = "0.1.0"
+edition = "2024"
+[dependencies]
+mockall_derive = { path = "provider" }
+
+//- /provider/Cargo.toml
+[package]
+name = "mockall_derive"
+version = "0.14.0"
+edition = "2021"
+[lib]
+proc-macro = true
+
+//- /provider/src/lib.rs
+extern crate proc_macro;
+#[proc_macro_attribute]
+pub fn automock(_: proc_macro::TokenStream, _: proc_macro::TokenStream) -> proc_macro::TokenStream { loop {} }
+
+//- /src/lib.rs
+mod mocks;
+
+#[mockall_derive::automock]
+pub trait $lookup$Lookup {
+    fn $item$item(&self, id: u32) -> u32;
+}
+
+fn read(client: &impl $trait_use$Lookup) -> u32 {
+    client.$call$item(1)
+}
+
+//- /src/mocks.rs
+fn configure(mock: &mut crate::$mock$MockLookup) {
+    mock.$expect$expect_item().return_const(42u32);
+}

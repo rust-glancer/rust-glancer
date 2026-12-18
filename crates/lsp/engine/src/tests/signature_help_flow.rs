@@ -92,7 +92,12 @@ fn unfinished_method(client: Client) {
         ("explicit_self", method, 0, "&self"),
         ("inferred_receiver", method, 1, "retry: bool"),
         ("after_comma", method, 1, "retry: bool"),
-        ("variadic", "fn print(count: u8, ...)", 1, "..."),
+        (
+            "variadic",
+            "unsafe extern \"C\" fn print(count: u8, ...)",
+            1,
+            "...",
+        ),
         ("pointer", "fn(u8, bool) -> u16", 0, "u8"),
         ("closure", "|u8, _| -> _", 1, "_"),
         ("tuple_struct", "Pair(u8, bool) -> Pair<u8>", 1, "bool"),

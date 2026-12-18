@@ -1,0 +1,26 @@
+//- /Cargo.toml
+[package]
+name = "consumer"
+version = "0.1.0"
+edition = "2024"
+[dependencies]
+time-macros = { path = "provider", features = ["serde", "formatting", "parsing"] }
+//- /provider/Cargo.toml
+[package]
+name = "time-macros"
+version = "0.2.32"
+edition = "2024"
+[lib]
+proc-macro = true
+[features]
+serde = []
+formatting = []
+parsing = []
+//- /provider/src/lib.rs
+extern crate proc_macro;
+#[proc_macro]
+pub fn serde_format_description(_: proc_macro::TokenStream) -> proc_macro::TokenStream { loop {} }
+//- /src/lib.rs
+const $decl$FORMAT: &str = "[year]";
+time_macros::serde_format_description!(my_date, Date, $read$FORMAT);
+fn call() { let _ = my_date::$generated$serialize; }

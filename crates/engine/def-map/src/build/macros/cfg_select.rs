@@ -6,7 +6,7 @@
 
 use rg_cfg_eval::CfgEvaluator;
 use rg_item_tree::{BuiltinMacroItem, CfgSelectArmPayload, ItemTreeId};
-use rg_macro_runtime::{CfgSelect, ExpansionParseKind, ExpansionSyntax};
+use rg_macro_runtime::{CfgSelect, ExpansionOrigin, ExpansionParseKind, ExpansionSyntax};
 use rg_tt::TopSubtree;
 
 pub(super) enum SelectedCfgArm<'a> {
@@ -21,6 +21,7 @@ impl<'a> SelectedCfgArm<'a> {
         builtin: Option<&'a BuiltinMacroItem>,
         args: &TopSubtree,
         cfg: CfgEvaluator<'_>,
+        origin: ExpansionOrigin,
     ) -> Option<Self> {
         if let Some(BuiltinMacroItem::CfgSelect { arms }) = builtin {
             let arm = arms
@@ -36,9 +37,8 @@ impl<'a> SelectedCfgArm<'a> {
             .arms()
             .iter()
             .find(|arm| cfg.is_predicate_enabled(&arm.predicate))?;
-        Some(Self::Generated(ExpansionSyntax::from_token_tree(
-            arm.payload.clone(),
-            ExpansionParseKind::Items,
-        )))
+        origin
+            .parse(arm.payload.clone(), ExpansionParseKind::Items)
+            .map(Self::Generated)
     }
 }

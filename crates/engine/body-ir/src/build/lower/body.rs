@@ -2,8 +2,9 @@
 
 use rg_cfg_eval::CfgEvaluator;
 use rg_def_map::{
-    BodyMacroCallOrigin, BodyMacroExprExpansion, CopiedArgumentFragments, ExpandedBodyMacro,
-    GeneratedBodySyntax, MacroCopyRef, MacroExpansionRef,
+    AttributeExpression, BodyMacroCallOrigin, BodyMacroExpansionOutcome, BodyMacroExprExpansion,
+    CopiedArgumentFragments, ExpandedBodyMacro, FunctionAttributeInputs, GeneratedBodySyntax,
+    MacroCopyRef, MacroExpansionRef,
 };
 use rg_ir_model::{CrateRef, ExprId, LocalDefRef, ModuleRef, ScopeId, SourceId, Span};
 use rg_item_tree::{RecordSource, SourceRole};
@@ -61,11 +62,25 @@ impl<'a> BodyLowering<'a> {
         mut self,
         function: ast::Fn,
         body: ast::BlockExpr,
+        attribute_inputs: FunctionAttributeInputs,
     ) -> LoweredBodyData {
+        self.builder
+            .sources
+            .macro_notes
+            .extend(attribute_inputs.notes);
         // Parameters live in the function's outer lexical scope. The body block gets a child scope
         // so locals do not appear before the function boundary.
         let param_scope = self.builder.alloc_scope(None);
         let function_params = self.lower_params(function.param_list(), param_scope);
+        // Lower reads before entering the body block so a later local cannot shadow a
+        // parameter in #[instrument(fields(value = %value.name()))].
+        for AttributeExpression {
+            source,
+            syntax: read,
+        } in attribute_inputs.expressions
+        {
+            self.lower_macro_read(source, read, param_scope);
+        }
         let root_expr = self.lower_block_expr(body, param_scope);
 
         self.builder.finish(
@@ -113,7 +128,7 @@ impl BodyLowering<'_> {
     ) -> ExprId {
         // Expressions can need a whole written range, for example a copied call whose
         // argument positions are shown in the editor. Name locations still use their own IDs.
-        let source = self.expression_source(syntax);
+        let source = self.fragment_source(syntax);
         let source = self.builder.sources.record(source);
         self.alloc_expr_at(source, scope, kind)
     }
@@ -143,7 +158,7 @@ impl BodyLowering<'_> {
                 .expanded
                 .source_for_exact_syntax(context.source, syntax)
             {
-                return BodySource::macro_argument(context.source.file_id, span);
+                return context.argument_source(span);
             }
             return BodySource::macro_generated(context.source.file_id, context.source.span);
         }
@@ -151,11 +166,12 @@ impl BodyLowering<'_> {
         source_for(self.body_source.file_id, syntax)
     }
 
-    pub(super) fn expression_source(&self, syntax: &SyntaxNode) -> BodySource {
+    /// Map a contiguous written fragment, such as a whole copied `helper!(value)` call.
+    pub(super) fn fragment_source(&self, syntax: &SyntaxNode) -> BodySource {
         if let Some(context) = &self.generated_context
             && let Some(span) = context.fragments.span(syntax)
         {
-            return BodySource::macro_argument(context.source.file_id, span);
+            return context.argument_source(span);
         }
         self.source(syntax)
     }
@@ -180,20 +196,23 @@ impl BodyLowering<'_> {
         let context = self.generated_context.as_ref();
         let map = |range, role| match context {
             Some(context) => {
-                if matches!(role, SourceRole::Syntax)
-                    && let Some((span, token)) =
+                if matches!(role, SourceRole::Syntax) {
+                    if let Some((span, token)) =
                         context.expanded.argument_source(context.source, range)
-                {
-                    // For `"{user}"`, the written range covers `user` and the copy ID
-                    // tracks the whole literal that carried it into this expansion.
-                    let copy = context.invocation.map(|expansion| MacroCopyRef {
-                        expansion,
-                        token: token.start().into(),
-                    });
-                    return (
-                        BodySource::macro_argument(context.source.file_id, span),
-                        copy,
-                    );
+                    {
+                        // For `"{user}"`, the written range covers `user` and the copy ID
+                        // tracks the whole literal that carried it into this expansion.
+                        let copy = context.invocation.map(|expansion| MacroCopyRef {
+                            expansion,
+                            token: token.start().into(),
+                        });
+                        return (context.argument_source(span), copy);
+                    }
+                    // Completion after `settings::` needs the end of the path,
+                    // including its separator. No one token owns the whole range.
+                    if let Some(span) = context.fragments.span_for_range(range) {
+                        return (context.argument_source(span), None);
+                    }
                 }
                 (
                     BodySource::macro_generated(context.source.file_id, context.source.span),
@@ -254,7 +273,8 @@ impl BodyLowering<'_> {
         let previous = self.generated_context.take();
         // Exact locations can survive parser recovery or an incomplete parent expansion.
         // Keep those locations for navigation and leave copy coverage unknown.
-        let invocation = if !expanded_context.has_parse_errors()
+        let invocation = if !expanded_context.expansion_origin().is_from_proc_expander()
+            && !expanded_context.has_parse_errors()
             && previous
                 .as_ref()
                 .is_none_or(|context| context.invocation.is_some())
@@ -292,6 +312,11 @@ impl BodyLowering<'_> {
     }
 
     pub(super) fn set_expansion(&mut self, task: &GeneratedBodyTask) {
+        self.builder.sources.macro_input_span = task
+            .body
+            .expansion
+            .macro_input_span()
+            .filter(|span| *span != task.body.source.span);
         let fragments = CopiedArgumentFragments::new(
             &task.body.expansion,
             &task.body.syntax,
@@ -325,7 +350,7 @@ impl BodyLowering<'_> {
                     ),
                     invocation: context.invocation,
                 }),
-                depth: self.macro_expansion.expansion_depth(),
+                expansion_state: self.macro_expansion.expansion_state(),
             },
         );
     }
@@ -335,7 +360,7 @@ impl BodyLowering<'_> {
     /// A nested invocation copied from an argument is still user-written syntax, while helper
     /// invocations introduced by the template stay hidden. Keep the definition selected by
     /// expansion so source queries use the same macro as lowering.
-    pub(super) fn record_source_macro_call(
+    fn record_source_macro_call(
         &mut self,
         call_source: BodySource,
         call: &ast::MacroCall,
@@ -372,6 +397,50 @@ impl BodyLowering<'_> {
         });
     }
 
+    /// Give a captured input its own expression root in the written scope.
+    fn lower_macro_read(
+        &mut self,
+        source: BodySource,
+        read: ExpandedBodyMacro<ast::Expr>,
+        scope: ScopeId,
+    ) {
+        let expr =
+            self.with_expanded_macro(source, read, |this, syntax| this.lower_expr(syntax, scope));
+        self.builder.macros.reads.push(expr);
+    }
+
+    /// Lower just the type of the value. Keep the expansion's source map active so
+    /// a copied type in `make_row!(crate::Row)` can still navigate to `Row`.
+    pub(super) fn lower_opaque_macro_result(
+        &mut self,
+        source: BodySource,
+        ty: ExpandedBodyMacro<ast::Type>,
+        scope: ScopeId,
+    ) -> ExprId {
+        let ty = self.with_expanded_macro(source, ty, |this, syntax| {
+            this.lower_type_ref(syntax, scope)
+        });
+        let source = self.builder.sources.record(source);
+        self.alloc_expr_at(source, scope, ExprKind::Opaque { ty })
+    }
+
+    /// Record the source-side results of expansion before lowering any generated Rust.
+    pub(super) fn record_macro_outcome<T>(
+        &mut self,
+        source: BodySource,
+        call: &ast::MacroCall,
+        origin: BodyMacroCallOrigin,
+        scope: ScopeId,
+        outcome: BodyMacroExpansionOutcome<T>,
+    ) -> Option<T> {
+        self.builder.sources.macro_notes.extend(outcome.notes);
+        self.record_source_macro_call(source, call, origin, outcome.definition);
+        for read in outcome.reads {
+            self.lower_macro_read(source, read, scope);
+        }
+        outcome.expansion
+    }
+
     /// Resolve an expression-position macro call from its original source location.
     ///
     /// Example: `let value = make_expr!(input);` expands to syntax and is lowered in the current
@@ -396,10 +465,10 @@ impl BodyLowering<'_> {
             .expand_expr_call(module, call_source, origin.clone(), call)
             .ok()
             .flatten()?;
-        self.record_source_macro_call(call_source, call, origin, outcome.definition);
-        let expansion = outcome.expansion?;
-
-        match expansion {
+        match self.record_macro_outcome(call_source, call, origin, scope, outcome)? {
+            BodyMacroExprExpansion::Opaque(ty) => {
+                Some(self.lower_opaque_macro_result(call_source, ty, scope))
+            }
             BodyMacroExprExpansion::Expanded(expanded) => {
                 // The macro call remains the fallback range for generated syntax. Leaf syntax that
                 // the expansion span map can trace back to invocation input gets a narrower source
@@ -442,4 +511,14 @@ struct GeneratedBodyMacroContext {
     expanded: ExpandedBodyMacro<SyntaxNode>,
     invocation: Option<MacroExpansionRef>,
     fragments: CopiedArgumentFragments,
+}
+
+impl GeneratedBodyMacroContext {
+    fn argument_source(&self, span: Span) -> BodySource {
+        BodySource::macro_argument(
+            self.source.file_id,
+            span,
+            self.expanded.expansion_origin().is_from_proc_expander(),
+        )
+    }
 }

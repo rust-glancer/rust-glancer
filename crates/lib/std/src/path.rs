@@ -1,6 +1,7 @@
 //! Filesystem paths whose spelling is suitable for identity comparisons.
 
 use std::{
+    borrow::Borrow,
     ffi::OsString,
     io,
     path::{Component, Display, Path, PathBuf},
@@ -122,6 +123,12 @@ impl NormalizedPathBuf {
 
 impl AsRef<Path> for NormalizedPathBuf {
     fn as_ref(&self) -> &Path {
+        self.as_path()
+    }
+}
+
+impl Borrow<Path> for NormalizedPathBuf {
+    fn borrow(&self) -> &Path {
         self.as_path()
     }
 }

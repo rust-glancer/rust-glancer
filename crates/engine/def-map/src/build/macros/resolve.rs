@@ -3,8 +3,14 @@
 //! Macro resolution mostly reuses normal path resolution, but single-segment calls need direct
 //! macro-namespace lookup so locally imported macros can shadow builtin names.
 
+use std::sync::Arc;
+
 use anyhow::Result;
 use rg_ir_model::{CrateRef, DefId, DefMapRef, LocalDefRef, ModuleId, ModuleRef, Path};
+use rg_item_tree::BuiltinMacroKind;
+use rg_macro_runtime::DeclarativeMacroDefinition;
+use rg_proc_macro_expander::ExpanderDefinition;
+use rg_source::QueryContext;
 use rg_text::Name;
 
 use super::{ItemOrder, MacroScopeData};
@@ -17,6 +23,46 @@ pub(super) struct ResolvedMacroDefinition<'a> {
     pub(super) definition: MacroDefinitionView<'a>,
     pub(super) order: Option<&'a ItemOrder>,
     pub(super) direct_only: bool,
+}
+
+impl<'a> ResolvedMacroDefinition<'a> {
+    /// Once lookup has selected a definition, decide what it can expand in item position.
+    /// A proc macro without a registry rule stays visible even though it produces no items.
+    pub(super) fn callee(&self, db: &QueryContext<'_>) -> Result<ItemMacroCallee<'a>> {
+        let callee = match self.definition.data.builtin {
+            Some(BuiltinMacroKind::Include) => ItemMacroCallee::Include,
+            Some(BuiltinMacroKind::CfgSelect) => ItemMacroCallee::CfgSelect,
+            Some(
+                BuiltinMacroKind::Expr(_)
+                | BuiltinMacroKind::Derive(_)
+                | BuiltinMacroKind::IgnoredByDefMap
+                | BuiltinMacroKind::Unsupported,
+            ) => ItemMacroCallee::NoItemExpansion,
+            None => match self.definition.declarative_definition() {
+                Some(definition) => ItemMacroCallee::Declarative(definition),
+                None => self.definition.expander_definition(db)?.map_or(
+                    ItemMacroCallee::NoItemExpansion,
+                    ItemMacroCallee::ProcExpander,
+                ),
+            },
+        };
+        Ok(callee)
+    }
+}
+
+/// The expansion paths supported for a bang call in a module, trait, or impl.
+pub(super) enum ItemMacroCallee<'a> {
+    Include,
+    CfgSelect,
+    Declarative(DeclarativeMacroDefinition<'a>),
+    ProcExpander(Arc<ExpanderDefinition>),
+    NoItemExpansion,
+}
+
+impl ItemMacroCallee<'_> {
+    pub(super) fn can_expand_items(&self) -> bool {
+        !matches!(self, Self::NoItemExpansion)
+    }
 }
 
 /// Applies item-shaped macro lookup rules on top of ordinary path resolution.
@@ -73,8 +119,18 @@ where
     ) -> Result<Option<ResolvedMacroDefinition<'a>>> {
         // Textual `macro_rules!` scope shadows ordinary macro bindings. This covers the
         // source-order behavior that cannot be represented by a normal module-scope map.
-        if let Some(resolved) = self.resolve_textual_macro_rules(module, order, name)? {
-            return Ok(Some(resolved));
+        if let Some(local_def) = self
+            .scopes
+            .textual_macro_scopes
+            .resolve(module, name, order)
+        {
+            let def = DefId::Local(LocalDefRef {
+                origin: DefMapRef::Crate(self.crate_ref),
+                local_def,
+            });
+            if let Some(resolved) = self.macro_record_for_def(def, true)? {
+                return Ok(Some(resolved));
+            }
         }
 
         if let Some(resolved) = self.resolve_scope_macro(module, order, name)? {
@@ -108,55 +164,6 @@ where
         }
 
         self.resolve_scope_macro_binding(module, order, bindings.standard_prelude)
-    }
-
-    /// Searches retained textual `macro_rules!` scopes for the definition visible at this call.
-    fn resolve_textual_macro_rules(
-        &self,
-        module: ModuleId,
-        order: &ItemOrder,
-        name: &Name,
-    ) -> Result<Option<ResolvedMacroDefinition<'a>>> {
-        let mut module = module;
-        let mut boundary = order;
-
-        loop {
-            // In the current module, use the latest declaration that appears before the call. When
-            // we climb to a parent, `boundary` becomes the child module declaration instead.
-            if let Some(local_def) = self
-                .scopes
-                .textual_macro_scopes
-                .latest_before(module, name, boundary)
-            {
-                return self.macro_record_for_def(
-                    DefId::Local(LocalDefRef {
-                        origin: DefMapRef::Crate(self.crate_ref),
-                        local_def,
-                    }),
-                    true,
-                );
-            }
-
-            // A parent module contributes only declarations that appeared before the child module
-            // was declared, matching the textual file view used by `macro_rules!`.
-            let Some(parent) = self.env.parent_module(ModuleRef {
-                origin: DefMapRef::Crate(self.crate_ref),
-                module,
-            })?
-            else {
-                return Ok(None);
-            };
-            let Some(parent_boundary) = self
-                .scopes
-                .textual_macro_scopes
-                .module_declaration_order(module)
-            else {
-                return Ok(None);
-            };
-
-            boundary = parent_boundary;
-            module = parent.module;
-        }
     }
 
     /// Consults legacy `#[macro_use] extern crate` imports after ordinary unqualified lookup fails.

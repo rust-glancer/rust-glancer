@@ -151,6 +151,19 @@ pub(crate) mod entry {
             m.complete(p, ERROR);
         }
 
+        pub(crate) fn pattern_type_args(p: &mut Parser<'_>) {
+            let m = p.start();
+            types::pattern_type_args(p);
+            if p.at(EOF) {
+                m.complete(p, PATTERN_TYPE);
+            } else {
+                while !p.at(EOF) {
+                    p.bump_any();
+                }
+                m.complete(p, ERROR);
+            }
+        }
+
         pub(crate) fn expr(p: &mut Parser<'_>) {
             let m = p.start();
             expressions::expr(p);

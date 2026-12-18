@@ -6,7 +6,9 @@ use rg_lsp_proto::{
 };
 #[cfg(test)]
 use rg_workspace::SysrootSources;
-use rg_workspace::{CargoMetadataConfig, WorkspaceLoweringConfig};
+use rg_workspace::{
+    CargoMetadataConfig, ProcMacroConfig, ProcMacroDisable, WorkspaceLoweringConfig,
+};
 
 /// Project settings after client-facing enum and option shapes have been removed.
 #[derive(Debug, Clone)]
@@ -33,7 +35,23 @@ impl From<AnalysisConfig> for ProjectConfiguration {
         .custom_features(config.cargo_metadata_config.features().iter().cloned());
         let workspace_lowering_config = WorkspaceLoweringConfig::default()
             .cfg_test(config.cfg.test)
-            .custom_cfg_atoms(config.cfg.atoms);
+            .custom_cfg_atoms(config.cfg.atoms)
+            .proc_macros(ProcMacroConfig {
+                bundles: config.proc_macros.bundles,
+                registries: config.proc_macros.registries,
+                disable: config.proc_macros.disable.map(|rules| {
+                    rules
+                        .into_iter()
+                        .map(|rule| ProcMacroDisable {
+                            package: rule.package,
+                            source: rule.source,
+                            version: rule.version,
+                            kind: rule.kind,
+                            export: rule.export,
+                        })
+                        .collect()
+                }),
+            });
 
         Self {
             cargo_metadata_config,

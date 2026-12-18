@@ -6,60 +6,22 @@
 //! The cursor must be on a key or in free field-list space. `User { name: val$0 }` is deliberately
 //! rejected so ordinary value completion can handle the field value.
 
-use rg_body_ir::{
-    BodyPath, BodyReader, BodyView, ExprKind, PatData, PatKind, RecordExprField, RecordPatField,
-};
-use rg_ir_model::{BodyRef, CrateRef, FieldKey, FileId, ScopeId, Span};
+use rg_body_ir::{BodyPath, BodyView, ExprKind, PatData, PatKind, RecordExprField, RecordPatField};
+use rg_ir_model::{BodyRef, FieldKey, ScopeId, Span};
 use rg_source::ReadError;
 
-use super::{RecordFieldCompletionSite, sites::BodyScanSites};
+use super::{BodyCompletionScanner, RecordFieldCompletionSite, sites::BodyScanSites};
 use crate::source::scan::NarrowestSourceSite;
 
-/// Finds the record field-list site that belongs to a completion offset.
-///
-/// Besides the owner path and replacement span, the result retains already-written keys. Candidate
-/// generation uses them to avoid suggesting the same field twice:
-///
-/// ```text
-/// User { name, em$0 }
-///        ^^^^ exclude `name` from the candidates for `em`
-/// ```
-pub(crate) struct RecordFieldCompletionSiteScanner<'txn, 'db> {
-    body_ir: &'txn BodyReader<'db>,
-    crate_ref: CrateRef,
-    file_id: FileId,
-    offset: u32,
-}
-
-impl<'txn, 'db> RecordFieldCompletionSiteScanner<'txn, 'db> {
-    pub(crate) fn new(
-        body_ir: &'txn BodyReader<'db>,
-        crate_ref: CrateRef,
-        file_id: FileId,
-        offset: u32,
-    ) -> Self {
-        Self {
-            body_ir,
-            crate_ref,
-            file_id,
-            offset,
-        }
-    }
-
-    /// Returns the smallest record field list that accepts completion here.
+impl BodyCompletionScanner<'_, '_> {
+    /// Returns the smallest field list at the cursor. In `User { name, em$0 }`,
+    /// keep `name` so completion can leave it out of the suggestions.
     pub(crate) fn site_at_record_field(
         &self,
     ) -> Result<Option<RecordFieldCompletionSite>, ReadError> {
         let mut best = NarrowestSourceSite::new();
 
-        for (body_ref, body) in
-            self.body_ir
-                .bodies_at(self.crate_ref, self.file_id, self.offset, None)?
-        {
-            if !body.source().span.touches(self.offset) {
-                continue;
-            }
-
+        for (body_ref, body) in self.bodies(None)? {
             self.scan_record_exprs(body_ref, body, &mut best);
             self.scan_record_pats(body_ref, body, &mut best);
         }
@@ -75,7 +37,7 @@ impl<'txn, 'db> RecordFieldCompletionSiteScanner<'txn, 'db> {
         best: &mut NarrowestSourceSite<RecordFieldCompletionSite>,
     ) {
         for expr in body.exprs().iter() {
-            if !body.source_at(expr.source).is_written_in_file(self.file_id) {
+            if !body.source_at(expr.source).is_exact_in_file(self.file_id) {
                 continue;
             }
             let ExprKind::Record {
@@ -111,14 +73,14 @@ impl<'txn, 'db> RecordFieldCompletionSiteScanner<'txn, 'db> {
         body: BodyView<'_>,
         best: &mut NarrowestSourceSite<RecordFieldCompletionSite>,
     ) {
-        let sites = BodyScanSites::written(body);
+        let sites = BodyScanSites::exact(body);
         sites.walk_pats(Some(self.file_id), Some(self.offset), |site| {
-            self.scan_pat_data(body_ref, body, site.scope, site.data, best);
+            self.scan_record_pat_data(body_ref, body, site.scope, site.data, best);
         });
     }
 
     /// Visits record field lists directly owned by one pattern node.
-    fn scan_pat_data(
+    fn scan_record_pat_data(
         &self,
         body_ref: BodyRef,
         body: BodyView<'_>,

@@ -35,6 +35,63 @@ make_hidden!();
 }
 
 #[test]
+fn macro_use_follows_definitions_generated_in_nested_modules() {
+    let project = utils::DefMapFixtureDb::build(
+        r#"
+//- /src/lib.rs crate:nested_macro_use
+mod before { make!(); }
+
+#[macro_use]
+mod outer {
+    #[macro_use]
+    mod inner {
+        macro_rules! define {
+            () => { macro_rules! make { () => { pub struct Generated; }; } };
+        }
+        define!();
+    }
+}
+
+make!();
+pub use before::Generated as TooEarly;
+"#,
+    );
+    let target = project.lib("nested_macro_use");
+    target
+        .entry("Generated")
+        .assert_type_exists("the generated definition passes through both macro_use modules");
+    target
+        .entry("TooEarly")
+        .assert_missing("the import starts at the outer module declaration");
+}
+
+#[test]
+fn macro_use_competes_with_local_definitions_at_the_module_declaration() {
+    let project = utils::DefMapFixtureDb::build(
+        r#"
+//- /src/lib.rs crate:macro_use_order
+macro_rules! make { (before) => { pub struct Before; }; }
+make!(before);
+
+#[macro_use]
+mod macros {
+    macro_rules! make { (inside) => { pub struct Imported; }; }
+}
+make!(inside);
+
+macro_rules! make { (after) => { pub struct After; }; }
+make!(after);
+"#,
+    );
+    let target = project.lib("macro_use_order");
+    for name in ["Before", "Imported", "After"] {
+        target
+            .entry(name)
+            .assert_type_exists("each call should see the latest preceding definition");
+    }
+}
+
+#[test]
 fn macro_use_extern_crate_imports_exported_root_macros() {
     let project = utils::DefMapFixtureDb::build(
         r#"

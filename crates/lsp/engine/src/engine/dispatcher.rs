@@ -13,7 +13,7 @@ use std::{
     time::Duration,
 };
 
-use rg_lsp_proto::InlayHintsConfig;
+use rg_lsp_proto::{InlayHintsConfig, ServiceNotification};
 
 use crate::{
     engine::{
@@ -23,6 +23,7 @@ use crate::{
         query::{QueryContext, QueryRunner},
     },
     memory::MemoryControl,
+    service::ServiceNotificationsSink,
 };
 
 /// Owns the engine lane and routes each command to its narrower subsystem.
@@ -58,7 +59,11 @@ impl EngineDispatcher {
     ///
     /// Lifecycle commands mutate the coordinator directly. Analysis commands are wrapped in a
     /// `QueryContext`, then delegated to the shared query lifecycle before their response is sent.
-    pub(super) fn run(mut self, receiver: Receiver<QueuedEngineCommand>) {
+    pub(super) fn run(
+        mut self,
+        receiver: Receiver<QueuedEngineCommand>,
+        notifications: ServiceNotificationsSink,
+    ) {
         tracing::debug!("LSP engine dispatcher started");
 
         // Requests in a burst can reuse results waiting for disk. Once the queue goes quiet,
@@ -481,6 +486,13 @@ impl EngineDispatcher {
                     let _ = respond_to.send(Ok(()));
                     return;
                 }
+            }
+
+            // A query can be the first operation to read a file used in a function body.
+            // Flush after every command, including queries whose caller cancelled them.
+            let files = self.project.take_observed_files();
+            if !files.is_empty() {
+                notifications.send(ServiceNotification::WatchFiles(files));
             }
         }
 

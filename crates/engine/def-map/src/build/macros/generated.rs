@@ -13,7 +13,10 @@ use rg_macro_runtime::ExpansionSyntax;
 use rg_parse::ModuleFileContext;
 use rg_tt::Span as TtSpan;
 
-use super::{ItemOrder, MacroCallOrigin, generated_tree::GeneratedSourceLowering};
+use super::{
+    ItemMacroExpansionId, ItemMacroInvocation, ItemOrder, MacroCallOrigin, MacroCallSite,
+    generated_tree::GeneratedSourceLowering,
+};
 use crate::{
     ItemSource, MacroSourceFileRequest,
     build::{
@@ -34,14 +37,34 @@ pub(crate) struct GeneratedOrigin {
     pub(crate) source: ItemTreeRef,
     pub(crate) file_id: FileId,
     pub(crate) call_site: TtSpan,
+    pub(crate) macro_input_span: Option<TtSpan>,
     pub(crate) forwarding: Option<ForwardedMacroInputs>,
     pub(crate) order: ItemOrder,
     pub(crate) dollar_crate: Option<CrateRef>,
-    pub(crate) parent_call: usize,
+    pub(crate) parent_call: ItemMacroExpansionId,
     pub(crate) module_file_context: Arc<ModuleFileContext>,
 }
 
 impl GeneratedOrigin {
+    pub(crate) fn for_call(
+        parent_call: ItemMacroExpansionId,
+        call: &MacroCallSite,
+        dollar_crate: Option<CrateRef>,
+    ) -> Self {
+        Self {
+            module: call.module,
+            source: call.source,
+            file_id: call.file_id,
+            call_site: call.call_site,
+            macro_input_span: None,
+            forwarding: call.forwarding.clone(),
+            order: call.order.clone(),
+            dollar_crate,
+            parent_call,
+            module_file_context: Arc::clone(&call.module_file_context),
+        }
+    }
+
     /// Lower one parsed expansion into transient item data, then collect it like written items.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn collect_syntax(
@@ -55,6 +78,14 @@ impl GeneratedOrigin {
         let timer = metric::TIMING_PARSE_GENERATED_SOURCES.start_timer();
         // Collection needs parsed declarations. Extra checks on literals and function bodies
         // belong to diagnostics; they should not reject the expansion's declarations.
+        let expansion_origin = expansion.origin;
+        if !state.expander_budget.charge_output(
+            &state.macro_expansions,
+            self.parent_call,
+            &expansion,
+        ) {
+            return Ok(false);
+        }
         let errors = expansion.parse.parse_errors();
         timer.finish();
         if !errors.is_empty() {
@@ -69,13 +100,19 @@ impl GeneratedOrigin {
             self.source,
             self.file_id,
             self.call_site,
+            self.macro_input_span,
             self.dollar_crate,
             expansion,
             self.forwarding.as_ref(),
+            state.expander_items.may_have_expanders,
         )
         .context("lower macro expansion declarations")?;
         let source = state.generated_items.alloc_source(source);
-        state.macro_directives[self.parent_call].has_copy_coverage = true;
+        if let ItemMacroInvocation::Bang(call) =
+            &mut state.macro_expansions[self.parent_call].invocation
+        {
+            call.has_copy_coverage = !expansion_origin.is_from_proc_expander();
+        }
         let timer = metric::TIMING_COLLECT_GENERATED_ITEMS.start_timer();
         let result = DeclarationCollector::new(
             state,

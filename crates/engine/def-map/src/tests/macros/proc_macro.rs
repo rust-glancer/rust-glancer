@@ -121,6 +121,63 @@ fn proc_macro_target_exports_only_direct_proc_macros() {
 }
 
 #[test]
+fn resolves_only_active_conditional_proc_macro_exports() {
+    utils::check_project_path_resolution(
+        r#"
+//- /macros/src/lib.rs crate:fixture_macros root:macros kind:proc-macro features:enabled cfg:feature=enabled
+extern crate proc_macro;
+use proc_macro::TokenStream;
+
+#[cfg_attr(any(), cfg_attr(all(), cfg(any())))]
+#[cfg_attr(all(), proc_macro)]
+pub fn emit(input: TokenStream) -> TokenStream { input }
+
+#[cfg_attr(any(), proc_macro)]
+fn inactive_emit(input: TokenStream) -> TokenStream { input }
+
+#[cfg_attr(all(), cfg_attr(all(), cfg(any()), proc_macro))]
+pub fn gated_emit(input: TokenStream) -> TokenStream { input }
+
+#[cfg_attr(all(), proc_macro_attribute)]
+pub fn trace(_attr: TokenStream, item: TokenStream) -> TokenStream { item }
+
+#[cfg_attr(any(), proc_macro_attribute)]
+fn inactive_trace(_attr: TokenStream, item: TokenStream) -> TokenStream { item }
+
+#[cfg_attr(not(test), cfg_attr(feature = "enabled", proc_macro_derive(Active, attributes(active_helper))))]
+#[cfg_attr(all(), cfg_attr(any(), proc_macro_derive(Inactive)))]
+#[cfg_attr(any(), cfg_attr(all(), proc_macro_derive(InactiveOuter)))]
+pub fn derive_impl(_item: TokenStream) -> TokenStream { TokenStream::new() }
+
+//- /app/src/lib.rs crate:app root:app deps:fixture_macros
+use fixture_macros::{Active as Configure, emit, trace};
+"#,
+        &[
+            PathResolutionQuery::lib("app", "crate", "Configure").macros(),
+            PathResolutionQuery::lib("app", "crate", "emit").macros(),
+            PathResolutionQuery::lib("app", "crate", "trace").macros(),
+            PathResolutionQuery::lib("app", "crate", "fixture_macros::Inactive").macros(),
+            PathResolutionQuery::lib("app", "crate", "fixture_macros::InactiveOuter").macros(),
+            PathResolutionQuery::lib("app", "crate", "fixture_macros::inactive_emit").macros(),
+            PathResolutionQuery::lib("app", "crate", "fixture_macros::gated_emit").macros(),
+            PathResolutionQuery::lib("app", "crate", "fixture_macros::inactive_trace").macros(),
+            PathResolutionQuery::proc_macro("fixture_macros", "crate", "inactive_emit").values(),
+        ],
+        expect![[r#"
+            app [lib] crate resolves Configure [macros] -> macro_definition fixture_macros[proc-macro]::crate::Active
+            app [lib] crate resolves emit [macros] -> macro_definition fixture_macros[proc-macro]::crate::emit
+            app [lib] crate resolves trace [macros] -> macro_definition fixture_macros[proc-macro]::crate::trace
+            app [lib] crate resolves fixture_macros::Inactive [macros] -> <none> (unresolved at segment #1)
+            app [lib] crate resolves fixture_macros::InactiveOuter [macros] -> <none> (unresolved at segment #1)
+            app [lib] crate resolves fixture_macros::inactive_emit [macros] -> <none> (unresolved at segment #1)
+            app [lib] crate resolves fixture_macros::gated_emit [macros] -> <none> (unresolved at segment #1)
+            app [lib] crate resolves fixture_macros::inactive_trace [macros] -> <none> (unresolved at segment #1)
+            fixture_macros [proc-macro] crate resolves inactive_emit [values] -> fn fixture_macros[proc-macro]::crate::inactive_emit
+        "#]],
+    );
+}
+
+#[test]
 fn registers_proc_macros_from_written_included_and_generated_functions() {
     let declarations = r#"
 #[proc_macro]

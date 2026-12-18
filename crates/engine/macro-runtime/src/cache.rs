@@ -14,10 +14,10 @@ use std::{
 };
 
 use rg_ir_model::LocalDefRef;
-use rg_macro_expand::{DeclarativeMacro, ExpansionParseKind, ExpansionSyntax};
+use rg_macro_expand::{DeclarativeMacro, ExpansionOrigin, ExpansionParseKind, ExpansionSyntax};
 use rg_tt::{Span as TtSpan, TopSubtree};
 
-use super::{DeclarativeMacroDefinition, executor::MacroExpansionWork};
+use super::{DeclarativeMacroDefinition, MacroExpansionRequest, executor::MacroExpansionWork};
 
 /// Per-build cache for compiled macro definitions and expanded syntax.
 #[derive(Default)]
@@ -88,14 +88,20 @@ impl MacroExpansionCache {
     /// Returns a cached expansion result or packages new expansion work for the worker pool.
     pub(crate) fn prepare_expansion(
         &mut self,
-        def_ref: LocalDefRef,
+        request: MacroExpansionRequest<'_>,
         macro_: Arc<DeclarativeMacro>,
-        path_text: &str,
-        args: &TopSubtree,
-        call_site: TtSpan,
-        parse_kind: ExpansionParseKind,
     ) -> CachedMacroExpansionPreparation {
+        let MacroExpansionRequest {
+            expansion_origin,
+            def_ref,
+            path_text,
+            args,
+            call_site,
+            parse_kind,
+            ..
+        } = request;
         let key = MacroExpansionCacheKey {
+            expansion_origin,
             def_ref,
             args: args.clone(),
             call_site,
@@ -152,6 +158,7 @@ pub enum MacroCompileRecord {
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct MacroExpansionCacheKey {
+    pub(crate) expansion_origin: ExpansionOrigin,
     pub(crate) def_ref: LocalDefRef,
     pub(crate) args: TopSubtree,
     pub(crate) call_site: TtSpan,

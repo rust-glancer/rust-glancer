@@ -18,15 +18,14 @@
 use rg_body_ir::{BodyOwner, BodyView};
 use rg_def_map::ItemSourceKind;
 use rg_ir_model::{
-    BodyRef, CrateRef, DefMapRef, ExprId, FileId, SemanticItemRef, SourceLocationKind,
-    identity::DeclarationRef,
+    BodyRef, CrateRef, DefMapRef, ExprId, FileId, SemanticItemRef, identity::DeclarationRef,
 };
 use rg_item_tree::SourceLocations;
-use rg_semantic_ir::SemanticItemSource as _;
+use rg_semantic_ir::{SemanticItemSource as _, SourceSelection};
 use rg_source::ReadError;
 
 use super::{
-    BodySourceCandidate, RecordFieldKeySurface,
+    BodySourceCandidate, IndexedSourceSurface,
     declarations::BodyDeclarationScanner,
     paths::{BodyPathSourceScanner, TypePathSourceScanner},
     sites::BodyScanSites,
@@ -64,13 +63,12 @@ impl<'txn, 'db> BodyCursorScanner<'txn, 'db> {
     pub(crate) fn scan(&self) -> Result<Vec<BodySourceCandidate>, ReadError> {
         let mut candidates = Vec::new();
         let mut written = NarrowestSourceSite::new();
-        for (body_ref, body) in
-            self.db
-                .body_ir
-                .bodies_at(self.crate_ref, self.file_id, self.offset, None)?
-        {
+        for (body_ref, body) in self.db.body_ir.bodies(
+            self.crate_ref,
+            SourceSelection::at(self.file_id, self.offset),
+        )? {
             let source = body.source();
-            if source.file_id != self.file_id || !source.span.contains(self.offset) {
+            if source.file_id != self.file_id || !body.source_bounds().contains(self.offset) {
                 continue;
             }
             if source.is_written() {
@@ -132,48 +130,32 @@ impl<'txn, 'db> BodyCursorScanner<'txn, 'db> {
         // are considered below, while ordinary parent expressions stay outside this boundary.
         let inside_expansion = self.macro_source_touches_offset(body);
 
-        // First look at expressions under the cursor: calls, paths, field accesses, literals, and
-        // so on. Record shorthand values are skipped here because the key token has its own
-        // source-level candidate.
+        // The record scan supplies both meanings of a shorthand. Skip its
+        // implicit expression so it doesn't also look like a plain identifier.
         for (expr_idx, expr) in body.exprs().iter().enumerate() {
             let source = body.source_at(expr.source);
-            if source.file_id != self.file_id {
-                continue;
-            }
-            let name = BodyScanSites::expression_name(expr);
-            if !source.is_written() {
-                sites.walk_record_expr_keys(body_ref, expr, Some(self.offset), |candidate| {
-                    best.consider_record_field(candidate);
-                });
-                let name = name.unwrap_or(expr.source);
-                let location = body.source_at(name).location();
-                if location.kind == SourceLocationKind::MacroArgument
-                    && location.span.touches(self.offset)
-                {
-                    best.consider(BodySourceCandidate::Expr {
-                        body: body_ref,
-                        expr: ExprId(expr_idx),
-                        name,
-                        file_id: source.file_id,
-                        location,
-                    });
-                }
-                continue;
-            }
-            if inside_expansion
-                || !source.span.touches(self.offset)
+            if source.file_id != self.file_id
+                || (source.is_written() && (inside_expansion || !source.span.touches(self.offset)))
                 || record_shorthand_values.contains(&ExprId(expr_idx))
             {
                 continue;
             }
-            // A direct expression also provides its type when the cursor is on punctuation.
-            sites.walk_record_expr_keys(body_ref, expr, Some(self.offset), |candidate| {
+            sites.walk_record_expr_fields(body_ref, expr, Some(self.offset), |candidate| {
                 best.consider_record_field(candidate);
             });
-            let name = name
-                .filter(|&name| body.span(name).touches(self.offset))
-                .unwrap_or(expr.source);
+
+            // A direct expression can answer on punctuation too. In an
+            // expansion only the mapped argument under the cursor can answer.
+            let mut name = BodyScanSites::expression_name(expr).unwrap_or(expr.source);
+            if source.is_written() && !body.span(name).touches(self.offset) {
+                name = expr.source;
+            }
             let location = body.source_at(name).location();
+            if !source.is_written()
+                && (!location.is_macro_argument() || !location.span.touches(self.offset))
+            {
+                continue;
+            }
             best.consider(BodySourceCandidate::Expr {
                 body: body_ref,
                 expr: ExprId(expr_idx),
@@ -310,7 +292,7 @@ impl BestCursorCandidate {
     }
 
     fn consider(&mut self, candidate: BodySourceCandidate) {
-        if candidate.location().kind == SourceLocationKind::MacroArgument {
+        if candidate.location().is_macro_argument() {
             self.consider_mapped(candidate);
         } else {
             self.consider_narrower(candidate);
@@ -320,13 +302,13 @@ impl BestCursorCandidate {
     /// Direct shorthand keeps its value or binding as the cursor target. Copied shorthand
     /// can expose both meanings of the same input.
     fn consider_record_field(&mut self, candidate: BodySourceCandidate) {
-        if candidate.location().kind == SourceLocationKind::MacroArgument
+        if candidate.location().is_macro_argument()
             || matches!(
                 candidate,
                 BodySourceCandidate::RecordFieldKey {
-                    surface: RecordFieldKeySurface::Explicit,
+                    surface: IndexedSourceSurface::RecordFieldKeyExplicit,
                     ..
-                }
+                } | BodySourceCandidate::ValueReference { .. }
             )
         {
             self.consider_mapped(candidate);

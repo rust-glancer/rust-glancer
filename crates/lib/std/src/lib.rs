@@ -12,6 +12,7 @@
 pub mod cancellation;
 pub mod cargo;
 pub mod expected_unique;
+pub mod io;
 pub mod memsize;
 pub mod native_os_string;
 pub mod path;

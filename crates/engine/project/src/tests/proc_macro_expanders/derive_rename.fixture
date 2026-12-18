@@ -1,0 +1,50 @@
+//- /Cargo.toml
+[package]
+name = "consumer"
+version = "0.1.0"
+edition = "2024"
+[dependencies]
+serde_derive = { path = "provider" }
+
+//- /provider/Cargo.toml
+[package]
+name = "serde_derive"
+version = "1.0.228"
+edition = "2024"
+[lib]
+proc-macro = true
+
+//- /provider/src/lib.rs
+extern crate proc_macro;
+#[proc_macro_derive(Serialize, attributes(serde))]
+pub fn serialize(_: proc_macro::TokenStream) -> proc_macro::TokenStream { loop {} }
+#[proc_macro_derive(Deserialize, attributes(serde))]
+pub fn deserialize(_: proc_macro::TokenStream) -> proc_macro::TokenStream { loop {} }
+#[proc_macro_derive(Unmodeled)]
+pub fn unmodeled(_: proc_macro::TokenStream) -> proc_macro::TokenStream { loop {} }
+
+//- /src/lib.rs
+use serde_derive::{Serialize as Encode, Deserialize, Unmodeled};
+
+pub type $alias$Other = u32;
+pub struct $shadow$T;
+
+#[derive(Encode, Deserialize)]
+pub struct $record$Record {
+    #[serde(rename = "value")]
+    pub $field$value: $direct$Other,
+}
+
+fn read(r: $record_ref$Record) -> u32 { r.$field_ref$value }
+
+#[derive(Unmodeled, Encode)]
+enum Envelope {
+    Value(Option<crate::$nested$Other>),
+}
+
+#[derive(Encode)]
+#[serde(bound = "crate::$bound$Other: Clone, T: Clone, crate::$qualified$T: Clone")]
+struct Bounded<T> {
+    inner: T,
+    item: $generic$Other,
+}

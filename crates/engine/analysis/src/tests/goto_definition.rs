@@ -29,6 +29,43 @@ pub fn use_it() {
 }
 
 #[test]
+fn resolves_references_in_unnamed_const_initializers() {
+    check_analysis_queries(
+        r#"
+//- /src/lib.rs crate:unnamed_const
+struct Buffer;
+impl Buffer {
+    fn len(&self) -> u32 { 0 }
+}
+
+const _: fn(&Buffer) -> u32 = Buffer::$method$len;
+
+fn use_local() {
+    fn value() -> u32 { 7 }
+    const _: fn() -> u32 = $free$value;
+}
+"#,
+        &[
+            AnalysisQuery::hover("method in module const", "method"),
+            AnalysisQuery::goto("method in module const", "method"),
+            AnalysisQuery::goto("function in block-local const", "free"),
+        ],
+        expect![[r#"
+            // method in module const
+            range: 6:39-6:42
+            block:
+              kind: method
+              path: unnamed_const::Buffer::len
+              signature:
+                fn len(&self) -> u32
+
+            fn len @ 3:8-3:11 // method in module const
+            fn value @ 9:8-9:13 // function in block-local const
+        "#]],
+    );
+}
+
+#[test]
 fn resolves_binding_declarations_to_themselves() {
     check_analysis(
         r#"
@@ -364,6 +401,40 @@ pub fn use_it(bytes: [u8; 4]) {
         expect![[r#"
             const MAX @ 2:15-2:18 // goto primitive associated const
             fn from_be_bytes @ 3:12-3:25 // goto primitive associated function
+        "#]],
+    );
+}
+
+#[test]
+fn selects_inherent_constants_with_generic_bounds() {
+    check_analysis(
+        r#"
+//- /src/lib.rs crate:bounded_constants
+trait Zero { const ZERO: Self; }
+impl Zero for u8 { const ZERO: u8 = 0; }
+
+struct Counter<T>(T);
+impl<T: Zero> Counter<T> {
+    const START: T = T::ZERO;
+}
+
+trait Fallback { const START: u16; }
+impl<T> Fallback for Counter<T> {
+    const START: u16 = 1;
+}
+
+fn inspect() {
+    let _ = Counter::<u8>::STA$0RT$1; // goto("bound satisfied"), ty("substituted type")
+    let _ = Counter::<bool>::STA$0RT$1; // goto("trait fallback"), ty("fallback type")
+    let _ = Counter::<_>::STA$0RT; // goto("incomplete receiver")
+}
+"#,
+        expect![[r#"
+            const START @ 6:11-6:16 // bound satisfied
+            u8 // substituted type
+            const START @ 11:11-11:16 // trait fallback
+            u16 // fallback type
+            const START @ 6:11-6:16 // incomplete receiver
         "#]],
     );
 }

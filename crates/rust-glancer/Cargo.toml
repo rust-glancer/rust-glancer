@@ -30,6 +30,7 @@ libmimalloc-sys = { workspace = true, optional = true }
 mimalloc = { workspace = true, optional = true }
 rg_codegen.workspace = true
 rg_compare_lsp.workspace = true
+rg_proc_macro_expander.workspace = true
 rg_report.workspace = true
 rg_std.workspace = true
 rg_project.workspace = true

@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use rg_ir_model::{BodySource, BuiltinMacroExprKind, CrateRef, LocalDefRef, Span};
 use rg_item_tree::{DeclarationSourceStore, dollar_crate_from_span};
-use rg_macro_runtime::ExpansionSyntax;
+use rg_macro_runtime::{ExpansionOrigin, ExpansionSyntax};
 use rg_syntax::{AstNode, Parse, SyntaxError, SyntaxNode, TextRange, ast};
 use rg_tt::{
     Span as TtSpan,
@@ -10,7 +10,10 @@ use rg_tt::{
 };
 
 use super::BodyMacroCallOrigin;
-use crate::macro_copies::{forwarded_input_id, is_argument_origin};
+use crate::{
+    ExpanderInputNote,
+    macro_copies::{forwarded_input_id, is_argument_origin},
+};
 
 /// Generated body syntax plus the macro-definition origin needed while lowering it.
 ///
@@ -32,6 +35,7 @@ pub struct ExpandedBodyMacro<T> {
     input_sources: BodyMacroInputSources,
     call_site: TtSpan,
     dollar_crate: CrateRef,
+    expansion_origin: ExpansionOrigin,
     parse_errors: Vec<SyntaxError>,
     transformed_inputs: Arc<[TtSpan]>,
 }
@@ -43,6 +47,7 @@ impl<T> ExpandedBodyMacro<T> {
         input_sources: BodyMacroInputSources,
         call_site: TtSpan,
         dollar_crate: CrateRef,
+        expansion_origin: ExpansionOrigin,
     ) -> Self {
         Self {
             syntax,
@@ -50,13 +55,26 @@ impl<T> ExpandedBodyMacro<T> {
             input_sources,
             call_site,
             dollar_crate,
+            expansion_origin,
             parse_errors: Vec::new(),
             transformed_inputs: Arc::default(),
         }
     }
 
+    pub fn expansion_origin(&self) -> ExpansionOrigin {
+        self.expansion_origin
+    }
+
+    pub fn macro_input_span(&self) -> Option<Span> {
+        match &self.input_sources {
+            BodyMacroInputSources::Declaration { input_span, .. } => Some(*input_span),
+            BodyMacroInputSources::Body(_) => None,
+        }
+    }
+
     pub fn call_origin(&self) -> BodyMacroCallOrigin {
         BodyMacroCallOrigin::Generated {
+            expansion_origin: self.expansion_origin,
             dollar_crate: self.dollar_crate,
             source_map: Arc::clone(&self.source_map),
             input_sources: self.input_sources.clone(),
@@ -93,8 +111,8 @@ impl<T> ExpandedBodyMacro<T> {
     /// Accept only unchanged tokens copied from this invocation.
     ///
     /// Compare the complete source file identity: caller and definition packages can reuse file IDs.
-    /// Require the span to be inside this call and keep the original token's length, so a template
-    /// token or whole-call fallback cannot pass as a written argument.
+    /// Require a real input origin and keep the token's original length, so a template token
+    /// or whole-call fallback cannot pass as a written argument.
     fn source_for_token_range(&self, call_source: BodySource, range: TextRange) -> Option<Span> {
         let (span, _) = self.argument_origin(call_source, range)?;
         (span.len() == u32::from(range.len())).then_some(span)
@@ -110,14 +128,11 @@ impl<T> ExpandedBodyMacro<T> {
         Some((span, origin))
     }
 
-    fn input_span(&self, call_source: BodySource, span: TtSpan) -> Option<Span> {
-        if span.anchor.file_id.raw_file_id() != call_source.file_id.as_raw()
-            || !is_argument_origin(self.call_site, span)
-        {
+    fn input_span(&self, call_source: BodySource, token: TtSpan) -> Option<Span> {
+        if token.anchor.file_id.raw_file_id() != call_source.file_id.as_raw() {
             return None;
         }
-        let span = self.input_sources.span(span)?;
-        call_source.span.contains_span(span).then_some(span)
+        self.input_sources.argument_span(self.call_site, token)
     }
 
     /// A forwarded `$crate` can come from a different crate than the expansion around it.
@@ -148,6 +163,7 @@ impl<T: AstNode> ExpandedBodyMacro<T> {
             input_sources,
             call_site,
             dollar_crate,
+            expansion_origin,
             parse_errors,
             transformed_inputs,
         } = self;
@@ -160,6 +176,7 @@ impl<T: AstNode> ExpandedBodyMacro<T> {
                 input_sources,
                 call_site,
                 dollar_crate,
+                expansion_origin,
                 parse_errors,
                 transformed_inputs,
             },
@@ -246,7 +263,7 @@ impl ExpandedBodyMacro<SyntaxNode> {
 }
 
 impl ExpandedBodyMacro<Parse<SyntaxNode>> {
-    pub(super) fn from_expansion(
+    pub(crate) fn from_expansion(
         expansion: ExpansionSyntax,
         input_sources: BodyMacroInputSources,
         call_site: TtSpan,
@@ -260,13 +277,15 @@ impl ExpandedBodyMacro<Parse<SyntaxNode>> {
                 input_sources,
                 call_site,
                 dollar_crate,
+                expansion.origin,
             )
         }
     }
 
-    pub(super) fn cast_root_or_child<N: AstNode>(self) -> Option<ExpandedBodyMacro<N>> {
+    pub(crate) fn cast_root_or_child<N: AstNode>(self) -> Option<ExpandedBodyMacro<N>> {
         let Self {
             syntax: parse,
+            expansion_origin,
             source_map,
             input_sources,
             call_site,
@@ -282,6 +301,7 @@ impl ExpandedBodyMacro<Parse<SyntaxNode>> {
             input_sources,
             call_site,
             dollar_crate,
+            expansion_origin,
             parse_errors: parse.parse_errors().to_vec(),
             transformed_inputs,
         })
@@ -293,18 +313,31 @@ impl ExpandedBodyMacro<Parse<SyntaxNode>> {
 pub enum BodyMacroInputSources {
     /// A transient table from tokenizing a call found during body lowering.
     Body(Arc<BodyMacroInputMap>),
-    /// The file's declaration table supplied the IDs in an item macro's input.
-    Declaration(Arc<DeclarationSourceStore<Span>>),
+    /// The file's declaration table also contains other invocations, so keep the input range.
+    Declaration {
+        sources: Arc<DeclarationSourceStore<Span>>,
+        input_span: Span,
+    },
 }
 
 impl BodyMacroInputSources {
-    pub(super) fn span(&self, token: TtSpan) -> Option<Span> {
+    pub(super) fn argument_span(&self, call: TtSpan, token: TtSpan) -> Option<Span> {
+        if !is_argument_origin(call, token) {
+            return None;
+        }
         match self {
+            // This table contains only inputs to this invocation. A generated helper can
+            // receive written tokens outside the helper's fallback location.
             Self::Body(map) => map
                 .written
                 .resolve(token.origins)
                 .map(Span::from_text_range),
-            Self::Declaration(sources) => sources.token_span(token),
+            Self::Declaration {
+                sources,
+                input_span,
+            } => sources
+                .token_span(token)
+                .filter(|span| input_span.contains_span(*span)),
         }
     }
 
@@ -346,8 +379,10 @@ impl BodyMacroInputMap {
 
 /// Expression-position macro call result after body macro lookup.
 pub enum BodyMacroExprExpansion {
-    /// Declarative macro expansion produced syntax that body lowering should lower recursively.
+    /// Generated Rust syntax to lower in place of the call.
     Expanded(ExpandedBodyMacro<ast::Expr>),
+    /// A proc-macro rule supplies a result type and no Rust value.
+    Opaque(ExpandedBodyMacro<ast::Type>),
     /// Compiler-provided expression macro that has no declarative transcriber to execute.
     Builtin {
         kind: BuiltinMacroExprKind,
@@ -391,6 +426,22 @@ impl BodyMacroExprExpansion {
     }
 }
 
+/// The Rust syntax to lower at the call. A call such as `make_row!();` can supply a
+/// list of Rust statements or one opaque value whose type still needs to be lowered.
+pub enum BodyMacroSyntaxExpansion<T> {
+    Rust(ExpandedBodyMacro<T>),
+    Opaque(ExpandedBodyMacro<ast::Type>),
+}
+
+impl<T> BodyMacroSyntaxExpansion<T> {
+    pub(super) fn into_rust(self) -> Option<ExpandedBodyMacro<T>> {
+        match self {
+            Self::Rust(syntax) => Some(syntax),
+            Self::Opaque(_) => None,
+        }
+    }
+}
+
 /// Result of body macro lookup plus the position-specific expansion, if one was produced.
 ///
 /// A resolved macro call is useful to editor features even when expansion fails or the macro is not
@@ -401,6 +452,9 @@ pub struct BodyMacroExpansionOutcome<T> {
     pub definition: LocalDefRef,
     /// Syntax or builtin marker produced for the specific body position.
     pub expansion: Option<T>,
+    /// Source expressions consumed alongside generated syntax.
+    pub reads: Vec<ExpandedBodyMacro<ast::Expr>>,
+    pub notes: Vec<ExpanderInputNote>,
 }
 
 impl<T> BodyMacroExpansionOutcome<T> {
@@ -408,6 +462,20 @@ impl<T> BodyMacroExpansionOutcome<T> {
         Self {
             definition,
             expansion,
+            reads: Vec::new(),
+            notes: Vec::new(),
+        }
+    }
+
+    pub(super) fn map_expansion<U>(
+        self,
+        map: impl FnOnce(T) -> Option<U>,
+    ) -> BodyMacroExpansionOutcome<U> {
+        BodyMacroExpansionOutcome {
+            definition: self.definition,
+            expansion: self.expansion.and_then(map),
+            reads: self.reads,
+            notes: self.notes,
         }
     }
 }
@@ -420,10 +488,9 @@ pub type BodyMacroExprExpansionOutcome = BodyMacroExpansionOutcome<BodyMacroExpr
 
 /// Statement-position macro lookup outcome.
 ///
-/// The expansion is generated `MacroStmts` syntax when the selected macro can be parsed as a body
-/// statement list.
+/// The expansion is either generated statements or an opaque expression used as a statement.
 pub type BodyMacroStmtExpansionOutcome =
-    BodyMacroExpansionOutcome<ExpandedBodyMacro<ast::MacroStmts>>;
+    BodyMacroExpansionOutcome<BodyMacroSyntaxExpansion<ast::MacroStmts>>;
 
 /// Pattern-position macro lookup outcome.
 ///

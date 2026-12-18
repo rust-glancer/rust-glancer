@@ -8,13 +8,13 @@ use rg_body_ir::DeclarationSourceView;
 use rg_def_map::ItemSourceKind;
 use rg_ir_model::{
     ConstRef, DefMapRef, EnumVariantRef, FieldRef, FileId, FunctionRef, GenericDefRef, ImplRef,
-    ItemOwner, SemanticItemRef, SourceId, StaticRef, TraitDefRef, TypeAliasRef, TypeDefId,
-    TypeDefRef,
+    ItemOwner, ModuleRef, SemanticItemRef, SourceId, StaticRef, TraitDefRef, TypeAliasRef,
+    TypeDefId, TypeDefRef,
 };
-use rg_item_tree::{FieldList, GenericParams, TypeBound, TypeRef, WherePredicate};
+use rg_item_tree::{FieldItem, GenericParams, TypeBound, TypeRef, WherePredicate};
 use rg_semantic_ir::{
     ConstData, EnumData, FunctionData, ImplData, ItemStoreQuery, SemanticItemView, StaticData,
-    StructData, TraitData, TypeAliasData, TypePathContext, UnionData,
+    TraitData, TypeAliasData, TypePathContext,
 };
 
 use super::{SignatureSourceCandidate, SignatureTypePathScope, collector::SignatureScanCollector};
@@ -89,9 +89,21 @@ impl<C: SignatureScanCollector> SignatureItemScan<'_, '_, C> {
         match item.item() {
             SemanticItemRef::TypeDef(ty) => {
                 if let Some(data) = item.struct_data() {
-                    self.scan_struct(ty, data)?;
+                    self.scan_struct_or_union(
+                        ty,
+                        data.owner,
+                        data.source.file_id,
+                        &data.generics,
+                        data.fields.fields(),
+                    );
                 } else if let Some(data) = item.union_data() {
-                    self.scan_union(ty, data)?;
+                    self.scan_struct_or_union(
+                        ty,
+                        data.owner,
+                        data.source.file_id,
+                        &data.generics,
+                        &data.fields,
+                    );
                 } else if let Some(data) = item.enum_data() {
                     self.scan_enum(ty, data)?;
                 }
@@ -124,40 +136,23 @@ impl<C: SignatureScanCollector> SignatureItemScan<'_, '_, C> {
         Ok(())
     }
 
-    fn scan_struct(&mut self, ty: TypeDefRef, data: &StructData) -> anyhow::Result<()> {
+    fn scan_struct_or_union(
+        &mut self,
+        owner: TypeDefRef,
+        module: ModuleRef,
+        file_id: FileId,
+        generics: &GenericParams,
+        fields: &[FieldItem],
+    ) {
         let scope = SignatureTypePathScope {
-            context: TypePathContext::module(data.owner),
-            generic_owner: GenericDefRef::TypeDef(ty),
+            context: TypePathContext::module(module),
+            generic_owner: GenericDefRef::TypeDef(owner),
         };
-        self.scan_generic_params(scope, &data.generics, data.source.file_id);
-        self.scan_field_list(ty, scope, &data.fields, data.source.file_id);
-
-        Ok(())
-    }
-
-    fn scan_union(&mut self, ty: TypeDefRef, data: &UnionData) -> anyhow::Result<()> {
-        let scope = SignatureTypePathScope {
-            context: TypePathContext::module(data.owner),
-            generic_owner: GenericDefRef::TypeDef(ty),
-        };
-        self.scan_generic_params(scope, &data.generics, data.source.file_id);
-        for (field_idx, field) in data.fields.iter().enumerate() {
-            self.push_field(
-                FieldRef {
-                    owner: ty,
-                    index: field_idx,
-                },
-                field.location,
-            );
-            self.push_type_ref(
-                scope,
-                &field.ty,
-                data.source.file_id,
-                TypeNamePosition::Type,
-            );
+        self.scan_generic_params(scope, generics, file_id);
+        for (idx, field) in fields.iter().enumerate() {
+            self.push_field(FieldRef { owner, index: idx }, field.location);
+            self.push_type_ref(scope, &field.ty, file_id);
         }
-
-        Ok(())
     }
 
     fn scan_enum(&mut self, ty: TypeDefRef, data: &EnumData) -> anyhow::Result<()> {
@@ -183,12 +178,7 @@ impl<C: SignatureScanCollector> SignatureItemScan<'_, '_, C> {
             // Variant fields have no type-owned `FieldRef`, but paths in their annotations
             // still belong to the enum's signature and need to remain navigable.
             for field in variant.fields.fields() {
-                self.push_type_ref(
-                    scope,
-                    &field.ty,
-                    data.source.file_id,
-                    TypeNamePosition::Type,
-                );
+                self.push_type_ref(scope, &field.ty, data.source.file_id);
             }
         }
 
@@ -231,19 +221,9 @@ impl<C: SignatureScanCollector> SignatureItemScan<'_, '_, C> {
             ..scope
         };
         if let Some(trait_ref) = &data.trait_ref {
-            self.push_type_ref(
-                header_scope,
-                trait_ref,
-                data.source.file_id,
-                TypeNamePosition::Type,
-            );
+            self.push_type_ref(header_scope, trait_ref, data.source.file_id);
         }
-        self.push_type_ref(
-            header_scope,
-            &data.self_ty,
-            data.source.file_id,
-            TypeNamePosition::Type,
-        );
+        self.push_type_ref(header_scope, &data.self_ty, data.source.file_id);
 
         Ok(())
     }
@@ -269,11 +249,11 @@ impl<C: SignatureScanCollector> SignatureItemScan<'_, '_, C> {
         }
         for param in data.signature.params() {
             if let Some(ty) = &param.ty {
-                self.push_type_ref(scope, ty, data.source.file_id, TypeNamePosition::Type);
+                self.push_type_ref(scope, ty, data.source.file_id);
             }
         }
         if let Some(ret_ty) = data.signature.ret_ty() {
-            self.push_type_ref(scope, ret_ty, data.source.file_id, TypeNamePosition::Type);
+            self.push_type_ref(scope, ret_ty, data.source.file_id);
         }
 
         Ok(())
@@ -292,7 +272,7 @@ impl<C: SignatureScanCollector> SignatureItemScan<'_, '_, C> {
         }
         self.scan_type_bounds(scope, data.signature.bounds(), data.source.file_id);
         if let Some(ty) = data.signature.aliased_ty() {
-            self.push_type_ref(scope, ty, data.source.file_id, TypeNamePosition::Type);
+            self.push_type_ref(scope, ty, data.source.file_id);
         }
 
         Ok(())
@@ -307,7 +287,7 @@ impl<C: SignatureScanCollector> SignatureItemScan<'_, '_, C> {
             generic_owner: GenericDefRef::Const(konst),
         };
         if let Some(ty) = data.signature.ty() {
-            self.push_type_ref(scope, ty, data.source.file_id, TypeNamePosition::Type);
+            self.push_type_ref(scope, ty, data.source.file_id);
         }
 
         Ok(())
@@ -322,24 +302,10 @@ impl<C: SignatureScanCollector> SignatureItemScan<'_, '_, C> {
                 },
                 ty,
                 data.source.file_id,
-                TypeNamePosition::Type,
             );
         }
 
         Ok(())
-    }
-
-    fn scan_field_list(
-        &mut self,
-        owner: TypeDefRef,
-        scope: SignatureTypePathScope,
-        fields: &FieldList,
-        file_id: FileId,
-    ) {
-        for (idx, field) in fields.fields().iter().enumerate() {
-            self.push_field(FieldRef { owner, index: idx }, field.location);
-            self.push_type_ref(scope, &field.ty, file_id, TypeNamePosition::Type);
-        }
     }
 
     /// Visits type syntax attached to generic declarations, not just the parameter names.
@@ -355,18 +321,18 @@ impl<C: SignatureScanCollector> SignatureItemScan<'_, '_, C> {
         for param in generics.types() {
             self.scan_type_bounds(scope, &param.bounds, file_id);
             if let Some(default) = &param.default {
-                self.push_type_ref(scope, default, file_id, TypeNamePosition::Type);
+                self.push_type_ref(scope, default, file_id);
             }
         }
         for param in generics.consts() {
             if let Some(ty) = &param.ty {
-                self.push_type_ref(scope, ty, file_id, TypeNamePosition::Type);
+                self.push_type_ref(scope, ty, file_id);
             }
         }
         for predicate in &generics.where_predicates {
             match predicate {
                 WherePredicate::Type { ty, bounds } => {
-                    self.push_type_ref(scope, ty, file_id, TypeNamePosition::Type);
+                    self.push_type_ref(scope, ty, file_id);
                     self.scan_type_bounds(scope, bounds, file_id);
                 }
                 WherePredicate::Lifetime { .. } | WherePredicate::Unsupported(_) => {}
@@ -382,21 +348,15 @@ impl<C: SignatureScanCollector> SignatureItemScan<'_, '_, C> {
     ) {
         for bound in bounds {
             if let Some(ty) = bound.trait_ty() {
-                self.push_type_ref(scope, ty, file_id, TypeNamePosition::Type);
+                self.push_type_ref(scope, ty, file_id);
             }
         }
     }
 
     /// Sends every nested path in one type reference through the selected output policy.
-    fn push_type_ref(
-        &mut self,
-        scope: SignatureTypePathScope,
-        ty: &TypeRef,
-        file_id: FileId,
-        position: TypeNamePosition,
-    ) {
+    fn push_type_ref(&mut self, scope: SignatureTypePathScope, ty: &TypeRef, file_id: FileId) {
         let collector = &mut self.collector;
-        walk_type_ref_paths(ty, position, &mut |path, position| {
+        walk_type_ref_paths(ty, TypeNamePosition::Type, &mut |path, position| {
             collector.push_type_path(scope, path, file_id, position, &self.locations);
         });
     }

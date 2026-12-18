@@ -1,7 +1,7 @@
 //! Source definitions retained by one DefMap before semantic item lowering.
 //!
-//! A local definition is a name-resolution identity, not necessarily a one-to-one semantic item.
-//! Procedural macros make that boundary visible:
+//! Local definitions give declarations stable identities. An unnamed const uses one to retain
+//! its initializer. Procedural macros can use two for a single source item:
 //!
 //! ```text
 //! #[proc_macro_derive(Stored)]
@@ -34,8 +34,8 @@ pub struct LocalDefData {
     pub kind: LocalDefKind,
     /// Namespace slots occupied by this declaration.
     ///
-    /// Most declarations occupy one slot. Unit and tuple structs also contribute their constructor
-    /// to the value namespace, so imports and shadowing must retain the set independently of kind.
+    /// An unnamed const occupies no slots. Unit and tuple structs occupy both the type and value
+    /// slots, so imports and shadowing must retain the set independently of kind.
     pub namespaces: NamespaceSet,
     pub visibility: VisibilityLevel,
     pub source: ItemSource,
@@ -97,7 +97,7 @@ pub struct LocalImplData {
     pub location: SourceId,
 }
 
-/// Module-scope definition kind that participates in def-map namespaces.
+/// Kind of declaration retained by the DefMap.
 #[derive(
     Debug,
     Clone,
@@ -134,7 +134,7 @@ pub enum LocalDefKind {
 }
 
 impl LocalDefKind {
-    pub fn from_item_tag(tag: ItemTag) -> Option<Self> {
+    pub(crate) fn from_item_tag(tag: ItemTag) -> Option<Self> {
         match tag {
             ItemTag::Const => Some(Self::Const),
             ItemTag::Enum => Some(Self::Enum),
@@ -159,7 +159,7 @@ impl LocalDefKind {
     ///
     /// `struct Unit;` and `struct Tuple(u8);` contribute both a type and a value constructor.
     /// `struct Record { value: u8 }` contributes only its type identity.
-    pub fn scope_namespaces(self, item: &ItemKind) -> NamespaceSet {
+    pub(crate) fn scope_namespaces(self, item: &ItemKind) -> NamespaceSet {
         match self {
             Self::Const | Self::Function | Self::Static => NamespaceSet::VALUES,
             Self::Struct => {

@@ -91,6 +91,8 @@ pub enum TopEntryPoint {
     MacroItems,
     Pattern,
     Type,
+    /// Arguments to the compiler's `pattern_type!` macro, including delimiters.
+    PatternTypeArgs,
     Expr,
     /// Edge case -- macros generally don't expand to attributes, with the
     /// exception of `cfg_attr` which does!
@@ -106,10 +108,11 @@ impl TopEntryPoint {
             TopEntryPoint::MacroItems => grammar::entry::top::macro_items,
             TopEntryPoint::Pattern => grammar::entry::top::pattern,
             TopEntryPoint::Type => grammar::entry::top::type_,
+            TopEntryPoint::PatternTypeArgs => grammar::entry::top::pattern_type_args,
             TopEntryPoint::Expr => grammar::entry::top::expr,
             TopEntryPoint::MetaItem => grammar::entry::top::meta_item,
         };
-        let mut p = Parser::new(input);
+        let mut p = Parser::new(input, 0);
         entry_point(&mut p);
         let (events, errors) = p.finish();
         let res = event::process(events, errors);
@@ -161,7 +164,8 @@ pub enum PrefixEntryPoint {
 }
 
 impl PrefixEntryPoint {
-    pub fn parse(&self, input: &Input) -> Output {
+    /// Parse one fragment starting at a token offset in a shared input.
+    pub fn parse(&self, input: &Input, start: usize) -> Output {
         let entry_point: fn(&'_ mut Parser<'_>) = match self {
             PrefixEntryPoint::Vis => grammar::entry::prefix::vis,
             PrefixEntryPoint::Block => grammar::entry::prefix::block,
@@ -174,7 +178,7 @@ impl PrefixEntryPoint {
             PrefixEntryPoint::Item => grammar::entry::prefix::item,
             PrefixEntryPoint::MetaItem => grammar::entry::prefix::meta_item,
         };
-        let mut p = Parser::new(input);
+        let mut p = Parser::new(input, start);
         entry_point(&mut p);
         let (events, errors) = p.finish();
         event::process(events, errors)
@@ -200,7 +204,7 @@ impl Reparser {
     /// sequence.
     pub fn parse(self, tokens: &Input) -> Output {
         let Reparser(r) = self;
-        let mut p = Parser::new(tokens);
+        let mut p = Parser::new(tokens, 0);
         r(&mut p);
         let (events, errors) = p.finish();
         event::process(events, errors)

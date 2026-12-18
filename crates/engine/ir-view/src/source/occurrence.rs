@@ -10,23 +10,25 @@
 
 use anyhow::Context as _;
 use rg_body_ir::ExprKind;
-use rg_def_map::{MacroCopyRef, SourceOccurrenceLocation};
+use rg_def_map::{ExpanderRead, MacroCopyRef, SourceOccurrenceLocation};
 use rg_ir_model::{
     BodyBindingRef, BodyKey, CrateRef, FieldKey, FileId, GenericDefRef, ModuleRef, Path,
-    SourceLocationKind, Span,
+    SourceLocation, SourceLocationKind, Span,
     identity::{DeclarationRef, ExprRef, FunctionBodyRef, LexicalScopeRef},
 };
 use rg_item_tree::TypeRef;
 use rg_semantic_ir::{SourceSelection, TypePathContext};
+use rg_std::UniqueVec;
 
 use super::scan::{
-    BindingSurface, BodyCursorScanner, BodySourceCandidate, BodySourceScanner,
-    DefinitionSourceCandidate, DefinitionSourceScanner, RecordFieldKeySurface,
-    SignatureSourceCandidate, SignatureSourceScanner, ValueReferenceSource, ValueReferenceSurface,
+    AttributeSourceScanner, BodyCursorScanner, BodySourceCandidate, BodySourceScanner,
+    DefinitionSourceCandidate, DefinitionSourceScanner, SignatureSourceCandidate,
+    SignatureSourceScanner, ValueReferenceSource,
 };
 use crate::{
     IndexedViewDb,
     item::declaration::DeclarationView,
+    lookup::resolution::ResolutionView,
     source::{ReferenceMacroTargets, ReferenceSourceSelection},
 };
 
@@ -49,6 +51,8 @@ pub enum IndexedSourceRole {
 pub enum IndexedSourceProvenance {
     /// A direct source occurrence, including the written macro invocation used for navigation.
     Direct,
+    /// A token the expander reads or copies. Only written names can be edited.
+    ProcMacroInput,
     /// A copied input token. Several semantic occurrences can occupy the same written span.
     MacroArgument {
         /// Parser recovery and unsupported expansions can leave an exact navigation range
@@ -63,10 +67,11 @@ impl IndexedSourceProvenance {
             source.location.is_exact(),
             "indexed occurrences have exact locations"
         );
-        if source.location.kind == SourceLocationKind::MacroArgument {
-            Self::MacroArgument { copy: source.copy }
-        } else {
-            Self::Direct
+        match source.location.kind {
+            SourceLocationKind::Direct => Self::Direct,
+            SourceLocationKind::MacroArgument => Self::MacroArgument { copy: source.copy },
+            SourceLocationKind::ProcMacroInput => Self::ProcMacroInput,
+            SourceLocationKind::NavigationFallback => unreachable!("indexed locations are exact"),
         }
     }
 }
@@ -86,30 +91,18 @@ pub enum IndexedSourceSurface {
     /// The key is a field reference, but the source spelling already has separate key and value
     /// syntax, so field rename still edits only the key token.
     RecordFieldKeyExplicit,
-    /// Field-key side of record-expression shorthand, e.g. the field `name` in `User { name }`.
+    /// Field side of `S { name }` or `let S { ref name } = s`. The written value
+    /// covers `name` or `ref name`, including any pattern modifiers.
     ///
-    /// Renaming the field has to expand the field to `title: name`, while renaming the local value
-    /// is handled by the paired `RecordExprShorthandValue` occurrence.
-    RecordExprShorthandFieldKey { field_span: Span },
-    /// Field-key side of record-pattern shorthand, e.g. the field `name` in `User { ref name }`.
-    ///
-    /// Renaming the field rewrites the whole field to `title: ref name` so pattern modifiers and
-    /// subpatterns stay intact.
-    RecordPatShorthandFieldKey { field_span: Span, pat_span: Span },
-    /// Value-reference side of record-expression shorthand, e.g. the local `name` in `User { name }`.
-    ///
-    /// Renaming the local value rewrites the field to `name: title` instead of changing the field
-    /// key.
-    RecordExprShorthandValue { key: FieldKey, field_span: Span },
-    /// Binding-declaration side of record-pattern shorthand, e.g. the binding in `User { ref name }`.
-    ///
-    /// Renaming the binding rewrites the whole field to `name: ref title`, preserving the field key
-    /// and any pattern syntax around the binding name.
-    RecordPatShorthandBinding {
+    /// When `make!(name)` expands to `S { name }`, both meanings still point to
+    /// the argument. Neither side has a written shorthand to expand there.
+    RecordShorthandFieldKey { written_value: Option<Span> },
+    /// The other side of the shorthand. A record expression refers to a value
+    /// and a record pattern declares a binding. Both need the original field
+    /// name if the user renames the local.
+    RecordShorthandValue {
         key: FieldKey,
-        field_span: Span,
-        pat_span: Span,
-        binding_name_span: Span,
+        written_value: Option<Span>,
     },
 }
 
@@ -128,6 +121,23 @@ pub struct IndexedSourceOccurrence {
 impl IndexedSourceOccurrence {
     pub(super) fn written_span(&self) -> (FileId, Span) {
         (self.file_id, self.span)
+    }
+
+    /// A declared read can support navigation and references without proving rename coverage.
+    pub(super) fn expander_read(
+        krate: CrateRef,
+        read: &ExpanderRead,
+        target: DeclarationRef,
+    ) -> Self {
+        Self {
+            crate_ref: krate,
+            file_id: read.file,
+            span: read.span,
+            role: IndexedSourceRole::Reference,
+            surface: IndexedSourceSurface::Plain,
+            provenance: IndexedSourceProvenance::ProcMacroInput,
+            fact: IndexedSourceFact::Declaration(target),
+        }
     }
 
     /// Split the occurrence into transport-neutral parts.
@@ -355,7 +365,7 @@ impl IndexedTypePath {
 /// // crate query retains the declaration, `input`, `consume`, and the second `user`
 /// ```
 pub struct SourceOccurrenceView<'a, 'db> {
-    db: &'a IndexedViewDb<'db>,
+    pub(super) db: &'a IndexedViewDb<'db>,
 }
 
 impl<'a, 'db> SourceOccurrenceView<'a, 'db> {
@@ -402,6 +412,21 @@ impl<'a, 'db> SourceOccurrenceView<'a, 'db> {
         offset: u32,
     ) -> anyhow::Result<Vec<IndexedSourceOccurrence>> {
         let mut occurrences = Vec::new();
+        if let Some((declaration, span)) =
+            AttributeSourceScanner::new(self.db, crate_ref, file_id, offset).scan()?
+        {
+            // Hover and go-to-definition use the resolved macro declaration. The name is
+            // structural here because this scan only sees the cursor and rename needs every use.
+            occurrences.push(IndexedSourceOccurrence::structural(
+                IndexedSourceFact::Declaration(declaration),
+                crate_ref,
+                file_id,
+                SourceOccurrenceLocation {
+                    location: SourceLocation::direct(span),
+                    copy: None,
+                },
+            ));
+        }
         for candidate in BodyCursorScanner::new(self.db, crate_ref, file_id, offset).scan()? {
             if let Some(occurrence) = self
                 .body_occurrence(crate_ref, candidate, Some(file_id))
@@ -410,9 +435,49 @@ impl<'a, 'db> SourceOccurrenceView<'a, 'db> {
                 occurrences.push(occurrence);
             }
         }
-        occurrences
-            .extend(self.declaration_occurrences(crate_ref, SourceSelection::at(file_id, offset))?);
+        let selection = SourceSelection::at(file_id, offset);
+        occurrences.extend(self.declaration_occurrences(crate_ref, selection)?);
+        occurrences.extend(self.expander_occurrences(crate_ref, selection)?);
         Ok(occurrences)
+    }
+
+    /// Find declarations generated from the written name of an item, variant or field.
+    /// For example, an attribute can use a trait method's name to generate `expect_item`.
+    /// Only declaration sources are needed, even when the request started in a body.
+    pub fn generated_declarations(
+        &self,
+        original: DeclarationRef,
+    ) -> anyhow::Result<Vec<DeclarationRef>> {
+        if !matches!(
+            original,
+            DeclarationRef::Item(_) | DeclarationRef::EnumVariant(_) | DeclarationRef::Field(_)
+        ) || !self.db.has_expanders(original.origin().origin_crate())?
+        {
+            return Ok(Vec::new());
+        }
+        let Some(data) = DeclarationView::new(self.db).declaration(original)? else {
+            return Ok(Vec::new());
+        };
+        let Some(SourceLocation {
+            span,
+            kind: SourceLocationKind::Direct,
+        }) = data.exact_name_location()
+        else {
+            return Ok(Vec::new());
+        };
+        let selection = SourceSelection::at(data.file_id(), span.start);
+        let resolution = ResolutionView::new(self.db);
+        let mut related = UniqueVec::new();
+        for occurrence in self.declaration_occurrences(data.crate_ref(), selection)? {
+            if occurrence.span == span
+                && occurrence.role == IndexedSourceRole::Declaration
+                && occurrence.provenance == IndexedSourceProvenance::ProcMacroInput
+                && let IndexedSourceFact::Declaration(id) = occurrence.fact
+            {
+                related.push(resolution.canonical_declaration(id)?);
+            }
+        }
+        Ok(related.into_vec())
     }
 
     /// Return declaration occurrences using the active declaration source indexes.
@@ -501,13 +566,8 @@ impl<'a, 'db> SourceOccurrenceView<'a, 'db> {
                 }
             }
         }
-        for candidate in SignatureSourceScanner::new(
-            self.db,
-            crate_ref,
-            file_id.map_or(SourceSelection::All, SourceSelection::AllInFile),
-        )
-        .scan()?
-        {
+        let source_selection = file_id.map_or(SourceSelection::All, SourceSelection::AllInFile);
+        for candidate in SignatureSourceScanner::new(self.db, crate_ref, source_selection).scan()? {
             if let Some(occurrence) = self
                 .signature_occurrence(crate_ref, candidate, file_id)
                 .context("convert signature occurrence")?
@@ -516,6 +576,7 @@ impl<'a, 'db> SourceOccurrenceView<'a, 'db> {
             }
         }
 
+        occurrences.extend(self.expander_occurrences(crate_ref, source_selection)?);
         Ok(occurrences)
     }
 
@@ -531,6 +592,7 @@ impl<'a, 'db> SourceOccurrenceView<'a, 'db> {
                 occurrences.push(occurrence);
             }
         }
+        occurrences.extend(self.expander_occurrences_in_body(owner)?);
         Ok(occurrences)
     }
 
@@ -635,7 +697,7 @@ impl<'a, 'db> SourceOccurrenceView<'a, 'db> {
         let source_id = candidate.source_id();
         let body_sources = match source_id {
             Some((body, _))
-                if location.kind == SourceLocationKind::MacroArgument
+                if location.is_macro_argument()
                     || matches!(candidate, BodySourceCandidate::Expr { .. }) =>
             {
                 self.db.body_ir.body_sources(body)?
@@ -677,20 +739,6 @@ impl<'a, 'db> SourceOccurrenceView<'a, 'db> {
                 ..
             } => {
                 let declaration = DeclarationRef::body_binding(BodyBindingRef { body, binding });
-                let surface = match surface {
-                    BindingSurface::Plain => IndexedSourceSurface::Plain,
-                    BindingSurface::RecordPatShorthand {
-                        key,
-                        field_span,
-                        pat_span,
-                        binding_name_span,
-                    } => IndexedSourceSurface::RecordPatShorthandBinding {
-                        key,
-                        field_span,
-                        pat_span,
-                        binding_name_span,
-                    },
-                };
                 Some(IndexedSourceOccurrence::declaration_with_surface(
                     IndexedSourceFact::Declaration(declaration),
                     crate_ref,
@@ -731,32 +779,17 @@ impl<'a, 'db> SourceOccurrenceView<'a, 'db> {
                 file_id,
                 surface,
                 ..
-            } => {
-                let surface = match surface {
-                    RecordFieldKeySurface::Explicit => IndexedSourceSurface::RecordFieldKeyExplicit,
-                    RecordFieldKeySurface::RecordExprShorthand { field_span } => {
-                        IndexedSourceSurface::RecordExprShorthandFieldKey { field_span }
-                    }
-                    RecordFieldKeySurface::RecordPatShorthand {
-                        field_span,
-                        pat_span,
-                    } => IndexedSourceSurface::RecordPatShorthandFieldKey {
-                        field_span,
-                        pat_span,
-                    },
-                };
-                Some(IndexedSourceOccurrence::reference_with_surface(
-                    IndexedSourceFact::RecordField {
-                        scope: LexicalScopeRef::new(body, scope),
-                        owner,
-                        key,
-                    },
-                    crate_ref,
-                    file_id,
-                    location,
-                    surface,
-                ))
-            }
+            } => Some(IndexedSourceOccurrence::reference_with_surface(
+                IndexedSourceFact::RecordField {
+                    scope: LexicalScopeRef::new(body, scope),
+                    owner,
+                    key,
+                },
+                crate_ref,
+                file_id,
+                location,
+                surface,
+            )),
             BodySourceCandidate::ValueReference {
                 body,
                 scope,
@@ -773,12 +806,6 @@ impl<'a, 'db> SourceOccurrenceView<'a, 'db> {
                         scope: LexicalScopeRef::new(body, scope),
                         path,
                     },
-                };
-                let surface = match surface {
-                    ValueReferenceSurface::Plain => IndexedSourceSurface::Plain,
-                    ValueReferenceSurface::RecordExprShorthand { key, field_span } => {
-                        IndexedSourceSurface::RecordExprShorthandValue { key, field_span }
-                    }
                 };
                 Some(IndexedSourceOccurrence::reference_with_surface(
                     fact, crate_ref, file_id, location, surface,

@@ -1,0 +1,131 @@
+# Resolve path dependencies from the Cargo workspace, two levels above index.toml.
+workspace_root = "../.."
+source = "path:crates/lib/std-derive"
+version = "0.0.0"
+
+[[case]]
+export = "MemorySize"
+name = "only the child traversal is generated, even for a leaf"
+input = "#[memsize(leaf)] struct Id<T>(T);"
+contains = ["impl<T>::rg_std::MemorySizeforId<T>{", "fnrecord_memory_children(&self,recorder:&mut::rg_std::MemoryRecorder)"]
+excludes = ["fnmemory_size", "fnrecord_memory_size"]
+notes = ["memsize_leaf leaf"]
+
+[[case]]
+export = "MemorySize"
+name = "a field recorder and scope apply to the same payload"
+input = '''
+enum Value {
+    Pair { #[memsize(inline)] left: String, right: String },
+    #[memsize(scope = "unknown")]
+    Unknown { #[memsize(scope = "payload", with = "record_payload")] data: String },
+}
+'''
+contains = ["impl::rg_std::MemorySizeforValue"]
+reads = ['value "record_payload"']
+notes = ["scope scope", "inline inline", "scope scope", "memsize_with with"]
+
+[[case]]
+export = "MemorySize"
+name = "a custom recorder for the whole value needs no automatic bounds"
+input = '#[memsize(with = "record_all")] struct Wrapper<T>(T);'
+contains = ["impl<T>::rg_std::MemorySizeforWrapper<T>{"]
+reads = ['value "record_all"']
+notes = ["memsize_with with"]
+
+[[case]]
+export = "MemorySize"
+name = "keep caller bounds and remove generic defaults in the impl"
+input = "struct Store<T = String>(Vec<Vec<T>>) where T: Clone;"
+contains = ["impl<T>::rg_std::MemorySizeforStore<T>whereT:::rg_std::MemorySize,T:Clone"]
+
+[[case]]
+export = "MemorySize"
+name = "the project uses an associated function to measure its query runtime"
+input = 'struct Project { #[memsize(with = "Self::record_queries_memory")] queries: Queries, #[memsize(skip)] hooks: Hooks }'
+contains = ["impl::rg_std::MemorySizeforProject"]
+reads = ['value "Self::record_queries_memory"']
+notes = ["memsize_with with", "memsize_skip skip"]
+
+[[case]]
+export = "Shrink"
+name = "the skipped type parameter needs no Shrink bound"
+input = "struct Pair<T, U>(T, #[shrink(skip)] U);"
+contains = ["impl<T,U>::rg_std::ShrinkforPair<T,U>whereT:::rg_std::Shrink", "fnshrink_to_fit(&mutself)"]
+excludes = ["U:::rg_std::Shrink"]
+notes = ["shrink_skip skip"]
+
+[[case]]
+export = "Shrink"
+name = "a leaf keeps the trait method"
+input = "#[shrink(leaf)] struct Id<T>(T);"
+contains = ["impl<T>::rg_std::ShrinkforId<T>{", "fnshrink_to_fit(&mutself)"]
+notes = ["shrink_leaf leaf"]
+
+[[case]]
+export = "Shrink"
+name = "custom shrink function and a skipped variant"
+input = 'enum Entry { Data(#[shrink(with = "shrink_data")] Vec<u8>), #[shrink(skip)] Missing }'
+contains = ["impl::rg_std::ShrinkforEntry"]
+reads = ['value "shrink_data"']
+notes = ["shrink_skip skip", "shrink_with with"]
+
+[[case]]
+export = "MemorySize"
+name = "a skipped variant contributes neither a bound nor a callback"
+input = 'enum Result<T, U> { Value(T), #[memsize(skip)] Other(#[memsize(with = "unused")] U) }'
+contains = ["impl<T,U>::rg_std::MemorySizeforResult<T,U>whereT:::rg_std::MemorySize"]
+excludes = ["U:::rg_std::MemorySize"]
+notes = ["memsize_skip skip"]
+
+[[case]]
+export = "Shrink"
+name = "explicitly disable automatic bounds"
+input = "#[shrink(no_auto_bound)] struct Cache<T: Clone>(T);"
+contains = ["impl<T:Clone>::rg_std::ShrinkforCache<T>{"]
+notes = ["no_auto_bound no_auto_bound"]
+
+[[case]]
+export = "MemorySize"
+name = "a custom crate path and predicate are references, not a default impl"
+input = '#[memsize(crate_path = "custom", bound = "T: Limit")] struct Store<T>(T);'
+excludes = ["impl"]
+reads = ['module "custom"', 'where_in_string "T: Limit"']
+notes = ["crate_path crate_path", "bound bound"]
+
+[[case]]
+export = "Shrink"
+name = "unions do not support field traversal"
+input = "union Data { number: u32 }"
+miss = true
+
+[[case]]
+export = "cancelable"
+name = "a bare attribute checks the receiver"
+input = "fn collect(&mut self) -> Result<(), Cancelled> { Ok(()) }"
+forward = true
+
+[[case]]
+export = "cancelable"
+name = "a token expression can refer to a method receiver"
+input = "fn lookup(&self) -> Result<(), Cancelled> { Ok(()) }"
+args = '"lookup", token = self.db'
+forward = true
+reads = ["expr self.db"]
+notes = ['label "lookup"', "token token"]
+
+[[case]]
+export = "cancelable"
+name = "a free function can put its label after the token"
+input = "async fn run(cancellation: &CancellationToken) -> Result<(), Cancelled> { Ok(()) }"
+args = 'token = cancellation, "run",'
+forward = true
+reads = ["expr cancellation"]
+notes = ["token token", 'label "run"']
+
+[[case]]
+export = "cancelable"
+name = "only functions can have an entry check"
+input = "struct Job;"
+args = "token = cancellation"
+miss = true

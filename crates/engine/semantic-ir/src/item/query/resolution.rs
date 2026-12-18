@@ -4,7 +4,7 @@
 //! but definition lowering and impl-header resolution do not need to depend on the type engine.
 
 use rg_def_map::{DefMapQuery, DefMapSource, NamespaceSet};
-use rg_ir_model::{CrateRef, DefId, ModuleRef, Path, SemanticItemRef, TraitDefRef, TypeDefRef};
+use rg_ir_model::{CrateRef, DefId, ModuleRef, Path, SemanticItemRef, TraitDefRef};
 use rg_source::ReadError;
 use rg_std::{ExpectedUnique, UniqueVec};
 
@@ -115,21 +115,6 @@ where
         }
 
         self.semantic_items_for_path(context.module, path)
-    }
-
-    pub fn type_defs_for_path(
-        &self,
-        from: ModuleRef,
-        path: &Path,
-    ) -> Result<UniqueVec<TypeDefRef>, ReadError> {
-        Ok(self
-            .semantic_items_for_path(from, path)?
-            .into_iter()
-            .filter_map(|item| match item {
-                SemanticItemRef::TypeDef(ty) => Some(ty),
-                _ => None,
-            })
-            .collect())
     }
 
     pub fn traits_for_path(

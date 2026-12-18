@@ -1,5 +1,6 @@
 //! Select semantic owners before acquiring declarations at a source position.
 
+use rg_def_map::ItemSourceKind;
 use rg_ir_model::{CrateRef, FileId, ItemStoreId, ItemStoreRef, Span};
 use rg_item_tree::SourceLocations as _;
 use rg_source::QueryContext;
@@ -112,7 +113,7 @@ impl<'db> DeclarationSourceResolver<'db> {
         } else {
             indexed
         };
-        // A cursor or viewport needs header locations to narrow the enclosing trait/impl stores.
+        // A cursor or viewport needs locations to narrow the enclosing trait/impl stores.
         // Whole-file reads can use ownership alone, without acquiring locations.
         let Some(bounds) = selection.bounds() else {
             return Ok(owners
@@ -153,7 +154,19 @@ impl<'db> DeclarationSourceResolver<'db> {
                     .location(location)
                     .is_some_and(|location| location.span.touches_span(bounds))
                 {
-                    continue;
+                    if !matches!(source.kind, ItemSourceKind::Generated(_)) {
+                        continue;
+                    }
+                    // A generated header can point to `#[macro]` while its members copy
+                    // tokens from anywhere on the annotated item, even through another macro.
+                    let inputs = target.member_inputs.value_ref(self.db)?;
+                    let input = inputs.get(self.db, owner.id)?;
+                    if !input
+                        .written_origin_span(self.db, self.krate, file)?
+                        .is_some_and(|span| span.touches_span(bounds))
+                    {
+                        continue;
+                    }
                 }
             }
             selected.push(owner);

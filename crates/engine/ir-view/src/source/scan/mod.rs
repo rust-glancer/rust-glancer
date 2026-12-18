@@ -4,6 +4,7 @@
 //! module interprets those facts for point queries, whole-file searches, and completion sites so
 //! the storage crates do not expose editor-shaped candidate families.
 
+mod attribute;
 mod body;
 mod definition;
 mod import_completion;
@@ -15,12 +16,10 @@ mod type_path;
 use rg_item_tree::{TypePath, TypeRef};
 
 pub(super) use self::{
+    attribute::AttributeSourceScanner,
     body::{
-        BindingSurface, BodyCursorScanner, BodyQualifiedPathContext, BodySourceCandidate,
-        BodySourceScanner, BodyUnqualifiedNameContext, DotCompletionSiteScanner, LabelScopeScanner,
-        PathCompletionSiteScanner, PatternCompletionKind, RecordFieldCompletionSiteScanner,
-        RecordFieldKeySurface, UnqualifiedCompletionSiteScanner, ValueReferenceSource,
-        ValueReferenceSurface,
+        BodyCompletionScanner, BodyCursorScanner, BodyQualifiedPathContext, BodySourceCandidate,
+        BodySourceScanner, BodyUnqualifiedNameContext, PatternCompletionKind, ValueReferenceSource,
     },
     definition::{DefinitionSourceCandidate, DefinitionSourceScanner},
     import_completion::ImportPathCompletionSiteScanner,

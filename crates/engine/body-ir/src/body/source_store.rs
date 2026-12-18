@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use rg_def_map::{MacroCopyRef, SourceOccurrenceLocation};
+use rg_def_map::{ExpanderInputNote, MacroCopyRef, SourceOccurrenceLocation};
 use rg_ir_model::{
     BodySource, CrateRef, ExprId, SourceId, SourceLocation, SourceLocationKind, Span,
 };
@@ -18,11 +18,14 @@ use wincode::{SchemaRead, SchemaWrite};
 /// recording sequence. Comments and changing byte offsets do not change that sequence.
 #[derive(Debug, Default, Clone, PartialEq, Eq, SchemaRead, SchemaWrite, MemorySize, Shrink)]
 pub struct BodySourceStore {
+    /// The written input can cover more than the generated body's fallback location.
+    pub(crate) macro_input_span: Option<Span>,
     entries: Vec<BodySource>,
     initializer_previews: HashMap<SourceId, String>,
     // Only tracked macro arguments need a link to the expansion's copy inventory.
     argument_uses: Vec<MacroArgumentUse>,
     format_captures: Vec<FormatCaptureSource>,
+    pub(crate) macro_notes: Vec<ExpanderInputNote>,
 }
 
 impl BodySourceStore {
@@ -54,6 +57,10 @@ impl BodySourceStore {
             None
         };
         Some(SourceOccurrenceLocation { location, copy })
+    }
+
+    pub fn macro_notes(&self) -> &[ExpanderInputNote] {
+        &self.macro_notes
     }
 
     pub fn span(&self, id: SourceId) -> Span {

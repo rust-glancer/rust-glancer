@@ -5,10 +5,77 @@ use rg_ir_model::Span;
 use rg_syntax::{AstNode as _, Edition, SourceFile, ast};
 
 use crate::{
-    DeclarationSourceStore, FromAst, GenericArg, GenericParams, ItemKind, NoSource,
+    DeclarationSourceStore, FromAst, GenericArg, GenericParams, ItemKind, ItemLowering, NoSource,
     SourceLocations as _, TraitBoundModifier, TypeBound, TypePathAnchor, TypeRef, UseImportKind,
     UseItem,
 };
+
+#[test]
+fn compiler_and_tool_attributes_leave_macro_candidates_intact() {
+    for (attribute, candidate) in [
+        (r#"link(name = "Foundation")"#, false),
+        (r#"unsafe(link_section = "section")"#, false),
+        ("clippy::has_significant_drop", false),
+        ("rustfmt::skip", false),
+        (
+            r#"cfg_attr(all(), link(name = "lib"), rustfmt::skip)"#,
+            false,
+        ),
+        ("cfg_attr(all(), rustfmt::skip, provider::trace)", true),
+        ("unknown", true),
+        ("provider::link", true),
+        ("crate::clippy::trace", true),
+        ("::rustfmt::trace", true),
+    ] {
+        let source = format!("#[{attribute}] struct Item;");
+        let file = SourceFile::parse(&source, Edition::CURRENT).ok().unwrap();
+        let meta = file
+            .syntax()
+            .descendants()
+            .find_map(ast::Attr::cast)
+            .unwrap()
+            .meta()
+            .unwrap();
+        assert_eq!(
+            ItemLowering::may_be_macro_attribute(meta),
+            candidate,
+            "{attribute}"
+        );
+    }
+}
+
+#[test]
+fn pattern_type_base_preserves_the_typed_path_location() {
+    let source = "type Pointer<T> = crate::pattern_type!(*const T is !null);";
+    let file = SourceFile::parse(source, Edition::CURRENT).ok().unwrap();
+    let ty = file
+        .syntax()
+        .descendants()
+        .find_map(ast::TypeAlias::cast)
+        .unwrap()
+        .ty()
+        .unwrap();
+    let mut locations = DeclarationSourceStore::default();
+    let mut map = |range, _| Span::from_text_range(range);
+    let mut recorder = locations.start_owner(&mut map, None);
+    let mut ty = TypeRef::from_ast(&ty, &mut recorder);
+    locations.finish_owner(recorder);
+
+    ty.mark_sysroot_pattern_field();
+    assert_eq!(ty.to_string(), "crate::pattern_type!(*const T is !null)");
+    let TypeRef::Pattern(pattern) = ty else {
+        panic!("expected a pattern type");
+    };
+    let Some(TypeRef::RawPointer { inner, .. }) = pattern.sysroot_field_base() else {
+        panic!("the pattern's base is a pointer");
+    };
+    let TypeRef::Path(path) = inner.as_ref() else {
+        panic!("the pointer's target is a type parameter");
+    };
+    let span = locations.span(path.location.unwrap()).unwrap();
+    assert_eq!(span.start as usize, source.rfind('T').unwrap());
+    assert_eq!(&source[span.start as usize..span.end as usize], "T");
+}
 
 #[test]
 fn nested_imports_keep_their_written_path_ranges() {

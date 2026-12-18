@@ -12,6 +12,7 @@ description = "Indexed IR view facade for rust-glancer."
 anyhow.workspace = true
 derive_more = { workspace = true, features = ["display"] }
 rg_body_ir.workspace = true
+rg_cfg_eval.workspace = true
 rg_def_map.workspace = true
 rg_ir_model.workspace = true
 rg_item_tree.workspace = true

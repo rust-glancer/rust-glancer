@@ -16,32 +16,15 @@
 //! point, `BodyMacroExpander`, which reads frozen definitions and returns syntax for body lowering
 //! or source queries without changing the saved item scopes.
 
-mod binding;
-mod body_macros;
-mod build;
-mod import;
-mod item_scope;
-mod local;
-mod macro_copies;
-mod macro_definition;
-mod map;
-mod module;
-mod package;
-mod profile;
-mod query;
-mod source;
-#[doc(hidden)]
-pub mod testonly;
-mod visible;
-
 pub(crate) use self::build::MacroSourceFileRequest;
 pub use self::{
     binding::{NameBinding, NameBindingProvenance, Namespace, NamespaceSet, PerNs, Visibility},
     body_macros::{
         BodyMacroCallOrigin, BodyMacroCallSite, BodyMacroExpander, BodyMacroExpansionOutcome,
-        BodyMacroExpansionScope, BodyMacroExprExpansion, BodyMacroExprExpansionOutcome,
-        BodyMacroPatExpansionOutcome, BodyMacroStmtExpansionOutcome, BodyMacroTypeExpansionOutcome,
-        CopiedArgumentFragments, ExpandedBodyMacro,
+        BodyMacroExpansionScope, BodyMacroExpansionState, BodyMacroExprExpansion,
+        BodyMacroExprExpansionOutcome, BodyMacroPatExpansionOutcome, BodyMacroStmtExpansionOutcome,
+        BodyMacroSyntaxExpansion, BodyMacroTypeExpansionOutcome, CopiedArgumentFragments,
+        ExpandedBodyMacro,
     },
     build::{
         AssociatedItemInput, AssociatedItemOwner, CrateBuildOutput, CrateDependencies,
@@ -70,13 +53,32 @@ pub use self::{
         ResolvePathResult,
     },
     source::{
-        BodyItemSourceRef, GeneratedBodySyntax, GeneratedExpansionLocations, GeneratedItemRef,
-        GeneratedItemStore, GeneratedLocation, GeneratedLocations, GeneratedSourceId,
-        GeneratedSourceStore, GeneratedSourceStoreId, ItemMacroCopySource, ItemSource,
-        ItemSourceKind, SourceOccurrenceLocation,
+        AttributeExpression, BodyItemSourceRef, ExpanderInputNote, ExpanderRead,
+        ExpanderReadTarget, FunctionAttributeInputs, GeneratedBodySyntax,
+        GeneratedExpansionLocations, GeneratedItemRef, GeneratedItemStore, GeneratedLocation,
+        GeneratedLocations, GeneratedSourceId, GeneratedSourceStore, GeneratedSourceStoreId,
+        ItemMacroCopySource, ItemSource, ItemSourceKind, SourceOccurrenceLocation,
     },
     visible::{VisibleScopeDef, VisibleScopeDefs, VisibleScopeOrigin},
 };
 
+mod binding;
+mod body_macros;
+mod build;
+mod expander;
+mod import;
+mod item_scope;
+mod local;
+mod macro_copies;
+mod macro_definition;
+mod map;
+mod module;
+mod package;
+mod profile;
+mod query;
+mod source;
+#[doc(hidden)]
+pub mod testonly;
 #[cfg(test)]
 mod tests;
+mod visible;

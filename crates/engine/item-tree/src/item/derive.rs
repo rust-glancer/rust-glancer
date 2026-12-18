@@ -3,7 +3,7 @@
 //! Keep paths here rather than deciding that a spelling such as `Clone` is a builtin. Imports can
 //! rename a builtin or bring a different derive with that name into scope.
 
-use rg_cfg_eval::{CfgExpr, CfgGate, CfgPredicate};
+use rg_cfg_eval::{CfgExpr, CfgGate, CfgPredicate, UnsafeAttrHandling, visit_guarded_outer_metas};
 use rg_ir_model::{CrateRef, Path, SourceId};
 use rg_std::{MemorySize, Shrink};
 use rg_syntax::{AstNode as _, T, TextRange, ast};
@@ -11,7 +11,7 @@ use wincode::{SchemaRead, SchemaWrite};
 
 use crate::RecordSource;
 
-/// Construction-only attributes for derives on one struct or enum.
+/// Construction-only attributes for derives on one struct, union or enum.
 ///
 /// Field and variant payloads are also retained in Semantic IR. Keep derive-only cfg metadata
 /// here so every resident field does not pay for an attribute container after construction.
@@ -28,8 +28,9 @@ pub struct DeriveAttrs {
 }
 
 impl DeriveAttrs {
-    pub(crate) fn from_struct(
-        item: &ast::Struct,
+    pub(crate) fn from_struct_or_union(
+        item: &impl ast::HasAttrs,
+        fields: Option<ast::FieldList>,
         dollar_crate: Option<CrateRef>,
         source: &mut dyn RecordSource,
     ) -> Self {
@@ -38,7 +39,7 @@ impl DeriveAttrs {
             ..Self::default()
         };
         if !attrs.calls.is_empty() {
-            attrs.collect_field_cfg(item.field_list(), &CfgExpr::default(), &mut 0);
+            attrs.collect_field_cfg(fields, &CfgExpr::default(), &mut 0);
         }
         attrs
     }
@@ -116,17 +117,11 @@ impl DeriveMacroCall {
         source: &mut dyn RecordSource,
     ) -> Vec<Self> {
         let mut calls = Vec::new();
-        Self::visit_attrs(item, |meta, predicate| {
-            let Some((name, tokens)) = meta.as_simple_call() else {
-                return;
-            };
-            if name != "derive" {
-                return;
-            }
+        visit_guarded_outer_metas(item, UnsafeAttrHandling::Keep, |meta, predicate| {
             calls.extend(
-                Self::parse_paths(tokens, dollar_crate).map(|(path, range)| Self {
-                    path,
-                    location: source.record(range),
+                DerivePath::from_meta(&meta, dollar_crate).map(|derive| Self {
+                    path: derive.path,
+                    location: source.record(derive.range),
                     predicate: predicate.clone(),
                 }),
             );
@@ -144,15 +139,17 @@ impl DeriveMacroCall {
         }
         let mut defaults = Vec::new();
         let mut non_exhaustive = Vec::new();
-        Self::visit_attrs(variant, |meta, predicate| {
-            match meta.as_simple_atom().as_deref() {
+        visit_guarded_outer_metas(
+            variant,
+            UnsafeAttrHandling::Keep,
+            |meta, predicate| match meta.as_simple_atom().as_deref() {
                 Some("default") => defaults.push(predicate.unwrap_or(CfgPredicate::True)),
                 Some("non_exhaustive") => {
                     non_exhaustive.push(predicate.unwrap_or(CfgPredicate::True))
                 }
                 _ => {}
-            }
-        });
+            },
+        );
         if defaults.is_empty() {
             return None;
         }
@@ -168,73 +165,50 @@ impl DeriveMacroCall {
         }
         Some(cfg)
     }
+}
 
-    /// Read outer attributes together with the `cfg_attr` conditions that guard them.
-    fn visit_attrs(
-        item: &impl ast::HasAttrs,
-        mut visit: impl FnMut(ast::Meta, Option<CfgPredicate>),
-    ) {
-        // TODO: Extract attribute-parsing machinery and such (check r-a for references).
-        for attr in item.attrs().filter(|attr| attr.kind().is_outer()) {
-            let Some(meta) = attr.meta() else { continue };
-            Self::visit_meta(meta, None, &mut visit);
-        }
-    }
+/// In `#[derive(serde::Serialize)]` the call covers `serde::Serialize`, while the
+/// name under the cursor is just `Serialize`. We only need both ranges while reading syntax.
+pub struct DerivePath {
+    pub path: Path,
+    pub range: TextRange,
+    pub name_range: TextRange,
+}
 
-    /// Unwrap nested `cfg_attr`s while keeping the conditions that reach each inner attribute.
-    /// For `cfg_attr(a, cfg_attr(b, derive(Clone)))`, the callback receives `derive(Clone)`
-    /// guarded by `all(a, b)`.
-    fn visit_meta(
-        meta: ast::Meta,
-        predicate: Option<CfgPredicate>,
-        visit: &mut impl FnMut(ast::Meta, Option<CfgPredicate>),
-    ) {
-        if let ast::Meta::CfgAttrMeta(meta) = meta {
-            let nested_predicate = meta
-                .cfg_predicate()
-                .map(CfgPredicate::from_ast)
-                .unwrap_or(CfgPredicate::Invalid);
-            let predicate = match predicate {
-                Some(parent) => CfgPredicate::All(vec![parent, nested_predicate]),
-                None => nested_predicate,
-            };
-            for nested in meta.metas() {
-                Self::visit_meta(nested, Some(predicate.clone()), visit);
-            }
-        } else {
-            visit(meta, predicate);
-        }
-    }
-
+impl DerivePath {
     /// Syntax exposes the arguments of `#[derive(...)]` as a token tree.
     /// A derive list contains paths separated by commas. Reading tokens skips comments
     /// without losing the original range of each path, including a renamed import.
     /// The expansion's defining crate gives a path like `$crate::Duplicate` its root;
     /// ordinary source lowering has no such origin.
-    fn parse_paths(
-        tokens: ast::TokenTree,
+    pub fn from_meta(
+        meta: &ast::Meta,
         dollar_crate: Option<CrateRef>,
-    ) -> impl Iterator<Item = (Path, TextRange)> {
+    ) -> impl Iterator<Item = Self> {
         let mut path_text = String::new();
-        let mut range = None::<TextRange>;
-        tokens
-            .syntax()
-            .children_with_tokens()
+        let mut start = None;
+        let mut name_range = TextRange::default();
+        meta.as_simple_call()
+            .filter(|(name, _)| name == "derive")
+            .into_iter()
+            .flat_map(|(_, tokens)| tokens.syntax().children_with_tokens())
             .filter_map(|it| it.into_token())
             .filter_map(move |token| {
                 if token.kind().is_trivia() || token.kind() == T!['('] {
                     return None;
                 }
                 if matches!(token.kind(), T![,] | T![')']) {
-                    let path = range.take().and_then(|range| {
-                        Path::from_text(&path_text, dollar_crate).map(|path| (path, range))
+                    let start = start.take()?;
+                    let path = Path::from_text(&path_text, dollar_crate).map(|path| Self {
+                        path,
+                        range: TextRange::new(start, name_range.end()),
+                        name_range,
                     });
                     path_text.clear();
                     path
                 } else {
-                    range = Some(
-                        range.map_or(token.text_range(), |range| range.cover(token.text_range())),
-                    );
+                    name_range = token.text_range();
+                    start.get_or_insert(name_range.start());
                     path_text.push_str(token.text());
                     None
                 }

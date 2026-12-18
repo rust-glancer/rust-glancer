@@ -40,11 +40,14 @@ pub(crate) struct Parser<'t> {
 }
 
 impl<'t> Parser<'t> {
-    pub(super) fn new(inp: &'t Input) -> Parser<'t> {
+    pub(super) fn new(inp: &'t Input, pos: usize) -> Parser<'t> {
+        // Repeated prefix parses can start at each token in a long list.
+        // Avoid reserving room for the whole list at each position.
+        let capacity = if pos == 0 { 2 * inp.len() } else { 0 };
         Parser {
             inp,
-            pos: 0,
-            events: Vec::with_capacity(2 * inp.len()),
+            pos,
+            events: Vec::with_capacity(capacity),
             errors: Vec::new(),
             steps: Cell::new(0),
         }

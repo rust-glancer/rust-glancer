@@ -67,7 +67,7 @@ impl PathRoot {
 }
 
 /// Structured path used by DefMap path-resolution queries.
-#[derive(Debug, Clone, PartialEq, Eq, SchemaRead, SchemaWrite, MemorySize, Shrink)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, SchemaRead, SchemaWrite, MemorySize, Shrink)]
 pub struct Path {
     root: PathRoot,
     segments: Vec<Name>,

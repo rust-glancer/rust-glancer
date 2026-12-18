@@ -1,3 +1,8 @@
 [profile.default]
 fail-fast = false
 status-level = "skip"
+
+# Start the full registry check early so it can overlap with the rest of the suite.
+[[profile.default.overrides]]
+filter = 'test(=registry::tests::every_bundled_expander_compiles)'
+priority = 100

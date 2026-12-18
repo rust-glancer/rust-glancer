@@ -15,10 +15,10 @@ use rg_source::ReadError;
 use rg_std::UniqueVec;
 use rg_text::Name;
 
-use super::resolution_env::{CrateResolutionEnv, NameResolutionEnv};
+use super::resolution_env::{CrateResolutionEnv, MacroDefinitionEnv, NameResolutionEnv};
 use crate::{
-    ImportData, LocalDefKind, ModuleOrigin, NameBinding, NameBindingProvenance, NameBindingsView,
-    Namespace, NamespaceSet, PerNs, Visibility,
+    ImportData, LocalDefKind, MacroDefinitionView, ModuleOrigin, NameBinding,
+    NameBindingProvenance, NameBindingsView, Namespace, NamespaceSet, PerNs, Visibility,
 };
 
 /// Macro candidates kept in the buckets required by Rust lookup precedence.
@@ -466,7 +466,7 @@ impl<E: NameResolutionEnv + ?Sized> NameResolver<'_, E> {
     }
 }
 
-impl<E: CrateResolutionEnv + ?Sized> NameResolver<'_, E> {
+impl<'env, E: CrateResolutionEnv + ?Sized> NameResolver<'env, E> {
     /// Visit visible selected bindings without copying them into construction storage.
     pub(crate) fn visit_visible_bindings(
         &self,
@@ -485,6 +485,68 @@ impl<E: CrateResolutionEnv + ?Sized> NameResolver<'_, E> {
             }
         }
         Ok(())
+    }
+
+    /// A block can import its own name for an attribute, shadowing the surrounding
+    /// function's module. Qualified names start in the type namespace.
+    pub fn attribute_scope(
+        &self,
+        module: ModuleRef,
+        fallback: ModuleRef,
+        path: &Path,
+    ) -> Result<ModuleRef, ReadError> {
+        if module == fallback {
+            return Ok(module);
+        }
+        let Some(first) = path
+            .segments()
+            .first()
+            .filter(|_| path.root() == PathRoot::Relative)
+        else {
+            return Ok(fallback);
+        };
+        let namespace = if path.segments().len() == 1 {
+            Namespace::Macros
+        } else {
+            Namespace::Types
+        };
+        let mut scope = Some(module);
+        while let Some(current) = scope {
+            if self
+                .binding_in_module(module, current, first.as_str(), namespace)?
+                .is_some()
+            {
+                return Ok(current);
+            }
+            scope = self.env.parent_module(current)?;
+        }
+        Ok(fallback)
+    }
+
+    /// Resolve an attribute or derive to its macro declaration. Both the editor and expansion
+    /// use this lookup, which can find declarations even without registry rules.
+    ///
+    /// For `#[trace]`, check the module scope and then the standard prelude. A qualified name
+    /// such as `#[macros::trace]` follows the path to its module. These lookups are independent
+    /// of the source-order rules for `trace!()`.
+    pub fn attribute_definition(
+        &self,
+        module: ModuleRef,
+        path: &Path,
+    ) -> Result<Option<MacroDefinitionView<'env>>, ReadError>
+    where
+        E: MacroDefinitionEnv,
+    {
+        let binding = if let Some(name) = path.relative_single_name() {
+            let bindings = self.visible_unqualified_macro_bindings(module, [module], name)?;
+            bindings.module_scope.or(bindings.standard_prelude)
+        } else {
+            self.macro_binding(module, path)?
+        };
+        match binding {
+            Some(binding) => self.env.macro_definition_view(binding.def),
+            None => Ok(None),
+        }
     }
 
     /// Return the selected macro binding when it is visible to the caller.

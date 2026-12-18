@@ -6,7 +6,7 @@
 
 use rg_def_map::DefMapSource as _;
 use rg_ir_model::{CrateRef, DefMapRef, FileId, ImplRef, SemanticItemRef, TraitDefRef};
-use rg_semantic_ir::{SemanticItemSource as _, SemanticItemView};
+use rg_semantic_ir::{SemanticItemSource as _, SemanticItemView, SourceSelection};
 use rg_source::ReadError;
 
 use super::NarrowestSourceSite;
@@ -59,11 +59,10 @@ impl<'a, 'db> TraitImplSourceSiteScanner<'a, 'db> {
 
         // Rust permits item declarations inside bodies, including trait implementations. Owner spans
         // let us select only bodies that can contain this cursor.
-        for (body_ref, _) in
-            self.db
-                .body_ir
-                .bodies_at(self.crate_ref, self.file_id, self.offset, None)?
-        {
+        for (body_ref, _) in self.db.body_ir.bodies(
+            self.crate_ref,
+            SourceSelection::at(self.file_id, self.offset),
+        )? {
             self.scan_items(self.db.scope_items(DefMapRef::Body(body_ref))?, &mut best)?;
         }
         Ok(best.finish())

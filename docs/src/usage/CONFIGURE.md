@@ -65,3 +65,8 @@ is fully complete).
 Exact memory and indexing-time differences vary by machine, operating system, and project. If the
 default `faster-builds` mode uses too much RAM, try `lower-peak-memory` first and adjust the batch
 size only if needed.
+
+## Procedural macros
+
+The [procedural macro settings](PROC_MACROS.md#configuration) control which expander bundles
+and registries Rust Glancer uses. They can be shared in `.rust-glancer/config.toml` or set in the editor.

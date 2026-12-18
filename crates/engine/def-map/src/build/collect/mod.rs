@@ -17,7 +17,7 @@ use rg_workspace::CargoTarget;
 use super::{
     MacroSourceFileResolutions,
     crates::{CrateBuilder, ExternPreludeBuilder, KnownModuleFiles},
-    macros::{MacroCallOrigin, MacroScopeData},
+    macros::{ExpanderItems, MacroCallOrigin, MacroScopeData},
 };
 use crate::{
     DefMapBuilder, GeneratedItemStore, GeneratedSourceStoreId, ModuleBuilder, ModuleDocumentation,
@@ -34,6 +34,7 @@ pub(super) fn collect_crate(
     root_file_id: FileId,
     edition: RustEdition,
     cfg_options: CfgOptions,
+    may_have_expanders: bool,
     item_tree_package: &ItemTrees,
     roots: HashMap<Name, ModuleRef>,
     known_module_files: Arc<KnownModuleFiles>,
@@ -69,7 +70,9 @@ pub(super) fn collect_crate(
         prelude: None,
         member_inputs: HashMap::new(),
         macro_scopes: MacroScopeData::default(),
-        macro_directives: Vec::new(),
+        macro_expansions: Default::default(),
+        expander_items: ExpanderItems::new(may_have_expanders),
+        expander_budget: Default::default(),
         macro_source_file_requests: Vec::new(),
         pending_generated_modules: Vec::new(),
         pending_includes: Vec::new(),

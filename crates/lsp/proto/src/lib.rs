@@ -19,6 +19,7 @@ mod semantic_tokens;
 mod service;
 mod signature_help;
 mod snapshot;
+mod watched_files;
 
 pub use self::{
     client_capabilities::ClientCapabilities,
@@ -32,7 +33,8 @@ pub use self::{
     },
     config::{
         AnalysisCfgConfig, AnalysisConfig, CargoMetadataConfig, CargoMetadataTarget,
-        DiagnosticsConfig, EngineConfig, InlayHintsConfig, SysrootDiscovery,
+        DiagnosticsConfig, EngineConfig, InlayHintsConfig, ProcMacroConfig, ProcMacroDisable,
+        SysrootDiscovery,
     },
     error::EngineError,
     file_uri::{FileUriError, file_uri_to_path, path_for_editor, path_to_file_uri},
@@ -51,4 +53,5 @@ pub use self::{
         EditorDocumentSnapshot, EditorSnapshot, OpenDocumentSession, OpenDocumentsRevision,
         TargetDocumentRevision,
     },
+    watched_files::{FileIdentity, ObservedFile, is_rust_or_cargo_file},
 };

@@ -16,26 +16,17 @@
 
 use std::{collections::HashMap, sync::Arc};
 
+use rg_arena::Arena;
 use rg_ir_model::{CrateRef, FileId, LocalDefId, ModuleId, ModuleRef};
 use rg_item_tree::{BuiltinMacroItem, ItemTreeRef, MacroUseSelector};
+use rg_macro_runtime::{ExpansionOrigin, SharedMacroExpansionRuntime};
 use rg_parse::ModuleFileContext;
+use rg_source::QueryContext;
 use rg_text::Name;
 use rg_tt::{Span as TtSpan, TopSubtree};
 use wincode::{SchemaRead, SchemaWrite};
 
-use crate::macro_copies::ForwardedMacroInputs;
-
-mod attempts;
-mod builtin_derive;
-mod cfg_select;
-mod expand;
-mod generated;
-mod generated_tree;
-mod limits;
-mod members;
-mod resolve;
-mod textual_scope;
-
+pub(crate) use self::expander_item::{ExpanderEvaluation, owner::OwnerSyntax};
 pub use self::members::{AssociatedItemInput, AssociatedItemOwner, ExpandedAssociatedItems};
 pub(super) use self::{
     attempts::{
@@ -44,44 +35,119 @@ pub(super) use self::{
     },
     builtin_derive::BuiltinDeriveExpansion,
     expand::expand_expansion_attempts,
+    expander_item::{ExpanderItem, ExpanderItemKind, ExpanderItems},
     generated::{
         GeneratedOrigin, PendingGeneratedModule, PendingInclude, apply_pending_macro_source_files,
     },
-    limits::{MAX_MACRO_EXPANSION_DEPTH, PendingMacroExpansionLimitReport},
+    limits::{ExpanderWorkBudget, MAX_MACRO_EXPANSION_DEPTH, PendingMacroExpansionLimitReport},
     textual_scope::TextualMacroScopes,
 };
+use crate::macro_copies::ForwardedMacroInputs;
 
-#[derive(Debug, Clone)]
-pub(super) struct MacroDirective {
-    pub(super) call: MacroCallSite,
-    pub(super) origin: MacroCallOrigin,
-    pub(super) state: MacroDirectiveState,
-    pub(super) has_copy_coverage: bool,
+mod attempts;
+mod builtin_derive;
+mod cfg_select;
+mod expand;
+mod expander_inputs;
+mod expander_item;
+mod generated;
+mod generated_tree;
+mod limits;
+mod members;
+mod resolve;
+mod textual_scope;
+
+/// Share one macro cache across this crate's item and member queries during one Ajika operation.
+/// The crate argument groups callers even though constructing the runtime needs no input reads.
+/// Each caller still resolves its macro and observes the definition before using the cache.
+///
+/// `transient` releases the cache at operation end. Compiled macros are keyed by definition ID,
+/// so keeping them across source revisions could reuse a body changed by an edit. `returns(ref)`
+/// borrows that shared runtime from the operation, including when owners expand in parallel.
+#[ajika::query(transient, returns(ref))]
+fn shared_macro_runtime(
+    db: &QueryContext<'_>,
+    krate: CrateRef,
+) -> ajika::Result<SharedMacroExpansionRuntime> {
+    let _ = (db, krate);
+    Ok(SharedMacroExpansionRuntime::new())
 }
 
-impl MacroDirective {
-    /// Count only this invocation's ancestors. Retries and work from sibling invocations do not
-    /// consume its recursion allowance, and walking the existing links needs no depth table.
-    fn reaches_recursion_limit(&self, directives: &[Self]) -> bool {
-        let mut current = self;
-        for _ in 0..MAX_MACRO_EXPANSION_DEPTH {
-            let MacroCallOrigin::Generated { parent_call } = current.origin else {
-                return false;
-            };
-            current = &directives[parent_call];
+rg_arena::arena_id!(
+    /// One item macro invocation recorded during a crate build.
+    pub(super) ItemMacroExpansionId
+);
+
+pub(super) type ItemMacroExpansionArena = Arena<ItemMacroExpansionId, ItemMacroExpansion>;
+
+#[derive(Debug, Clone)]
+pub(super) struct ItemMacroExpansion {
+    pub(super) invocation: ItemMacroInvocation,
+    pub(super) origin: MacroCallOrigin,
+    pub(super) expansion_origin: ExpansionOrigin,
+}
+
+impl ItemMacroExpansion {
+    fn identity(&self) -> &str {
+        match &self.invocation {
+            ItemMacroInvocation::Bang(call) => call.site.identity(),
+            ItemMacroInvocation::AttributeOrDerive { name, .. } => name,
         }
-        true
     }
 }
 
-/// Says whether a queued macro call came from source or from another queued call.
+/// Both kinds of invocation can be the parent of generated calls. Only a bang call
+/// carries arguments, lookup state, and proof of which tokens are safe to rename.
+#[derive(Debug, Clone)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "Keep the common bang call inline in this build-only arena"
+)]
+pub(super) enum ItemMacroInvocation {
+    Bang(BangMacroCall),
+    AttributeOrDerive {
+        name: String,
+        site: TtSpan,
+        limit_reached: bool,
+    },
+}
+
+#[derive(Debug, Clone)]
+pub(super) struct BangMacroCall {
+    pub(super) site: MacroCallSite,
+    pub(super) state: BangMacroCallState,
+    pub(super) has_copy_coverage: bool,
+}
+
+/// Says whether an invocation came from source or from another expansion.
 ///
-/// Generated calls point back into the same append-only directive list. That one index is enough
-/// to reconstruct a diagnostic chain without retaining a second expansion graph.
+/// A generated call points back to its parent in the append-only expansion arena. Following those
+/// links gives us the expansion chain for limits and diagnostics.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum MacroCallOrigin {
     Source,
-    Generated { parent_call: usize },
+    Generated { parent_call: ItemMacroExpansionId },
+}
+
+impl MacroCallOrigin {
+    pub(super) fn expansion_origin(self, expansions: &ItemMacroExpansionArena) -> ExpansionOrigin {
+        match self {
+            Self::Source => ExpansionOrigin::Rust,
+            Self::Generated { parent_call } => expansions[parent_call].expansion_origin,
+        }
+    }
+
+    /// Retries and siblings do not consume the recursion allowance. Walk the parents
+    /// of this invocation so each independent expansion gets its own depth limit.
+    pub(super) fn reaches_recursion_limit(mut self, expansions: &ItemMacroExpansionArena) -> bool {
+        for _ in 0..MAX_MACRO_EXPANSION_DEPTH {
+            let Self::Generated { parent_call } = self else {
+                return false;
+            };
+            self = expansions[parent_call].origin;
+        }
+        true
+    }
 }
 
 /// Worklist state for an item-shaped macro call seen during def-map construction.
@@ -89,7 +155,7 @@ pub(super) enum MacroCallOrigin {
 /// Scheduling only needs to know when a call can be attempted again. Profiling records expansion
 /// results separately; successful, failed, and skipped calls all finish their work in this queue.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum MacroDirectiveState {
+pub(super) enum BangMacroCallState {
     /// The call has not yet been attempted.
     Pending,
     /// Lookup failed; retry only after imports have been refreshed.

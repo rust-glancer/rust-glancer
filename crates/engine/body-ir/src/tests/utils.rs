@@ -863,16 +863,14 @@ impl CrateBodyIrSnapshot<'_> {
                     self.render_expr(body, *child, depth + 2, dump);
                 }
             }
-            ExprKind::Path { .. } | ExprKind::Literal { .. } => {}
+            ExprKind::Path { .. } | ExprKind::Literal { .. } | ExprKind::Opaque { .. } => {}
             ExprKind::Continue { .. } | ExprKind::Underscore => {}
         }
     }
 
     fn render_expr_head(&self, body: BodyView<'_>, data: &ExprData) -> String {
         match &data.kind {
-            ExprKind::Block {
-                kind, label, scope, ..
-            } => {
+            ExprKind::Block { kind, label, .. } => {
                 let modifier = match kind {
                     ExprBlockKind::Plain => String::new(),
                     kind => format!(" {kind}"),
@@ -881,7 +879,7 @@ impl CrateBodyIrSnapshot<'_> {
                     "block{}{} s{}",
                     Self::render_label_suffix(label.as_ref()),
                     modifier,
-                    scope.0
+                    data.scope.0
                 )
             }
             ExprKind::Path { path } => format!("path {path}"),
@@ -904,6 +902,7 @@ impl CrateBodyIrSnapshot<'_> {
                     .unwrap_or_else(|| "<missing>".to_string());
                 format!("cast as {ty}")
             }
+            ExprKind::Opaque { ty } => format!("opaque {ty}"),
             ExprKind::Unary { op, .. } => {
                 let op = op
                     .as_ref()

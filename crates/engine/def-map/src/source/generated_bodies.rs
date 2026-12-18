@@ -76,7 +76,7 @@ impl GeneratedBodySyntax {
             syntax,
             expansion: parsed.expansion.clone(),
             source: parsed.source,
-            invocation,
+            invocation: invocation.filter(|_| !data.expansion_origin.is_from_proc_expander()),
         }))
     }
 }
@@ -96,7 +96,8 @@ fn body_expansion(
     krate: CrateRef,
     output: SavedItemExpansion,
 ) -> ajika::Result<ParsedBodyExpansion> {
-    let (data, forwarding) = output.load(db)?;
+    let (data, generated) = output.load(db)?;
+    let forwarding = generated.and_then(|data| data.forwarding.as_ref());
     let (root, spans) = if let Some(inputs) = forwarding.filter(|inputs| !inputs.is_empty()) {
         // Restore before parsing. A lifetime such as `'a` joins two token-tree spans into
         // one syntax token, and the parser needs the written origins when it joins them.
@@ -114,12 +115,20 @@ fn body_expansion(
     let span = inputs
         .token_span(data.call_site)
         .ok_or_else(|| ajika::Error::contract("generated body invocation range is absent"))?;
+    let input_span = generated
+        .and_then(|data| data.macro_input_span)
+        .and_then(|input| inputs.rewritten_input_span(input))
+        .unwrap_or(span);
     let expansion = ExpandedBodyMacro::new(
         root.clone(),
         spans,
-        BodyMacroInputSources::Declaration(inputs),
+        BodyMacroInputSources::Declaration {
+            sources: inputs,
+            input_span,
+        },
         data.call_site,
         data.dollar_crate.unwrap_or(krate),
+        data.expansion_origin,
     );
     Ok(ParsedBodyExpansion {
         root,

@@ -66,7 +66,17 @@ impl MetaTemplate {
         edition: impl Copy + Fn(SyntaxContext) -> Edition,
         pattern: TtIter<'_>,
     ) -> Result<Self, ParseError> {
-        MetaTemplate::parse(edition, pattern, Mode::Pattern)
+        MetaTemplate::parse(edition, pattern, Mode::Pattern { strict: false })
+    }
+
+    /// Ordinary macros recover from a misspelled fragment. A registry rule
+    /// must report the typo even if a later arm matches every example.
+    pub(crate) fn parse_expander_pattern(pattern: TtIter<'_>) -> Result<Self, ParseError> {
+        MetaTemplate::parse(
+            SyntaxContext::edition,
+            pattern,
+            Mode::Pattern { strict: true },
+        )
     }
 
     pub(crate) fn parse_template(
@@ -145,7 +155,7 @@ impl MetaTemplate {
                                     ParseError::unexpected("invalid metavariable expression")
                                 })?
                             }
-                            Mode::Pattern => {
+                            Mode::Pattern { .. } => {
                                 return Err(ParseError::unexpected(
                                     "`${}` metavariable expressions are not allowed in matchers",
                                 ));
@@ -179,7 +189,7 @@ impl MetaTemplate {
                             Op::Var { name, kind, id }
                         }
                         tt::Leaf::Punct(punct @ tt::Punct { char: '$', .. }) => match mode {
-                            Mode::Pattern => {
+                            Mode::Pattern { .. } => {
                                 return Err(ParseError::unexpected(
                                     "`$$` is not allowed on the pattern side",
                                 ));
@@ -230,43 +240,20 @@ impl MetaTemplate {
         src: &mut TtIter<'_>,
         mode: Mode,
     ) -> Result<Option<MetaVarKind>, ParseError> {
-        if let Mode::Pattern = mode {
+        if let Mode::Pattern { strict } = mode {
             src.expect_char(':')
                 .map_err(|()| ParseError::unexpected("missing fragment specifier"))?;
             let ident = src
                 .expect_ident()
                 .map_err(|()| ParseError::unexpected("missing fragment specifier"))?;
-            let kind = match ident.sym.as_str() {
-                "path" => MetaVarKind::Path,
-                "ty" => MetaVarKind::Ty,
-                "pat" => {
-                    if edition(ident.span.ctx).at_least_2021() {
-                        MetaVarKind::Pat
-                    } else {
-                        MetaVarKind::PatParam
-                    }
-                }
-                "pat_param" => MetaVarKind::PatParam,
-                "stmt" => MetaVarKind::Stmt,
-                "block" => MetaVarKind::Block,
-                "meta" => MetaVarKind::Meta,
-                "item" => MetaVarKind::Item,
-                "vis" => MetaVarKind::Vis,
-                "expr" => {
-                    if edition(ident.span.ctx).at_least_2024() {
-                        MetaVarKind::Expr(ExprKind::Expr)
-                    } else {
-                        MetaVarKind::Expr(ExprKind::Expr2021)
-                    }
-                }
-                "expr_2021" => MetaVarKind::Expr(ExprKind::Expr2021),
-                "ident" => MetaVarKind::Ident,
-                "tt" => MetaVarKind::Tt,
-                "lifetime" => MetaVarKind::Lifetime,
-                "literal" => MetaVarKind::Literal,
-                _ => return Ok(None),
-            };
-            return Ok(Some(kind));
+            let kind = MetaVarKind::parse(ident.sym.as_str(), || edition(ident.span.ctx));
+            if strict && kind.is_none() {
+                return Err(ParseError::unexpected(&format!(
+                    "unknown matcher fragment {}",
+                    ident.sym
+                )));
+            }
+            return Ok(kind);
         };
         Ok(None)
     }
@@ -514,6 +501,41 @@ pub(crate) enum MetaVarKind {
     Literal,
 }
 
+impl MetaVarKind {
+    pub(crate) fn parse(name: &str, edition: impl FnOnce() -> Edition) -> Option<Self> {
+        Some(match name {
+            "path" => Self::Path,
+            "ty" => Self::Ty,
+            "pat" => {
+                if edition().at_least_2021() {
+                    Self::Pat
+                } else {
+                    Self::PatParam
+                }
+            }
+            "pat_param" => Self::PatParam,
+            "stmt" => Self::Stmt,
+            "block" => Self::Block,
+            "meta" => Self::Meta,
+            "item" => Self::Item,
+            "vis" => Self::Vis,
+            "expr" => {
+                if edition().at_least_2024() {
+                    Self::Expr(ExprKind::Expr)
+                } else {
+                    Self::Expr(ExprKind::Expr2021)
+                }
+            }
+            "expr_2021" => Self::Expr(ExprKind::Expr2021),
+            "ident" => Self::Ident,
+            "tt" => Self::Tt,
+            "lifetime" => Self::Lifetime,
+            "literal" => Self::Literal,
+            _ => return None,
+        })
+    }
+}
+
 #[derive(Clone, Debug, Eq)]
 pub(crate) enum Separator {
     Literal(tt::Literal),
@@ -543,6 +565,6 @@ impl PartialEq for Separator {
 
 #[derive(Clone, Copy)]
 enum Mode {
-    Pattern,
+    Pattern { strict: bool },
     Template,
 }

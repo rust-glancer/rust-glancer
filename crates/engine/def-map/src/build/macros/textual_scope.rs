@@ -13,14 +13,12 @@ use wincode::{SchemaRead, SchemaWrite};
 
 use super::ItemOrder;
 
-/// Textual scope for `macro_rules!` definitions.
-///
-/// Unlike ordinary macro namespace bindings, textual `macro_rules!` visibility depends on source
-/// order and on the declaration position of nested modules.
+/// Every child can see macros defined before its declaration in the parent.
+/// Only a `#[macro_use]` child also supplies macros to its parent.
 #[derive(Debug, Clone, Default, PartialEq, Eq, SchemaRead, SchemaWrite)]
 pub(crate) struct TextualMacroScopes {
-    definitions: HashMap<ModuleId, HashMap<Name, Vec<TextualMacroDefinition>>>,
-    module_declaration_orders: HashMap<ModuleId, ItemOrder>,
+    scopes: HashMap<ModuleId, TextualMacroScope>,
+    module_declarations: HashMap<ModuleId, ModuleDeclaration>,
 }
 
 impl TextualMacroScopes {
@@ -31,73 +29,100 @@ impl TextualMacroScopes {
         local_def: LocalDefId,
         order: ItemOrder,
     ) {
-        self.definitions
+        self.scopes
             .entry(module)
             .or_default()
+            .definitions
             .entry(name)
             .or_default()
             .push(TextualMacroDefinition { local_def, order });
     }
 
-    pub(crate) fn record_module_declaration(&mut self, module: ModuleId, order: ItemOrder) {
-        self.module_declaration_orders.insert(module, order);
-    }
-
-    pub(crate) fn import_module_definitions(
+    /// Remember which children supply macros. An attribute or a macro call can
+    /// add definitions to a child after we finish walking its written items.
+    pub(crate) fn record_module_declaration(
         &mut self,
-        target_module: ModuleId,
-        source_module: ModuleId,
+        parent: ModuleId,
+        child: ModuleId,
         order: ItemOrder,
-        selector: &MacroUseSelector,
+        macro_use: Option<MacroUseSelector>,
     ) {
-        let Some(source_definitions) = self.definitions.get(&source_module) else {
-            return;
-        };
-
-        // `#[macro_use] mod ...` is legacy surface area that we support as a practical shortcut:
-        // macro_rules! definitions from the child become textual definitions in the parent at the
-        // module declaration position. This matches the important valid-code behavior without
-        // modeling every invalid intermediate state accepted or rejected by rustc.
-        let mut imported = Vec::new();
-        for (name, definitions) in source_definitions {
-            if !selector.allows(name) {
-                continue;
-            }
-            for definition in definitions {
-                imported.push((name.clone(), definition.local_def));
-            }
-        }
-
-        let target_definitions = self.definitions.entry(target_module).or_default();
-        for (name, local_def) in imported {
-            target_definitions
-                .entry(name)
+        self.module_declarations
+            .insert(child, ModuleDeclaration { parent, order });
+        if let Some(selector) = macro_use {
+            self.scopes
+                .entry(parent)
                 .or_default()
-                .push(TextualMacroDefinition {
-                    local_def,
-                    order: order.clone(),
-                });
+                .macro_use_children
+                .push((child, selector));
         }
     }
 
-    pub(crate) fn module_declaration_order(&self, module: ModuleId) -> Option<&ItemOrder> {
-        self.module_declaration_orders.get(&module)
+    /// Look up a call in its module first. Each time we move to a parent,
+    /// the child's declaration becomes the new cutoff for visible macros.
+    pub(super) fn resolve(
+        &self,
+        mut module: ModuleId,
+        name: &Name,
+        order: &ItemOrder,
+    ) -> Option<LocalDefId> {
+        let mut before = order;
+        loop {
+            if let Some(def) = self.latest_in_module(module, name, Some(before)) {
+                return Some(def);
+            }
+            let declaration = self.module_declarations.get(&module)?;
+            module = declaration.parent;
+            before = &declaration.order;
+        }
     }
 
-    pub(crate) fn latest_before(
+    /// A `#[macro_use]` import sees the end of the child, including its own
+    /// imports. Stay inside that subtree so we never follow the link back up.
+    fn latest_in_module(
         &self,
         module: ModuleId,
         name: &Name,
-        boundary: &ItemOrder,
+        before: Option<&ItemOrder>,
     ) -> Option<LocalDefId> {
-        self.definitions
-            .get(&module)?
-            .get(name)?
-            .iter()
-            .filter(|definition| definition.order < *boundary)
+        let scope = self.scopes.get(&module)?;
+        let visible = |order: &ItemOrder| before.is_none_or(|boundary| order < boundary);
+        let mut latest = scope
+            .definitions
+            .get(name)
+            .into_iter()
+            .flatten()
+            .filter(|definition| visible(&definition.order))
             .max_by_key(|definition| &definition.order)
-            .map(|definition| definition.local_def)
+            .map(|definition| (&definition.order, definition.local_def));
+
+        // Compare the position of `#[macro_use] mod child;` with the latest
+        // match so far. Definitions inside the child have their own ordering.
+        for (child, selector) in &scope.macro_use_children {
+            let order = &self.module_declarations[child].order;
+            if !visible(order) || latest.is_some_and(|(best, _)| best >= order) {
+                continue;
+            }
+            if selector.allows(name)
+                && let Some(def) = self.latest_in_module(*child, name, None)
+            {
+                latest = Some((order, def));
+            }
+        }
+        latest.map(|(_, def)| def)
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, SchemaRead, SchemaWrite)]
+struct ModuleDeclaration {
+    parent: ModuleId,
+    order: ItemOrder,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, SchemaRead, SchemaWrite)]
+struct TextualMacroScope {
+    definitions: HashMap<Name, Vec<TextualMacroDefinition>>,
+    macro_use_children: Vec<(ModuleId, MacroUseSelector)>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, SchemaRead, SchemaWrite)]

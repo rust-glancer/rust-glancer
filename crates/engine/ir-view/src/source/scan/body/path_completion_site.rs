@@ -13,60 +13,26 @@
 //! model::$0                  qualifier `model`, empty replacement span
 //! ```
 
-use rg_body_ir::{BodyPath, BodyReader, BodySourceStore, BodyView, ExprKind, PatData, PatKind};
-use rg_ir_model::{BodyRef, CrateRef, FileId, ScopeId, Span};
+use rg_body_ir::{BodyPath, BodySourceStore, BodyView, ExprKind, PatData, PatKind};
+use rg_ir_model::{BodyRef, ScopeId, Span};
 use rg_item_tree::{SourceLocations, TypePath};
 use rg_source::ReadError;
 
 use super::{
-    BodyAssociatedTypeBindingSite, BodyQualifiedPathContext, PathCompletionSite,
-    PatternCompletionKind, sites::BodyScanSites,
+    BodyAssociatedTypeBindingSite, BodyCompletionScanner, BodyQualifiedPathContext,
+    PathCompletionSite, PatternCompletionKind, sites::BodyScanSites,
 };
 use crate::source::scan::{
     NarrowestSourceSite, TypeNamePosition,
     type_path::{AssociatedTypeBindingSyntax, TypePathCompletionSite},
 };
 
-/// Finds the source site that belongs to a qualified-path completion offset.
-///
-/// The surrounding syntax supplies the expected namespace: type annotations and record
-/// constructors request types, while ordinary expression and tuple/unit pattern paths request
-/// values.
-pub(crate) struct PathCompletionSiteScanner<'txn, 'db> {
-    body_ir: &'txn BodyReader<'db>,
-    crate_ref: CrateRef,
-    file_id: FileId,
-    offset: u32,
-}
-
-impl<'txn, 'db> PathCompletionSiteScanner<'txn, 'db> {
-    pub(crate) fn new(
-        body_ir: &'txn BodyReader<'db>,
-        crate_ref: CrateRef,
-        file_id: FileId,
-        offset: u32,
-    ) -> Self {
-        Self {
-            body_ir,
-            crate_ref,
-            file_id,
-            offset,
-        }
-    }
-
+impl BodyCompletionScanner<'_, '_> {
     /// Returns the smallest type or value path whose segment prefix accepts completions.
     pub(crate) fn site_at_path(&self) -> Result<Option<PathCompletionSite>, ReadError> {
         let mut best = NarrowestSourceSite::new();
 
-        for (body_ref, body) in
-            self.body_ir
-                .bodies_at(self.crate_ref, self.file_id, self.offset, None)?
-        {
-            // A body can end at the cursor while its last path is still being typed.
-            if !body.source().span.touches(self.offset) {
-                continue;
-            }
-
+        for (body_ref, body) in self.bodies(None)? {
             self.scan_type_paths(body_ref, body, &mut best);
             self.scan_body_paths(body_ref, body, &mut best);
         }
@@ -100,15 +66,8 @@ impl<'txn, 'db> PathCompletionSiteScanner<'txn, 'db> {
     ) -> Result<Option<BodyAssociatedTypeBindingSite>, ReadError> {
         let mut best = NarrowestSourceSite::new();
 
-        for (body_ref, body) in
-            self.body_ir
-                .bodies_at(self.crate_ref, self.file_id, self.offset, None)?
-        {
-            if !body.source().span.touches(self.offset) {
-                continue;
-            }
-
-            BodyScanSites::written(body).walk_type_paths(Some(self.file_id), |site| {
+        for (body_ref, body) in self.bodies(None)? {
+            BodyScanSites::exact(body).walk_type_paths(Some(self.file_id), |site| {
                 let Some(binding) = site_at(site.path, self.offset, body.sources()) else {
                     return;
                 };
@@ -137,7 +96,7 @@ impl<'txn, 'db> PathCompletionSiteScanner<'txn, 'db> {
         body: BodyView<'_>,
         best: &mut NarrowestSourceSite<PathCompletionSite>,
     ) {
-        let sites = BodyScanSites::written(body);
+        let sites = BodyScanSites::including_expansions(body);
         sites.walk_type_paths(Some(self.file_id), |site| {
             if let Some(completion_site) = self.site_for_type_path(
                 body_ref,
@@ -164,10 +123,9 @@ impl<'txn, 'db> PathCompletionSiteScanner<'txn, 'db> {
         best: &mut NarrowestSourceSite<PathCompletionSite>,
     ) {
         for expr_data in body.exprs() {
-            if !body
-                .source_at(expr_data.source)
-                .is_written_in_file(self.file_id)
-            {
+            // A macro can supply the surrounding expression. Check the
+            // segment being edited against the input inside `scan_body_path`.
+            if body.source_at(expr_data.source).file_id != self.file_id {
                 continue;
             }
             match &expr_data.kind {
@@ -193,7 +151,7 @@ impl<'txn, 'db> PathCompletionSiteScanner<'txn, 'db> {
             }
         }
 
-        let sites = BodyScanSites::written(body);
+        let sites = BodyScanSites::exact(body);
         sites.walk_pats(Some(self.file_id), Some(self.offset), |site| {
             self.scan_pat_data(body_ref, body, site.scope, site.data, best);
         });
@@ -306,8 +264,11 @@ impl<'txn, 'db> PathCompletionSiteScanner<'txn, 'db> {
         context: BodyQualifiedPathContext,
     ) -> Option<PathCompletionSite> {
         let last_segment_idx = path.segment_count().checked_sub(1)?;
-        let last_segment_span = path.last_segment_location().map(|id| sources.span(id))?;
-        let span = self.empty_member_span(sources.span(path.location), last_segment_span)?;
+        // With no name to replace, the separator itself must belong to the
+        // caller. A fallback span covering the invocation can't establish that.
+        let path_span = sources.editable_span(Some(path.location))?;
+        let last_segment_span = sources.editable_span(path.last_segment_location())?;
+        let span = self.empty_member_span(path_span, last_segment_span)?;
         let module_qualifier = path.prefix_through(last_segment_idx);
         let associated_qualifier = path.associated_prefix_through(last_segment_idx)?.into();
 
@@ -337,7 +298,7 @@ impl<'txn, 'db> PathCompletionSiteScanner<'txn, 'db> {
         best: &mut NarrowestSourceSite<PathCompletionSite>,
     ) {
         for idx in 1..path.segment_count() {
-            let Some(span) = path.segment_location(idx).map(|id| sources.span(id)) else {
+            let Some(span) = sources.editable_span(path.segment_location(idx)) else {
                 continue;
             };
             if !span.touches(self.offset) {

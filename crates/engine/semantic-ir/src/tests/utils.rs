@@ -11,6 +11,7 @@ use rg_workspace::{CargoTarget, Package, TargetKind, WorkspaceMetadata};
 
 use crate::{
     ItemLookupQuery, ItemReader, ItemResolutionQuery, ItemStoreQuery, SemanticItemView,
+    TypePathContext,
     testonly::{SemanticIrFixture, SemanticIrView},
 };
 
@@ -184,16 +185,24 @@ impl<'a> ProjectSemanticQuerySnapshot<'a> {
         let lookup_query =
             ItemLookupQuery::build_from(reader, crate_ref, &rg_std::CancellationToken::new())
                 .expect("fixture semantic lookup query should build");
-        let type_defs = ItemResolutionQuery::new(&definitions, &reader)
-            .type_defs_for_path(
-                ModuleRef {
-                    origin: DefMapRef::Crate(crate_ref),
-                    module: module_id,
+        let mut type_defs = ItemResolutionQuery::new(&definitions, &reader)
+            .semantic_items_for_type_path(
+                TypePathContext {
+                    module: ModuleRef {
+                        origin: DefMapRef::Crate(crate_ref),
+                        module: module_id,
+                    },
+                    self_owner: None,
                 },
                 &path,
             )
-            .expect("fixture semantic query should resolve type path");
-        let mut type_defs = type_defs.into_vec();
+            .expect("fixture semantic query should resolve type path")
+            .into_iter()
+            .filter_map(|item| match item {
+                SemanticItemRef::TypeDef(ty) => Some(ty),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
         type_defs.sort_by_key(|ty| self.render_type_def_ref(&reader, *ty));
 
         if type_defs.is_empty() {

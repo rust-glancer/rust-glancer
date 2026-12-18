@@ -1,0 +1,97 @@
+macro_rules! {
+    exports $Trait($helper, $leaf, $skip, $handler) {
+        MemorySize(memsize, memsize_leaf, memsize_skip, memsize_with),
+        Shrink(shrink, shrink_leaf, shrink_skip, shrink_with),
+    }
+
+    derive() ($d:struct_or_enum) => {
+        // A quoted crate path or predicate can be read for navigation, but we
+        // cannot paste its contents into the impl. Don't guess a different impl.
+        ${when none d.options($helper, (crate_path = $path:literal), (bound = $bound:literal))
+          let types = select { for p in d.generics.params let (type) = p.kind yield p }
+          let infer = match {
+              when none types => {};
+              when any d.options($helper, (leaf), (no_auto_bound), (with = $path:literal)) => {};
+
+              // Pair<T, U>(T, #[shrink(skip)] U) needs Shrink only for T.
+              // With skipped or custom fields, approximate inferred bounds
+              // using the field types that the generated method visits.
+              when any {
+                  for f in d.all_fields
+                  when any f.options($helper, (skip), (with = $path:literal))
+              } => { fields };
+              when any {
+                  let ($(#[$attrs:meta])* $vis:vis enum $name:ident $rest:tokens) = d
+                  for v in d.variants
+                  when any v.options($helper, (skip))
+              } => { fields };
+              _ => { params };
+          }
+          let bounds = match infer {
+              (params) => { ${for p in types { ${p.name}: ::rg_std::$Trait, }} };
+              (fields) => {
+                  ${for f in d.all_fields
+                    when none f.parent.options($helper, (skip))
+                    when none f.options($helper, (skip), (with = $path:literal))
+                    { ${f.ty}: ::rg_std::$Trait, }}
+              };
+              _ => {};
+          }
+          let name = { $Trait }
+          {
+              impl ${d.impl_generics} ::rg_std::$Trait for ${d.ty} ${d.where_clause($bounds)} {
+                  ${match name {
+                      (MemorySize) => {
+                          fn record_memory_children(&self, recorder: &mut ::rg_std::MemoryRecorder) {}
+                      };
+                      (Shrink) => { fn shrink_to_fit(&mut self) {} };
+                      _ => {};
+                  }}
+              }
+          }}
+    } reads {
+        ${for attr in d.attrs(#[$helper($args:tokens)]) {
+            ${for opt in attr.args.entries((leaf)) { note(${opt.head}, $leaf); }}
+            ${for opt in attr.args.entries((no_auto_bound)) { note(${opt.head}, no_auto_bound); }}
+            ${for opt in attr.args.entries((crate_path = $path:literal)) {
+                note(${opt.head}, crate_path);
+                path_in_string(${opt.path}, module);
+            }}
+            ${for opt in attr.args.entries((bound = $predicate:literal)) {
+                note(${opt.head}, bound);
+                where_in_string(${opt.predicate});
+            }}
+            ${let kind = { $Trait } let (MemorySize) = kind
+              for opt in attr.args.entries((with = $path:literal)) {
+                note(${opt.head}, $handler);
+                path_in_string(${opt.path}, value);
+            }}
+        }}
+        ${let ($(#[$attrs:meta])* $vis:vis enum $name:ident $rest:tokens) = d
+          for v in d.variants
+          for attr in v.attrs(#[$helper($args:tokens)]) {
+              ${for opt in attr.args.entries((skip)) { note(${opt.head}, $skip); }}
+              ${let kind = { $Trait } let (MemorySize) = kind
+                for opt in attr.args.entries((scope = $label:literal)) {
+                  note(${opt.head}, scope, ::rg_std::MemoryRecorder::scope);
+              }}
+          }}
+        ${when none d.options($helper, (leaf), (with = $handler_path:literal))
+          for f in d.all_fields
+          for attr in f.attrs(#[$helper($args:tokens)])
+          when none f.parent.options($helper, (skip))
+          {
+              ${for opt in attr.args.entries((skip)) { note(${opt.head}, $skip); }}
+              ${let kind = { $Trait } let (MemorySize) = kind {
+                  ${for opt in attr.args.entries((inline)) { note(${opt.head}, inline); }}
+                  ${for opt in attr.args.entries((scope = $label:literal)) {
+                      note(${opt.head}, scope, ::rg_std::MemoryRecorder::scope);
+                  }}
+              }}
+              ${for opt in attr.args.entries((with = $path:literal)) {
+                  note(${opt.head}, $handler);
+                  path_in_string(${opt.path}, value);
+              }}
+          }}
+    };
+}

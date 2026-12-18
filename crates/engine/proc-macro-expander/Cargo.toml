@@ -1,0 +1,49 @@
+[package]
+name = "rg_proc_macro_expander"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Declarative proc-macro expanders for Rust Glancer."
+
+[dependencies]
+anyhow.workspace = true
+cargo_metadata.workspace = true
+heck.workspace = true
+hex.workspace = true
+miniz_oxide = { workspace = true, features = ["std"] }
+proc-macro2.workspace = true
+rayon.workspace = true
+rg_arena.workspace = true
+rg_builtin_proc_macros.workspace = true
+rg_cfg_eval.workspace = true
+rg_ir_model.workspace = true
+quote.workspace = true
+rg_macro_expand.workspace = true
+rg_std.workspace = true
+rg_syntax.workspace = true
+rg_text.workspace = true
+rg_tt.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tempfile.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+syn = { workspace = true, features = ["full"] }
+toml_edit = { workspace = true, features = ["parse"] }
+wincode.workspace = true
+
+[build-dependencies]
+hex.workspace = true
+miniz_oxide.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+toml_edit = { workspace = true, features = ["parse"] }
+
+[dev-dependencies]
+expect-test.workspace = true
+test_fixture.workspace = true
+
+[lints]
+workspace = true

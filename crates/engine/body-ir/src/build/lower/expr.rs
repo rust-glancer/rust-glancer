@@ -178,7 +178,7 @@ impl BodyLowering<'_> {
 
     fn lower_cast_expr(&mut self, cast: ast::CastExpr, scope: ScopeId) -> ExprId {
         let expr = cast.expr().map(|expr| self.lower_expr(expr, scope));
-        let ty = cast.ty().map(|ty| self.lower_type_ref(ty));
+        let ty = cast.ty().map(|ty| self.lower_type_ref(ty, scope));
 
         self.alloc_expr(cast.syntax(), scope, ExprKind::Cast { expr, ty })
     }
@@ -260,7 +260,7 @@ impl BodyLowering<'_> {
         let ret_ty = closure
             .ret_type()
             .and_then(|ret_ty| ret_ty.ty())
-            .map(|ty| self.lower_type_ref(ty));
+            .map(|ty| self.lower_type_ref(ty, closure_scope));
         let body = closure
             .body()
             .map(|body| self.lower_expr(body, closure_scope));
@@ -284,7 +284,7 @@ impl BodyLowering<'_> {
     fn lower_closure_param(&mut self, param: ast::Param, scope: ScopeId) -> ClosureParamData {
         // Closure parameters introduce bindings only inside the closure-owned scope.
         let source = self.source_id(param.syntax());
-        let annotation = param.ty().map(|ty| self.lower_type_ref(ty));
+        let annotation = param.ty().map(|ty| self.lower_type_ref(ty, scope));
         let (pat, bindings) = match param.pat() {
             Some(pat) => self.lower_pat(pat, scope, BindingKind::Param, annotation.clone()),
             None => {
@@ -623,7 +623,9 @@ impl BodyLowering<'_> {
         let spread = field_list
             .as_ref()
             .and_then(|field_list| self.lower_record_expr_spread(field_list, scope));
-        let path = record.path().and_then(|path| self.lower_body_path(path));
+        let path = record
+            .path()
+            .and_then(|path| self.lower_body_path(path, scope));
 
         self.alloc_expr(
             record.syntax(),
@@ -704,7 +706,7 @@ impl BodyLowering<'_> {
     /// Example: the initializer in `let value = make_expr!();` is expanded as an expression. A
     /// standalone `make_stmts!();` statement is handled earlier by statement lowering instead.
     fn lower_macro_expr(&mut self, expr: ast::MacroExpr, scope: ScopeId) -> ExprId {
-        let call_source = self.expression_source(expr.syntax());
+        let call_source = self.fragment_source(expr.syntax());
         let Some(call) = expr.macro_call() else {
             return self.lower_unknown_with_direct_children(expr.syntax(), scope);
         };
@@ -714,7 +716,10 @@ impl BodyLowering<'_> {
     }
 
     fn lower_path_expr(&mut self, expr: ast::PathExpr, scope: ScopeId) -> ExprId {
-        let Some(path) = expr.path().and_then(|path| self.lower_body_path(path)) else {
+        let Some(path) = expr
+            .path()
+            .and_then(|path| self.lower_body_path(path, scope))
+        else {
             return self.lower_unknown_expr(expr.syntax(), scope);
         };
 

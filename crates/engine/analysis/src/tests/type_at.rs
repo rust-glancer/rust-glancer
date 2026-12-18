@@ -146,6 +146,53 @@ pub fn use_it(mut user: User, value: u8) {
 }
 
 #[test]
+fn sysroot_pattern_fields_supply_auto_traits_and_keep_their_written_types() {
+    check_analysis_with_fake_sysroot(
+        r#"
+//- /src/lib.rs crate:app
+use core::{marker::Unpin, num::niche_types::UsizeNoHighBit, ptr::NonNull};
+
+struct Buffer(NonNull<u8>, UsizeNoHighBit);
+
+struct Probe<T>(T);
+impl<T: Unpin> Probe<T> {
+    fn byte(self) -> u8 { 0 }
+}
+
+macro_rules! pattern_type {
+    ($($tt:tt)*) => { Pinned };
+}
+struct Pinned;
+impl !Unpin for Pinned {}
+struct Local(pattern_type!(usize is 0..=1));
+
+fn check(buffer: Buffer, local: Local, ptr: NonN$0ull<u8>, capacity: UsizeNoHighBit) { // hover("written pointer type").in_lib("app")
+    let byte$0 = Probe(buffer).byte(); // ty("method on the buffer with pattern-typed fields").in_lib("app")
+    let user$0 = Probe(local).byte(); // ty("method cannot use a user macro's apparent base").in_lib("app")
+    UsizeNoHighBit(1$0); // ty("generated tuple constructor argument").in_lib("app")
+    let limit$0 = capacity.0; // ty("generated tuple field access").in_lib("app")
+}
+"#,
+        expect![[r#"
+            // written pointer type
+            range: 17:45-17:52
+            block:
+              kind: struct
+              path: core::ptr::NonNull
+              signature:
+                pub struct NonNull<T> {
+                    pointer: crate::pattern_type!(*const T is !null),
+                }
+
+            u8 // method on the buffer with pattern-typed fields
+            <unknown> // method cannot use a user macro's apparent base
+            usize // generated tuple constructor argument
+            usize // generated tuple field access
+        "#]],
+    );
+}
+
+#[test]
 fn selects_methods_by_the_adjusted_self_parameter() {
     check_analysis(
         r#"

@@ -4,6 +4,7 @@ use std::sync::{Arc, Mutex};
 
 use anyhow::Context as _;
 use rg_def_map::CrateDependencies;
+use rg_source::SourcePathObserver;
 use rg_std::MemorySize as _;
 use rg_workspace::{CargoMetadataConfig, WorkspaceLoweringConfig, WorkspaceMetadata};
 
@@ -21,6 +22,7 @@ pub struct ProjectBuilder {
     reuse_cache: bool,
     process_memory_sampler: Option<ProcessMemorySampler>,
     memory_hooks: Arc<dyn ProjectMemoryHooks>,
+    path_observer: Option<Arc<dyn SourcePathObserver>>,
 }
 
 impl ProjectBuilder {
@@ -32,6 +34,7 @@ impl ProjectBuilder {
             reuse_cache: true,
             process_memory_sampler: None,
             memory_hooks: Arc::new(NoopProjectMemoryHooks),
+            path_observer: None,
         }
     }
 
@@ -64,9 +67,20 @@ impl ProjectBuilder {
         self
     }
 
+    /// Follow new dependencies during indexing and later requests without scanning the
+    /// project's source tables after each request.
+    pub fn path_observer(mut self, observer: Arc<dyn SourcePathObserver>) -> Self {
+        self.path_observer = Some(observer);
+        self
+    }
+
     pub fn build(mut self) -> anyhow::Result<Project> {
-        let mut queries = ProjectQueries::open(&self.workspace, self.reuse_cache)
-            .context("open project query storage")?;
+        let mut queries = ProjectQueries::open(
+            &self.workspace,
+            self.reuse_cache,
+            self.path_observer.clone(),
+        )
+        .context("open project query storage")?;
         let state = queries
             .update_saved(|database| {
                 let targets = database.update_inputs(|update| {
@@ -82,6 +96,7 @@ impl ProjectBuilder {
             workspace_lowering_config: self.workspace_lowering_config,
             cargo_metadata_config: self.cargo_metadata_config,
             memory_hooks: self.memory_hooks,
+            path_observer: self.path_observer,
         };
         project.collect_at(ProjectMemoryPurgePoint::AfterProjectBuild);
         let bytes = self

@@ -51,7 +51,8 @@ impl BuiltinDeriveExpansion {
                 // TODO: Support union derives and declarations collected inside bodies.
                 continue;
             }
-            let Some((item, origin_source)) = Self::source_item(state, package, declaration.source)
+            let Some((item, origin_source)) = state
+                .source_item(package, declaration.source)
                 .context("read builtin derive input")?
             else {
                 continue;
@@ -125,30 +126,6 @@ impl BuiltinDeriveExpansion {
         );
     }
 
-    /// A derive can come from a source file or from another macro's output. Keep the original
-    /// item-tree source alongside the item so the generated impl retains its source provenance.
-    fn source_item<'a>(
-        state: &'a CrateBuilder,
-        package: &'a ItemTrees,
-        source: ItemSource,
-    ) -> anyhow::Result<Option<(&'a ItemNode, ItemTreeRef)>> {
-        let (item, origin_source) = match source.kind {
-            ItemSourceKind::ItemTree(source) => (package.item(source), source),
-            ItemSourceKind::Generated(source) => {
-                let source_data = state
-                    .generated_items
-                    .source(source.source())
-                    .context("fetch generated derive input")?;
-                (
-                    state.generated_items.item(source),
-                    source_data.origin_source,
-                )
-            }
-            ItemSourceKind::Synthetic(_) | ItemSourceKind::Body(_) => return Ok(None),
-        };
-        Ok(item.map(|item| (item, origin_source)))
-    }
-
     /// Derives use the macro namespace, including imported aliases and the prelude. They do not
     /// use the textual scope of `macro_rules!` invocations.
     fn resolve_builtin<E>(
@@ -159,24 +136,7 @@ impl BuiltinDeriveExpansion {
     where
         E: CrateResolutionEnv + MacroDefinitionEnv,
     {
-        let resolver = NameResolver::new(env);
-        let binding = if let Some(name) = path.relative_single_name() {
-            let bindings = resolver
-                .visible_unqualified_macro_bindings(module, [module], name)
-                .context("resolve unqualified derive macro")?;
-            bindings.module_scope.or(bindings.standard_prelude)
-        } else {
-            resolver
-                .macro_binding(module, path)
-                .context("resolve qualified derive macro")?
-        };
-        let Some(binding) = binding else {
-            return Ok(None);
-        };
-        let Some(definition) = env
-            .macro_definition_view(binding.def)
-            .context("read derive macro definition")?
-        else {
+        let Some(definition) = NameResolver::new(env).attribute_definition(module, path)? else {
             return Ok(None);
         };
         let Some(BuiltinMacroKind::Derive(kind)) = definition.data.builtin else {
@@ -229,6 +189,7 @@ impl BuiltinDeriveExpansion {
                 origin_file_id: file_id,
                 locations: GeneratedLocations::Inherited(source),
                 expansion: None,
+                expander_owners: None,
                 origin_source,
                 top_level: vec![impl_id],
                 items,

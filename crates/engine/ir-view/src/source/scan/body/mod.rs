@@ -29,19 +29,58 @@ mod source;
 mod unqualified_completion_site;
 mod walk;
 
-use rg_body_ir::{BodyMacroCallData, BodySourceStore};
+use rg_body_ir::{BodyMacroCallData, BodyReader, BodySourceStore, BodyView};
 use rg_ir_model::{
-    BindingId, BodyRef, ExprId, FieldKey, FileId, GenericDefRef, LocalDefRef, Path, ScopeId,
-    SourceId, SourceLocation, Span, identity::DeclarationRef,
+    BindingId, BodyRef, CrateRef, ExprId, FieldKey, FileId, GenericDefRef, LocalDefRef, Path,
+    ScopeId, SourceId, SourceLocation, Span, identity::DeclarationRef,
 };
 use rg_item_tree::TypeRef;
+use rg_semantic_ir::SourceSelection;
+use rg_source::ReadError;
 
-pub(crate) use self::{
-    cursor::BodyCursorScanner, dot_completion_site::DotCompletionSiteScanner,
-    label::LabelScopeScanner, path_completion_site::PathCompletionSiteScanner,
-    record_field_completion_site::RecordFieldCompletionSiteScanner, source::BodySourceScanner,
-    unqualified_completion_site::UnqualifiedCompletionSiteScanner,
-};
+pub(crate) use self::{cursor::BodyCursorScanner, source::BodySourceScanner};
+use crate::source::IndexedSourceSurface;
+
+/// Finds completion sites in the bodies that can contain the cursor.
+pub(crate) struct BodyCompletionScanner<'txn, 'db> {
+    body_ir: &'txn BodyReader<'db>,
+    crate_ref: CrateRef,
+    file_id: FileId,
+    offset: u32,
+}
+
+impl<'txn, 'db> BodyCompletionScanner<'txn, 'db> {
+    pub(crate) fn new(
+        body_ir: &'txn BodyReader<'db>,
+        crate_ref: CrateRef,
+        file_id: FileId,
+        offset: u32,
+    ) -> Self {
+        Self {
+            body_ir,
+            crate_ref,
+            file_id,
+            offset,
+        }
+    }
+
+    /// An attribute can rewrite a whole impl. Each method then points at the attribute
+    /// for navigation, but its expressions can come from anywhere in the input.
+    /// Keep all matching bodies and let the individual scans check the spelling at the cursor.
+    fn bodies(&self, owner_start: Option<u32>) -> Result<Vec<(BodyRef, BodyView<'_>)>, ReadError> {
+        // For incomplete syntax the indexed body can end before the cursor.
+        // The recovered declaration start still selects its owner in that case.
+        let selection = SourceSelection::at(self.file_id, owner_start.unwrap_or(self.offset));
+        let mut bodies = self.body_ir.bodies(self.crate_ref, selection)?;
+        bodies.retain(|(_, body)| {
+            let source = body.source();
+            source.file_id == self.file_id
+                && (body.source_bounds().touches(self.offset)
+                    || owner_start == Some(source.span.start))
+        });
+        Ok(bodies)
+    }
+}
 
 /// Source site selected for a dot-completion query.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -171,43 +210,6 @@ pub(crate) struct RecordFieldCompletionSite {
     pub existing_fields: Vec<FieldKey>,
 }
 
-/// Source spelling for a local binding declaration.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum BindingSurface {
-    /// Ordinary binding syntax, e.g. `user` in `let user = input;`.
-    Plain,
-    /// Binding introduced by record-pattern shorthand, e.g. `name` in `let User { name } = user;`.
-    ///
-    /// The field and pattern spans let rename expand the field while preserving modifiers and
-    /// subpatterns:
-    ///
-    /// - rename field: `User { ref name }` -> `User { title: ref name }`
-    /// - rename binding: `User { ref name }` -> `User { name: ref title }`
-    RecordPatShorthand {
-        key: FieldKey,
-        field_span: Span,
-        pat_span: Span,
-        binding_name_span: Span,
-    },
-}
-
-/// Source spelling for a record field key.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum RecordFieldKeySurface {
-    /// Explicit key syntax, e.g. `name` in `User { name: value }`.
-    Explicit,
-    /// Expression shorthand key syntax, e.g. `name` in `User { name }`.
-    ///
-    /// Renaming the field key expands the value expression: `User { name }` becomes
-    /// `User { title: name }`.
-    RecordExprShorthand { field_span: Span },
-    /// Pattern shorthand key syntax, e.g. `name` in `User { ref name }`.
-    ///
-    /// Renaming the field key must preserve the whole pattern: `User { ref name }` becomes
-    /// `User { title: ref name }`.
-    RecordPatShorthand { field_span: Span, pat_span: Span },
-}
-
 /// Lowered source backing a value-namespace reference candidate.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ValueReferenceSource {
@@ -215,18 +217,6 @@ pub(crate) enum ValueReferenceSource {
     Expr(ExprId),
     /// Path-segment reference without a dedicated expression id, e.g. `Some` in a pattern path.
     Path(Path),
-}
-
-/// Source spelling for a value-namespace reference.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum ValueReferenceSurface {
-    /// Ordinary value reference syntax, e.g. `user` in `user.name`.
-    Plain,
-    /// Value implied by record-expression shorthand, e.g. `name` in `User { name }`.
-    ///
-    /// The field key and whole field span let rename expand the token to `field_key: new_value`
-    /// while preserving that the occurrence still resolves like a normal value reference.
-    RecordExprShorthand { key: FieldKey, field_span: Span },
 }
 
 /// One body source node that can become an indexed occurrence.
@@ -248,7 +238,7 @@ pub(crate) enum BodySourceCandidate {
         name: SourceId,
         file_id: FileId,
         location: SourceLocation,
-        surface: BindingSurface,
+        surface: IndexedSourceSurface,
     },
     /// Lowered expression node with its useful source spelling, e.g. `id` in `user.id` or `User`
     /// in `model::User { id }`.
@@ -282,7 +272,7 @@ pub(crate) enum BodySourceCandidate {
         key: FieldKey,
         file_id: FileId,
         location: SourceLocation,
-        surface: RecordFieldKeySurface,
+        surface: IndexedSourceSurface,
     },
     /// Value-namespace reference, e.g. `user`, `Status::Ready`, or `name` in `User { name }`.
     ValueReference {
@@ -292,7 +282,7 @@ pub(crate) enum BodySourceCandidate {
         source: ValueReferenceSource,
         file_id: FileId,
         location: SourceLocation,
-        surface: ValueReferenceSurface,
+        surface: IndexedSourceSurface,
     },
     /// Type-namespace path inside a body, e.g. `User` in `let user: User;`.
     TypePath {

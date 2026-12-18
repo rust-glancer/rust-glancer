@@ -37,8 +37,8 @@ use rg_syntax::{AstNode as _, Edition, SourceFile, ast};
 use super::{
     occurrence::IndexedSignatureTypeScope,
     scan::{
-        AssociatedPathQualifier, BodyQualifiedPathContext, ModuleFileBase, ModuleSourceSiteScanner,
-        PathCompletionSiteScanner, PatternCompletionKind, SignatureCompletionSite,
+        AssociatedPathQualifier, BodyCompletionScanner, BodyQualifiedPathContext, ModuleFileBase,
+        ModuleSourceSiteScanner, PatternCompletionKind, SignatureCompletionSite,
         SignatureSourceScanner, SignatureTypePathScope, TraitImplSourceSiteScanner,
         TypeNamePosition,
     },
@@ -568,7 +568,7 @@ impl<'a, 'db> SourceCompletionView<'a, 'db> {
         offset: u32,
     ) -> anyhow::Result<Option<IndexedAssociatedTypeBindingSite>> {
         Ok(
-            PathCompletionSiteScanner::new(&self.db.body_ir, crate_ref, file_id, offset)
+            BodyCompletionScanner::new(&self.db.body_ir, crate_ref, file_id, offset)
                 .implicit_associated_type_binding_site_at()
                 .context("scan implicit body associated type binding site")?
                 .map(|site| IndexedAssociatedTypeBindingSite {

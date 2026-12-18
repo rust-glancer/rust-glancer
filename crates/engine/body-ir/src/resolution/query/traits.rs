@@ -70,7 +70,8 @@ where
                     ),
                     BodyTraitSurface::ConstNamed(name) => (
                         body_items.traits_with_const_name(name)?,
-                        item_lookup.traits_with_const_name(name)?,
+                        item_lookup
+                            .traits_with_associated_items(AssociatedItemFilter::ConstNamed(name))?,
                     ),
                 };
                 let mut traits = body_traits.iter().copied().collect::<UniqueVec<_>>();

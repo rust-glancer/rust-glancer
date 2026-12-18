@@ -6,7 +6,7 @@
 use std::collections::HashSet;
 
 use rg_ir_model::{CrateRef, FileId, identity::DeclarationRef};
-use rg_ir_view::IndexedViewDb;
+use rg_ir_view::{IndexedViewDb, source::SourceOccurrenceView};
 use rg_std::UniqueVec;
 
 use crate::{
@@ -49,7 +49,14 @@ impl<'a, 'db, 'scope> ReferenceResolver<'a, 'db, 'scope> {
             for declaration in
                 Self::unique_declarations_for_analysis(analysis, symbol.into_symbol())?
             {
-                declarations.push(declaration);
+                // A file using OrderBuilder may never mention Order itself.
+                // Include generated names before the LSP narrows the search.
+                if declarations.push(declaration) && kind == ReferenceSearchKind::Rename {
+                    declarations.extend(
+                        SourceOccurrenceView::new(analysis.view_db())
+                            .generated_declarations(declaration)?,
+                    );
+                }
             }
         }
         let declarations = declarations.into_vec();

@@ -1,20 +1,22 @@
 //! Shared syntax lowering for file, generated, and body-local declarations.
 
-use rg_ir_model::{CrateRef, FileId};
+use rg_cfg_eval::{UnsafeAttrHandling, visit_guarded_outer_metas};
+use rg_ir_model::{CrateRef, FileId, Path};
 use rg_syntax::{
     AstNode as _, TextRange,
     ast::{self, HasModuleItem as _},
+    utils::normalized_syntax_text,
 };
 use rg_text::Name;
 use rg_tt::Span as TtSpan;
 
 use crate::{
     CfgExpr, ConstItem, Documentation, EnumItem, ExternBlockItem, ExternCrateItem, FromAst,
-    FunctionItem, ImplItem, InnerDocs, ItemKind, ItemNode, ItemTreeId, LangItem, MacroCallContext,
-    MacroCallItem, MacroDefAst, MacroDefContext, MacroDefinitionItem, MacroRulesAst,
-    MacroRulesContext, MacroUseAttr, MaybeFromAst, ModuleItem, ModuleSource, OuterDocs,
-    RecordSource, SourceRole, StaticItem, StructItem, TraitItem, TypeAliasItem, UnionItem, UseItem,
-    UserFacingAttrs, VisibilityLevel,
+    FunctionItem, ImplItem, InnerDocs, ItemKind, ItemNode, ItemTreeId, LangItem, MacroAttribute,
+    MacroCallContext, MacroCallItem, MacroDefAst, MacroDefContext, MacroDefinitionItem,
+    MacroRulesAst, MacroRulesContext, MacroUseAttr, MaybeFromAst, ModuleItem, ModuleSource,
+    OuterDocs, RecordSource, SourceRole, StaticItem, StructItem, TraitItem, TypeAliasItem,
+    UnionItem, UseItem, UserFacingAttrs, VisibilityLevel,
 };
 
 /// Token origins used to retain macro input along with the declaration.
@@ -40,6 +42,79 @@ pub struct ItemLowering<'a> {
 }
 
 impl ItemLowering<'_> {
+    /// Compiler attributes and derives already have their own lowering. Other paths can
+    /// resolve to proc macros, including an unqualified name imported with an alias.
+    pub fn may_be_macro_attribute(meta: ast::Meta) -> bool {
+        if let ast::Meta::CfgAttrMeta(attr) = meta {
+            return attr.metas().any(Self::may_be_macro_attribute);
+        }
+        Self::macro_attribute_syntax(&meta).is_some()
+    }
+
+    pub fn macro_attribute_path(meta: &ast::Meta, dollar_crate: Option<CrateRef>) -> Option<Path> {
+        let path = Self::macro_attribute_syntax(meta)?;
+        Path::from_text(&normalized_syntax_text(&path), dollar_crate)
+    }
+
+    /// Only the bare name is a compiler attribute. For example, `#[provider::link]`
+    /// can name an attribute macro. Tool attributes instead use a relative path
+    /// starting with the tool name, as in `#[rustfmt::skip]`.
+    fn macro_attribute_syntax(meta: &ast::Meta) -> Option<ast::Path> {
+        let path = meta.path()?;
+        let first = path.first_segment()?;
+        if first.coloncolon_token().is_some() {
+            return Some(path);
+        }
+        let Some(name) = first.name_ref() else {
+            return Some(path);
+        };
+        let name = name.text();
+        if path.qualifier().is_some() {
+            return (!matches!(name.as_str(), "clippy" | "rustfmt")).then_some(path);
+        }
+        let builtin = matches!(
+            name.as_str(),
+            "derive"
+                | "cfg"
+                | "doc"
+                | "allow"
+                | "warn"
+                | "deny"
+                | "forbid"
+                | "expect"
+                | "inline"
+                | "cold"
+                | "target_feature"
+                | "track_caller"
+                | "repr"
+                | "link"
+                | "link_name"
+                | "no_link"
+                | "link_ordinal"
+                | "link_section"
+                | "export_name"
+                | "no_mangle"
+                | "used"
+                | "test"
+                | "bench"
+                | "ignore"
+                | "should_panic"
+                | "must_use"
+                | "deprecated"
+                | "non_exhaustive"
+                | "path"
+                | "no_implicit_prelude"
+                | "macro_use"
+                | "macro_export"
+                | "proc_macro"
+                | "proc_macro_attribute"
+                | "proc_macro_derive"
+                | "automatically_derived"
+                | "rustc_builtin_macro"
+        );
+        (!builtin).then_some(path)
+    }
+
     /// Visit child declarations before lowering the parent header. Each child gets its own
     /// source recording, and the parent refers to it by its allocated item ID.
     pub fn lower_children(
@@ -92,6 +167,10 @@ impl ItemLowering<'_> {
         children: Vec<ItemTreeId>,
         source: &mut dyn RecordSource,
     ) -> Option<LoweredItem> {
+        // The first occurrence in a file item's source table anchors all byte
+        // offsets from that item's proc-macro input.
+        let range = item.syntax().text_range();
+        let location = source.record_as(range, SourceRole::Declaration);
         let mut has_body = false;
         let kind = match item {
             ast::Item::AsmExpr(_) => ItemKind::AsmExpr,
@@ -192,7 +271,9 @@ impl ItemLowering<'_> {
             ast::Item::TypeAlias(item) => {
                 ItemKind::TypeAlias(TypeAliasItem::from_ast(item, source))
             }
-            ast::Item::Union(item) => ItemKind::Union(UnionItem::from_ast(item, source)),
+            ast::Item::Union(item) => {
+                ItemKind::Union(UnionItem::from_ast(item, (self.dollar_crate, source)))
+            }
             ast::Item::Use(item) => ItemKind::Use(UseItem::from_ast(item, source)),
         };
 
@@ -208,9 +289,7 @@ impl ItemLowering<'_> {
         }
         .unzip();
         let visibility = item.syntax().children().find_map(ast::Visibility::cast);
-        let range = item.syntax().text_range();
         let name_location = name_range.map(|range| source.record(range));
-        let location = source.record_as(range, SourceRole::Declaration);
         // Global assembly is an unnamed marker. Its payload is opaque to declaration lowering.
         let (cfg, lang_item, docs, user_facing_attrs) = if matches!(item, ast::Item::AsmExpr(_)) {
             (CfgExpr::default(), None, None, UserFacingAttrs::default())
@@ -222,6 +301,12 @@ impl ItemLowering<'_> {
                 UserFacingAttrs::from_ast(item),
             )
         };
+        let mut macro_attributes = Vec::new();
+        visit_guarded_outer_metas(item, UnsafeAttrHandling::Keep, |meta, predicate| {
+            if let Some(path) = Self::macro_attribute_path(&meta, self.dollar_crate) {
+                macro_attributes.push(MacroAttribute { path, predicate });
+            }
+        });
         Some(LoweredItem {
             node: ItemNode {
                 kind,
@@ -229,6 +314,7 @@ impl ItemLowering<'_> {
                 name_location,
                 visibility: VisibilityLevel::from_ast(&visibility, ()),
                 cfg,
+                macro_attributes,
                 lang_item,
                 docs,
                 user_facing_attrs,

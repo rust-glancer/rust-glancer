@@ -1,17 +1,21 @@
 //! Engine-to-server side effects that are not semantic request responses.
 //!
 //! Engines do not know about a concrete LSP client. They publish protocol-level progress,
-//! diagnostics, refresh, and logging requests here; the server then applies editor currency and
-//! presentation policy before forwarding them.
+//! diagnostics, file dependencies and refresh requests here. The server handles file watching
+//! locally and applies editor currency and presentation policy to client-facing requests.
 
 use std::path::PathBuf;
 
 use gen_lsp_types::{Diagnostic, ProgressToken};
 use serde::{Deserialize, Serialize};
 
-/// Service-originated side effect that the LSP orchestrator should publish to the client.
+use crate::ObservedFile;
+
+/// A side effect for the server to handle on behalf of one engine.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum ServiceNotification {
+    /// Additional files first observed by this engine since its previous batch.
+    WatchFiles(Vec<ObservedFile>),
     PublishDiagnostics {
         path: PathBuf,
         diagnostics: Vec<Diagnostic>,

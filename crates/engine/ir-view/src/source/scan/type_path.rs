@@ -357,7 +357,11 @@ pub(super) fn walk_type_ref_paths<'ty>(
                 }
             }
         }
-        TypeRef::Unknown(_) | TypeRef::Never | TypeRef::Unit | TypeRef::Infer => {}
+        TypeRef::Unknown(_)
+        | TypeRef::Pattern(_)
+        | TypeRef::Never
+        | TypeRef::Unit
+        | TypeRef::Infer => {}
     }
 }
 

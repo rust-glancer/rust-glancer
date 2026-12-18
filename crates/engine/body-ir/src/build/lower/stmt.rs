@@ -1,5 +1,6 @@
 //! Lowering for function parameters, blocks, statements, and body-local items.
 
+use rg_def_map::BodyMacroSyntaxExpansion;
 use rg_ir_model::{ExprId, Mutability, ScopeId, StmtId};
 use rg_item_tree::{ItemLowering, ItemNode, LoweredItem, SelfParamKind};
 use rg_syntax::{
@@ -43,7 +44,7 @@ impl BodyLowering<'_> {
 
     fn lower_self_param(&mut self, param: ast::SelfParam, scope: ScopeId) -> FunctionParamData {
         let source = self.source_id(param.syntax());
-        let annotation = param.ty().map(|ty| self.lower_type_ref(ty));
+        let annotation = param.ty().map(|ty| self.lower_type_ref(ty, scope));
         let self_kind = if annotation.is_some() {
             SelfParamKind::Explicit
         } else if param.amp_token().is_some() {
@@ -76,7 +77,7 @@ impl BodyLowering<'_> {
 
     fn lower_param(&mut self, param: ast::Param, scope: ScopeId) -> FunctionParamData {
         let source = self.source_id(param.syntax());
-        let annotation = param.ty().map(|ty| self.lower_type_ref(ty));
+        let annotation = param.ty().map(|ty| self.lower_type_ref(ty, scope));
         let (pat, bindings) = match param.pat() {
             Some(pat) => self.lower_pat(pat, scope, BindingKind::Param, annotation.clone()),
             None => (
@@ -105,12 +106,23 @@ impl BodyLowering<'_> {
         block: ast::BlockExpr,
         parent_scope: ScopeId,
     ) -> ExprId {
-        let kind = self.lower_block_kind(&block);
-        let block_scope = self.builder.alloc_scope(Some(parent_scope));
         let mut statements = Vec::new();
+        let kind = self.lower_block_kind(&block, parent_scope);
+        let block_scope = self.builder.alloc_scope(Some(parent_scope));
         let mut tail = None;
+        let source = self.fragment_source(block.syntax());
+        let location = self.builder.sources.record(source);
+        let mut scope_location = location;
 
         if let Some(stmt_list) = block.stmt_list() {
+            // In `async move $body`, the whole expression is generated. The copied
+            // braces still tell us which scope owns a blank line between statements.
+            if !source.location().is_exact() {
+                let inner = self.fragment_source(stmt_list.syntax());
+                if inner.location().is_exact() {
+                    scope_location = self.builder.sources.record(inner);
+                }
+            }
             let mut active_statements = stmt_list
                 .statements()
                 .filter_map(|statement| self.cfg_enabled_statement(statement))
@@ -144,13 +156,13 @@ impl BodyLowering<'_> {
         }
 
         let label = self.lower_label(block.label());
-        self.alloc_expr(
-            block.syntax(),
+        self.alloc_expr_at(
+            location,
             block_scope,
             ExprKind::Block {
                 kind,
                 label,
-                scope: block_scope,
+                scope_location,
                 statements,
                 tail,
             },
@@ -158,7 +170,7 @@ impl BodyLowering<'_> {
     }
 
     // Read block modifier tokens directly so `move` stays attached to async/gen blocks.
-    fn lower_block_kind(&mut self, block: &ast::BlockExpr) -> ExprBlockKind {
+    fn lower_block_kind(&mut self, block: &ast::BlockExpr, scope: ScopeId) -> ExprBlockKind {
         let move_capture = block.move_token().is_some();
 
         if block.gen_token().is_some() {
@@ -182,7 +194,7 @@ impl BodyLowering<'_> {
         {
             return ExprBlockKind::Try {
                 bikeshed: modifier.bikeshed_token().is_some(),
-                result_ty: modifier.ty().map(|ty| self.lower_type_ref(ty)),
+                result_ty: modifier.ty().map(|ty| self.lower_type_ref(ty, scope)),
             };
         }
 
@@ -279,7 +291,7 @@ impl BodyLowering<'_> {
 
         // The scope guard covers lowering of the generated statements too, so recursive
         // statement macros consume the same depth budget as expression macros.
-        let call_source = self.source(expr.syntax());
+        let call_source = self.fragment_source(expr.syntax());
         let Some(_expansion_scope) = self.macro_expansion.expansion_scope() else {
             return false;
         };
@@ -296,35 +308,41 @@ impl BodyLowering<'_> {
         else {
             return false;
         };
-        let Some(expanded) = outcome.expansion else {
+        if outcome.expansion.is_none() && outcome.reads.is_empty() && outcome.notes.is_empty() {
             return false;
+        }
+        let Some(expanded) = self.record_macro_outcome(call_source, &call, origin, scope, outcome)
+        else {
+            return true;
         };
-        self.record_source_macro_call(call_source, &call, origin, outcome.definition);
-
-        // The invocation remains the fallback range for generated statements. Individual argument
-        // tokens keep their precise source locations while these statements are lowered.
-        self.with_expanded_macro(call_source, expanded, |this, expanded| {
-            for generated in expanded.statements() {
-                this.lower_statement(generated, scope, statements);
+        let tail = match expanded {
+            BodyMacroSyntaxExpansion::Rust(expanded) => {
+                // Keep copied argument locations while lowering statements and the optional tail.
+                self.with_expanded_macro(call_source, expanded, |this, expanded| {
+                    for generated in expanded.statements() {
+                        this.lower_statement(generated, scope, statements);
+                    }
+                    expanded.expr().map(|expr| this.lower_expr(expr, scope))
+                })
             }
-
-            // `MacroStmts` may contain a final expression after generated statements.
-            // Preserve the invocation's semicolon shape when turning that expression back into
-            // a statement.
-            if let Some(tail_expr) = expanded.expr() {
-                let expr = this.lower_expr(tail_expr, scope);
-                statements.push(this.alloc_expr_statement(
-                    call_source,
-                    Some(expr),
-                    statement.semicolon_token().is_some(),
-                ));
+            BodyMacroSyntaxExpansion::Opaque(ty) => {
+                Some(self.lower_opaque_macro_result(call_source, ty, scope))
             }
-        });
+        };
+
+        // A generated tail and a single opaque value both use the written call's semicolon.
+        if let Some(expr) = tail {
+            statements.push(self.alloc_expr_statement(
+                call_source,
+                Some(expr),
+                statement.semicolon_token().is_some(),
+            ));
+        }
 
         true
     }
 
-    fn alloc_expr_statement(
+    pub(super) fn alloc_expr_statement(
         &mut self,
         source: BodySource,
         expr: Option<ExprId>,
@@ -364,14 +382,16 @@ impl BodyLowering<'_> {
             .let_else()
             .and_then(|else_branch| else_branch.block_expr())
             .map(|block| self.lower_block_expr(block, scope));
-        let annotation = statement.ty().map(|ty| self.lower_type_ref(ty));
+        let annotation = statement.ty().map(|ty| self.lower_type_ref(ty, scope));
         let bindings = statement
             .pat()
             .map(|pat| self.lower_pat(pat, scope, BindingKind::Let, annotation.clone()))
             .unwrap_or_default();
         let (pat, bindings) = bindings;
 
-        let source = self.source_id(statement.syntax());
+        // A copied `let` gives completion a scope even before the type or initializer
+        // has a name of its own, as in `let x: $0 = value;`.
+        let source = self.source_location(statement.syntax().text_range());
         self.builder.alloc_statement(StmtData {
             source,
             kind: StmtKind::Let {

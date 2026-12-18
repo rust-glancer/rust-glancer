@@ -9,7 +9,7 @@
 
 use rg_def_map::{
     BodyMacroCallOrigin, BodyMacroCallSite, BodyMacroExpander, BodyMacroExprExpansion,
-    ExpandedBodyMacro,
+    BodyMacroSyntaxExpansion, ExpandedBodyMacro,
 };
 use rg_ir_model::{BodySource, CrateRef, FileId, Span};
 use rg_parse::enclosing_inline_module_path;
@@ -41,7 +41,7 @@ impl<'a, 'db> FormatStringSourceView<'a, 'db> {
         let mut scan = FormatStringScan {
             db: self.db,
             config: &config,
-            expander: BodyMacroExpander::new(&self.db.def_map),
+            expander: BodyMacroExpander::new(self.db.queries, &self.db.def_map),
             spans: Vec::new(),
         };
         scan.scan_file(crate_ref, file, syntax, range)?;
@@ -136,23 +136,36 @@ impl FormatStringScan<'_, '_> {
             .and_then(|node| node.parent())
             .is_some_and(|node| ast::ExprStmt::can_cast(node.kind()));
         if statement
-            && let Some(expanded) = self
-                .expander
-                .expand_stmt_call(site.clone(), call)?
-                .and_then(|outcome| outcome.expansion)
+            && let Some(outcome) = self.expander.expand_stmt_call(site.clone(), call)?
+            && let Some(expanded) = outcome.expansion
         {
-            return self.collect_expanded_format_strings(&site, expanded);
+            for read in outcome.reads {
+                self.collect_expanded_format_strings(&site, read)?;
+            }
+            return match expanded {
+                BodyMacroSyntaxExpansion::Rust(syntax) => {
+                    self.collect_expanded_format_strings(&site, syntax)
+                }
+                BodyMacroSyntaxExpansion::Opaque(ty) => {
+                    self.collect_expanded_format_strings(&site, ty)
+                }
+            };
         }
-        let Some(expansion) = self
-            .expander
-            .expand_expr_call(site.clone(), call)?
-            .and_then(|outcome| outcome.expansion)
-        else {
+        let Some(outcome) = self.expander.expand_expr_call(site.clone(), call)? else {
+            return Ok(());
+        };
+        for read in outcome.reads {
+            self.collect_expanded_format_strings(&site, read)?;
+        }
+        let Some(expansion) = outcome.expansion else {
             return Ok(());
         };
         match expansion {
             BodyMacroExprExpansion::Expanded(expanded) => {
                 self.collect_expanded_format_strings(&site, expanded)?;
+            }
+            BodyMacroExprExpansion::Opaque(ty) => {
+                self.collect_expanded_format_strings(&site, ty)?;
             }
             BodyMacroExprExpansion::Builtin {
                 arguments: Some(arguments),

@@ -243,23 +243,10 @@ impl<'view, 'db> SignatureSourceScanner<'view, 'db> {
             if item.source().file_id != file_id {
                 continue;
             }
-            let span = if let Some(location) = item.location() {
-                Some(location)
-            } else if let Some(local) = item.local_def() {
-                def_map
-                    .local_def(local.local_def)?
-                    .map(|data| data.location)
-            } else if let Some(local) = item.local_impl() {
-                def_map
-                    .local_impl(local.local_impl)?
-                    .map(|data| data.location)
-            } else {
-                None
-            };
-            let span = span
-                .map(|span| db.source_span(origin, item.source(), span))
-                .transpose()?;
-            let Some(span) = span.filter(|span| span.touches(offset)) else {
+            let Some(span) = db
+                .item_span(item, def_map)?
+                .filter(|span| span.touches(offset))
+            else {
                 continue;
             };
             let generic_owner = GenericDefRef::from(item.item());

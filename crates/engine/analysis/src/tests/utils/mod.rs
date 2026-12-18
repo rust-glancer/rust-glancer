@@ -908,6 +908,7 @@ impl AnalysisQuerySnapshot<'_, '_> {
                     .unwrap_or_else(|| "<missing>".to_string());
                 format!("cast as {ty}")
             }
+            ExprKind::Opaque { ty } => format!("opaque {ty}"),
             ExprKind::Unary { op, .. } => {
                 let op = op
                     .as_ref()

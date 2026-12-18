@@ -157,8 +157,8 @@ impl<'item> ItemLookupQuery<'item> {
     }
 
     /// Find structural inherent impls that could supply any kind of associated item.
-    /// `Named("Item")` includes written types, constants, and functions with that name,
-    /// as well as impls with member macros. `All` returns every indexed structural inherent impl.
+    /// `Named` includes any written member with the name, while `ConstNamed` requires a const.
+    /// Both keep impls with member macros. `All` returns every indexed structural inherent impl.
     pub fn structural_inherent_impls(
         &self,
         filter: AssociatedItemFilter<'_>,
@@ -168,10 +168,13 @@ impl<'item> ItemLookupQuery<'item> {
             AssociatedItemFilter::Named(name) => {
                 LookupQuestion::StructuralImplsWithItemName(Name::new(name))
             }
+            AssociatedItemFilter::ConstNamed(name) => {
+                LookupQuestion::StructuralImplsWithConstName(Name::new(name))
+            }
         })
     }
     /// Find inherent impls indexed under the nominal type `ty`. `All` includes every such
-    /// impl. `Named` keeps those that declare the name or could generate it with a member macro.
+    /// impl. Name filters keep impls with a matching written member or a member macro.
     /// For example, both `impl Buffer<u8>` and `impl Buffer<u16>` are indexed under `Buffer`.
     pub fn inherent_impls_for_type(
         &self,
@@ -182,6 +185,9 @@ impl<'item> ItemLookupQuery<'item> {
             AssociatedItemFilter::All => LookupQuestion::InherentImpls(ty),
             AssociatedItemFilter::Named(name) => {
                 LookupQuestion::InherentImplsWithItemName(ty, Name::new(name))
+            }
+            AssociatedItemFilter::ConstNamed(name) => {
+                LookupQuestion::InherentImplsWithConstName(ty, Name::new(name))
             }
         })
     }
@@ -240,6 +246,9 @@ impl<'item> ItemLookupQuery<'item> {
             AssociatedItemFilter::Named(name) => {
                 LookupQuestion::TraitsWithItemName(Name::new(name))
             }
+            AssociatedItemFilter::ConstNamed(name) => {
+                LookupQuestion::TraitsWithConstName(Name::new(name))
+            }
         };
         let LookupAnswer::Traits(answer) = self.ask(question)? else {
             unreachable!("candidate answer matches its question")
@@ -252,14 +261,6 @@ impl<'item> ItemLookupQuery<'item> {
     ) -> Result<UniqueVec<TraitDefRef>, ReadError> {
         let LookupAnswer::Traits(answer) =
             self.ask(LookupQuestion::TraitsWithFunctionName(Name::new(name)))?
-        else {
-            unreachable!("candidate answer matches its question")
-        };
-        Ok(answer)
-    }
-    pub fn traits_with_const_name(&self, name: &str) -> Result<UniqueVec<TraitDefRef>, ReadError> {
-        let LookupAnswer::Traits(answer) =
-            self.ask(LookupQuestion::TraitsWithConstName(Name::new(name)))?
         else {
             unreachable!("candidate answer matches its question")
         };

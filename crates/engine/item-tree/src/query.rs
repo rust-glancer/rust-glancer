@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
-use rg_ir_model::{FileId, PackageSlot, Span};
+use rg_ir_model::{FileId, PackageSlot, SourceId, Span};
+use rg_parse::SourceReader;
 use rg_source::QueryContext;
 use rg_std::Shrink as _;
 use rg_workspace::PackageInput;
@@ -82,4 +83,21 @@ pub fn file_declaration_sources<'db>(
     file: FileId,
 ) -> ajika::Result<&'db DeclarationSourceStore<Span>> {
     file_declarations(db, package, file)?.sources.value_ref(db)
+}
+
+/// An attribute can inspect the whole item, including its body. Give expansion the
+/// exact spelling of that item without making it depend on the rest of the file.
+/// Moving the item changes its source table but leaves this result equal.
+#[ajika::query(returns(ref))]
+pub fn expander_input(
+    db: &QueryContext<'_>,
+    package: PackageSlot,
+    file: FileId,
+    location: SourceId,
+) -> ajika::Result<Option<String>> {
+    let sources = file_declaration_sources(db, package, file)?;
+    let Some(&span) = sources.get(location) else {
+        return Ok(None);
+    };
+    SourceReader::new(db).text_for_span(file, span)
 }

@@ -14,10 +14,12 @@
 //! header later; this pass does not try to prove that an impl applies.
 
 use rg_def_map::DefMapSource;
-use rg_ir_model::{ImplRef, ModuleRef, PrimitiveTy, TraitDefRef, TypeDefRef};
+use rg_ir_model::{
+    ImplRef, ItemOwner, ModuleRef, PrimitiveTy, SemanticItemRef, TraitDefRef, TypeDefRef,
+};
 use rg_item_tree::TypeRef;
 use rg_source::ReadError;
-use rg_std::ExpectedUnique;
+use rg_std::{ExpectedUnique, UniqueVec};
 
 use crate::{
     ItemResolutionQuery, ItemStore, SelfTypeOwner, SemanticItemSource, TraitImplSelfHead,
@@ -48,7 +50,7 @@ where
 {
     let mut resolutions = Vec::new();
     for (impl_ref, data) in items.impls_with_refs() {
-        let resolved_self_ty = resolve_type_defs_from_ref(query, data.owner, &data.self_ty)?;
+        let resolved_self_ty = resolve_impl_self_type_defs(query, data)?;
         let resolved_trait_ref = data
             .trait_ref
             .as_ref()
@@ -134,30 +136,75 @@ where
                 None
             }
         }
-        TypeRef::Unknown(_) | TypeRef::Infer | TypeRef::ImplTrait(_) | TypeRef::DynTrait(_) => None,
+        TypeRef::Unknown(_)
+        | TypeRef::Pattern(_)
+        | TypeRef::Infer
+        | TypeRef::ImplTrait(_)
+        | TypeRef::DynTrait(_) => None,
     };
 
     Ok(head)
 }
 
-fn resolve_type_defs_from_ref<'a, D, I>(
+fn resolve_impl_self_type_defs<'a, D, I>(
     query: &ItemResolutionQuery<'a, D, I>,
-    owner: ModuleRef,
-    ty: &TypeRef,
+    data: &crate::ImplData,
 ) -> Result<ExpectedUnique<TypeDefRef>, ReadError>
 where
     D: DefMapSource,
     I: SemanticItemSource<'a>,
 {
-    let Some(path) = ty.as_def_map_path() else {
-        return Ok(ExpectedUnique::new());
-    };
+    let mut module = data.owner;
+    let mut ty = &data.self_ty;
+    let mut generics = Some(&data.generics);
+    let mut visited_aliases = UniqueVec::new();
+    while let Some(path) = ty.as_def_map_path() {
+        if let Some(name) = ty.type_param_name()
+            && generics.is_some_and(|params| params.type_param_names().any(|param| *param == name))
+        {
+            break;
+        }
 
-    let mut result = ExpectedUnique::new();
-    for type_def in query.type_defs_for_path(owner, &path)? {
-        result.push(type_def);
+        let mut types = ExpectedUnique::new();
+        let mut aliases = ExpectedUnique::new();
+        for item in query.semantic_items_for_type_path(
+            TypePathContext {
+                module,
+                self_owner: None,
+            },
+            &path,
+        )? {
+            match item {
+                SemanticItemRef::TypeDef(ty) => types.push(ty),
+                SemanticItemRef::TypeAlias(alias) => aliases.push(alias),
+                _ => {}
+            }
+        }
+        if !types.is_empty() || data.trait_ref.is_some() {
+            return Ok(types);
+        }
+
+        // `impl<T> Alias<T>` belongs in the index for the underlying struct. Follow only the
+        // outer path of a free alias here. Receiver matching still checks the full arguments.
+        let Some(alias) = aliases.into_option() else {
+            break;
+        };
+        if !visited_aliases.push(alias) {
+            break;
+        }
+        let Some(alias_data) = query.items().type_alias_data(alias)? else {
+            break;
+        };
+        let (ItemOwner::Module(alias_module), Some(aliased_ty)) =
+            (alias_data.owner, alias_data.signature.aliased_ty())
+        else {
+            break;
+        };
+        module = alias_module;
+        ty = aliased_ty;
+        generics = alias_data.signature.generics();
     }
-    Ok(result)
+    Ok(ExpectedUnique::new())
 }
 
 fn resolve_traits_from_ref<'a, D, I>(

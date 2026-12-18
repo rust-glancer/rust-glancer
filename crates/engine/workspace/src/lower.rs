@@ -5,13 +5,15 @@ use std::{
 };
 
 use rg_cfg_eval::CfgOptions;
+use rg_proc_macro_expander::registry::{ProcExpanderRegistry, ProcMacroPackage};
 use rg_std::MemorySize;
 use rg_text::RustEdition;
 
 use crate::{
     CargoTarget, LoadedCargoMetadata, Package, PackageDependency, PackageId, PackageOrigin,
-    TargetKind, WorkspaceMetadata, WorkspaceMetadataError, WorkspaceMetadataResult,
-    build_outputs::CargoBuildOutputDiscovery, path::canonicalize_path,
+    ProcMacroConfig, TargetKind, WorkspaceMetadata, WorkspaceMetadataError,
+    WorkspaceMetadataResult, build_outputs::CargoBuildOutputDiscovery, path::canonicalize_path,
+    workspace_config::WorkspaceConfig,
 };
 
 /// Analysis-facing cfg options applied while lowering Cargo metadata.
@@ -19,9 +21,15 @@ use crate::{
 pub struct WorkspaceLoweringConfig {
     cfg_test: bool,
     cfg_atoms: Vec<String>,
+    proc_macros: ProcMacroConfig,
 }
 
 impl WorkspaceLoweringConfig {
+    pub fn proc_macros(mut self, config: ProcMacroConfig) -> Self {
+        self.proc_macros = config;
+        self
+    }
+
     pub fn cfg_test(mut self, enabled: bool) -> Self {
         self.cfg_test = enabled;
         self
@@ -114,11 +122,14 @@ impl CargoMetadataLowerer {
             canonicalize_path(directory.as_std_path())
                 .unwrap_or_else(|_| directory.as_std_path().to_path_buf())
         });
+        let options = WorkspaceConfig::proc_expander_options(&workspace_root, &config.proc_macros)?;
+        let expander_registry = ProcExpanderRegistry::load(&workspace_root, options)
+            .map_err(|error| WorkspaceMetadataError::ExpanderRegistry(error.into()))?;
         let lowerer = Self::new(&metadata, target_cfg, config);
         let mut packages = metadata
             .packages
             .into_iter()
-            .map(|package| lowerer.package(package))
+            .map(|package| lowerer.package(package, &expander_registry))
             .collect::<WorkspaceMetadataResult<Vec<_>>>()?;
 
         // Cargo build outputs are optional evidence left by a user build. Scan them while packages
@@ -169,7 +180,11 @@ impl CargoMetadataLowerer {
         }
     }
 
-    fn package(&self, package: cargo_metadata::Package) -> WorkspaceMetadataResult<Package> {
+    fn package(
+        &self,
+        package: cargo_metadata::Package,
+        expander_registry: &ProcExpanderRegistry,
+    ) -> WorkspaceMetadataResult<Package> {
         let package_id = PackageId::from(&package.id);
         let mut cfg_options = self.target_cfg.clone();
         let mut declared_features = package
@@ -208,7 +223,7 @@ impl CargoMetadataLowerer {
         let package_root = manifest_path
             .parent()
             .expect("canonical package manifest path should have a parent directory");
-        let targets = package
+        let targets: Vec<_> = package
             .targets
             .iter()
             .map(|target| self.target(target, raw_package_root, package_root, is_workspace_member))
@@ -217,8 +232,33 @@ impl CargoMetadataLowerer {
             .flatten()
             .collect();
 
+        let proc_macro_expanders = if targets
+            .iter()
+            .any(|target| target.kind == TargetKind::ProcMacro)
+        {
+            let source = package.source.as_ref().map(|source| {
+                if source.is_crates_io() {
+                    "crates-io"
+                } else {
+                    source.repr.as_str()
+                }
+            });
+            expander_registry
+                .select(ProcMacroPackage {
+                    name: package.name.as_str(),
+                    version: &package.version,
+                    source,
+                    manifest: &manifest_path,
+                    cfg: &cfg_options,
+                })
+                .map_err(|error| WorkspaceMetadataError::ExpanderRegistry(error.into()))?
+        } else {
+            Vec::new()
+        };
+
         Ok(Package {
             id: package_id.clone(),
+            proc_macro_expanders,
             name: package.name.to_string(),
             edition: Self::rust_edition(package.edition),
             origin: if is_workspace_member {
@@ -295,7 +335,14 @@ impl CargoMetadataLowerer {
     fn target_kind(&self, target: &cargo_metadata::Target) -> TargetKind {
         if target.is_kind(cargo_metadata::TargetKind::ProcMacro) {
             TargetKind::ProcMacro
-        } else if target.is_kind(cargo_metadata::TargetKind::Lib) {
+        } else if target.kind.iter().any(|kind| {
+            matches!(
+                kind,
+                cargo_metadata::TargetKind::Lib
+                    | cargo_metadata::TargetKind::RLib
+                    | cargo_metadata::TargetKind::DyLib
+            )
+        }) {
             TargetKind::Lib
         } else if target.is_kind(cargo_metadata::TargetKind::Bin) {
             TargetKind::Bin

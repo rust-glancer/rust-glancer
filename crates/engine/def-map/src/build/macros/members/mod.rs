@@ -11,20 +11,20 @@
 use std::collections::HashMap;
 
 use rg_cfg_eval::CfgEvaluator;
-use rg_ir_model::{CrateRef, LocalDefId, LocalImplId, ModuleId};
+use rg_ir_model::{CrateRef, FileId, LocalDefId, LocalImplId, ModuleId, Span};
 use rg_item_tree::{
     BuiltinMacroItem, CfgSelectArmPayload, ItemKind, ItemNode, ItemTreeId, ItemTreeRef,
     file_declarations,
 };
+use rg_macro_runtime::ExpansionOrigin;
 use rg_source::QueryContext;
 use rg_workspace::{PackageInput, TargetInput};
 use wincode::{SchemaRead, SchemaWrite};
 
 use super::ItemOrder;
-use crate::{ItemSource, ItemSourceKind};
+use crate::{GeneratedSourceStore, ItemSource, ItemSourceKind};
 
 mod expand;
-pub use self::expand::ExpandedAssociatedItems;
 
 /// Identity assigned when a trait or impl is collected, before semantic headers are lowered.
 /// Two includes can reuse the same syntax while creating distinct owners in distinct scopes.
@@ -32,6 +32,17 @@ pub use self::expand::ExpandedAssociatedItems;
 pub enum AssociatedItemOwner {
     Trait(LocalDefId),
     Impl(LocalImplId),
+}
+
+/// One owner's declarations after replacing member macro calls with their output.
+///
+/// The list keeps source order, including generated members before the next written declaration.
+/// Semantic lowering assigns member IDs from this list. After it copies the declaration meaning,
+/// only source maps and file membership need to survive from this expansion result.
+pub struct ExpandedAssociatedItems {
+    pub items: Vec<(ItemSource, ItemNode)>,
+    pub sources: GeneratedSourceStore,
+    pub files: Vec<FileId>,
 }
 
 /// Enough source and scope information to read one owner's members after module collection ends.
@@ -61,25 +72,85 @@ impl AssociatedItemInput {
         }
     }
 
+    /// Find the full written item that led to these members. For an impl produced by
+    /// `#[macro] struct Foo { ... }`, this is the range of the annotated struct.
+    pub fn written_origin_span(
+        &self,
+        db: &QueryContext<'_>,
+        krate: CrateRef,
+        file: FileId,
+    ) -> ajika::Result<Option<Span>> {
+        let Self::Source(source) = self else {
+            return Ok(None);
+        };
+        let origin = source.origin_source;
+        if origin.file_id != file {
+            return Ok(None);
+        }
+        let declarations = file_declarations(db, krate.package, file)?;
+        let items = declarations.items.value_ref(db)?;
+        let Some(item) = items.items.get(origin.item) else {
+            return Ok(None);
+        };
+        Ok(declarations
+            .sources
+            .value_ref(db)?
+            .get(item.location)
+            .copied())
+    }
+
+    /// Generated cfg_select arms can refer to sibling nodes in the same arena. Keep the
+    /// referenced nodes with their owner; written members can be reopened from the file.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn capture(
         module: ModuleId,
         source: ItemSource,
         origin_source: ItemTreeRef,
         dollar_crate: Option<CrateRef>,
+        expansion_origin: ExpansionOrigin,
         order: ItemOrder,
         items: &[ItemTreeId],
         item: impl Fn(ItemTreeId) -> ItemNode,
     ) -> Self {
-        Self::Source(AssociatedItemSource::capture(
+        let generated = matches!(source.kind, ItemSourceKind::Generated(_)).then(|| {
+            let mut nodes = HashMap::new();
+            let mut pending = items.to_vec();
+            while let Some(id) = pending.pop() {
+                let node = item(id);
+                // cfg_select arms refer to nodes in the same arena. Retain those nodes too,
+                // without keeping unrelated declarations from the surrounding expansion.
+                if let ItemKind::MacroCall(call) = &node.kind
+                    && let Some(BuiltinMacroItem::CfgSelect { arms }) = &call.builtin
+                {
+                    for arm in arms {
+                        if let CfgSelectArmPayload::Items(items) = &arm.payload {
+                            pending.extend(items);
+                        }
+                    }
+                }
+                nodes.insert(id, node);
+            }
+            Box::new(GeneratedMembers {
+                nodes,
+                expansion_origin,
+            })
+        });
+        Self::Source(AssociatedItemSource {
             module,
             source,
             origin_source,
             dollar_crate,
             order,
-            items,
-            item,
-        ))
+            items: items.to_vec(),
+            generated,
+        })
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, SchemaRead, SchemaWrite)]
+struct GeneratedMembers {
+    expansion_origin: ExpansionOrigin,
+    nodes: HashMap<ItemTreeId, ItemNode>,
 }
 
 /// Syntax and lexical context of a source-backed owner. Constructed together during collection,
@@ -93,7 +164,7 @@ pub struct AssociatedItemSource {
     dollar_crate: Option<CrateRef>,
     order: ItemOrder,
     items: Vec<ItemTreeId>,
-    generated: HashMap<ItemTreeId, ItemNode>,
+    generated: Option<Box<GeneratedMembers>>,
 }
 
 impl AssociatedItemSource {
@@ -132,50 +203,12 @@ impl AssociatedItemSource {
                     .items
                     .get(written.item)
             }
-            ItemSourceKind::Generated(generated) => self.generated.get(&generated.item()),
+            ItemSourceKind::Generated(generated) => self
+                .generated
+                .as_ref()
+                .and_then(|g| g.nodes.get(&generated.item())),
             _ => None,
         };
         node.ok_or_else(|| ajika::Error::application("associated declaration source is missing"))
-    }
-
-    /// Keep the owner's position in module order so later macro lookup uses the definitions
-    /// visible here, even if another definition with the same name appears farther down the file.
-    fn capture(
-        module: ModuleId,
-        source: ItemSource,
-        origin_source: ItemTreeRef,
-        dollar_crate: Option<CrateRef>,
-        order: ItemOrder,
-        items: &[ItemTreeId],
-        item: impl Fn(ItemTreeId) -> ItemNode,
-    ) -> Self {
-        let mut generated = HashMap::new();
-        if matches!(source.kind, ItemSourceKind::Generated(_)) {
-            let mut pending = items.to_vec();
-            while let Some(id) = pending.pop() {
-                let node = item(id);
-                // cfg_select arms refer to nodes in the same arena. Retain those nodes too,
-                // without keeping unrelated declarations from the surrounding expansion.
-                if let ItemKind::MacroCall(call) = &node.kind
-                    && let Some(BuiltinMacroItem::CfgSelect { arms }) = &call.builtin
-                {
-                    for arm in arms {
-                        if let CfgSelectArmPayload::Items(items) = &arm.payload {
-                            pending.extend(items);
-                        }
-                    }
-                }
-                generated.insert(id, node);
-            }
-        }
-        Self {
-            module,
-            source,
-            origin_source,
-            dollar_crate,
-            order,
-            items: items.to_vec(),
-            generated,
-        }
     }
 }

@@ -1,61 +1,43 @@
 use std::{collections::HashSet, rc::Rc};
 
 use rg_cfg_eval::CfgEvaluator;
-use rg_ir_model::{CrateRef, FileId, Path};
+use rg_ir_model::{CrateRef, FileId, ModuleRef, Path};
 use rg_item_tree::{
-    BuiltinMacroItem, BuiltinMacroKind, IncludePathExpression, ItemKind, ItemNode, ItemTreeId,
-    ItemTreeRef, MacroCallItem, file_declarations,
+    BuiltinMacroItem, IncludePathExpression, ItemKind, ItemNode, ItemTreeId, ItemTreeRef,
+    MacroCallItem, file_declarations,
 };
 use rg_macro_runtime::{
-    ExpansionParseKind, ExpansionSyntax, MacroExpansionRequest, SharedMacroExpansionRuntime,
+    ExpansionOrigin, ExpansionParseKind, ExpansionSyntax, MacroExpansionRequest, expander_limits,
 };
 use rg_source::{QueryContext, SourceInput};
+use rg_syntax::{AstNode as _, ast};
 use rg_text::RustEdition;
 use rg_tt::{Span as TtSpan, TopSubtree};
 use rg_workspace::{CrateConfig, PackageInput};
 
-use super::{AssociatedItemInput, AssociatedItemSource};
+use super::{AssociatedItemInput, AssociatedItemSource, ExpandedAssociatedItems};
 use crate::{
     CrateResolutionEnv, GeneratedItemStore, GeneratedSourceStore, GeneratedSourceStoreId,
-    ItemSource, ItemSourceKind, MacroDefinitionEnv,
+    ItemSource, ItemSourceKind, MacroDefinitionEnv, NameResolver,
     build::macros::{
-        ItemOrder, MAX_MACRO_EXPANSION_DEPTH, MacroScopeData, cfg_select::SelectedCfgArm,
-        generated_tree::GeneratedSourceLowering, resolve::ItemMacroResolver,
+        ExpanderEvaluation, ItemOrder, MAX_MACRO_EXPANSION_DEPTH, MacroScopeData, OwnerSyntax,
+        cfg_select::SelectedCfgArm,
+        expander_inputs::ItemMacroInputs,
+        expander_item::OwnerDecision,
+        generated_tree::GeneratedSourceLowering,
+        resolve::{ItemMacroCallee, ItemMacroResolver},
+        shared_macro_runtime,
     },
+    expander::ExpanderCall,
     macro_copies::ForwardedMacroInputs,
+    profile::metric,
 };
-
-/// One owner's declarations after replacing member macro calls with their output.
-///
-/// The list keeps source order, including generated members before the next written declaration.
-/// Semantic lowering assigns member IDs from this list. After it copies the declaration meaning,
-/// only source maps and file membership need to survive from this expansion result.
-pub struct ExpandedAssociatedItems {
-    pub items: Vec<(ItemSource, ItemNode)>,
-    pub sources: GeneratedSourceStore,
-    pub files: Vec<FileId>,
-}
-
-/// Share one macro cache across this crate's member queries during one Ajika operation.
-/// The crate argument groups callers even though constructing the runtime needs no input reads.
-/// Each caller still resolves its macro and observes the definition before using the cache.
-///
-/// `transient` releases the cache at operation end. Compiled macros are keyed by definition ID,
-/// so keeping them across source revisions could reuse a body changed by an edit. `returns(ref)`
-/// borrows that shared runtime from the operation, including when owners expand in parallel.
-#[ajika::query(transient, returns(ref))]
-fn member_macro_runtime(
-    db: &QueryContext<'_>,
-    krate: CrateRef,
-) -> ajika::Result<SharedMacroExpansionRuntime> {
-    let _ = (db, krate);
-    Ok(SharedMacroExpansionRuntime::new())
-}
 
 /// One declaration and the context inherited by calls nested inside its expansion.
 /// `source` addresses this node's arena; `origin_source` keeps the written declaration from
 /// which the expansion chain started, even after generated children receive their own arenas.
 struct PendingMember {
+    expansion_origin: ExpansionOrigin,
     source: ItemSource,
     item: ItemNode,
     origin_source: ItemTreeRef,
@@ -78,6 +60,7 @@ enum MemberExpansion<'call> {
     Generated {
         syntax: ExpansionSyntax,
         call_site: TtSpan,
+        macro_input_span: Option<TtSpan>,
         dollar_crate: Option<CrateRef>,
     },
 }
@@ -85,10 +68,27 @@ enum MemberExpansion<'call> {
 impl MemberExpansion<'_> {
     fn from_syntax(
         syntax: ExpansionSyntax,
+        export: &str,
         call_site: TtSpan,
+        macro_input_span: Option<TtSpan>,
         dollar_crate: Option<CrateRef>,
     ) -> Option<Self> {
         // Malformed item syntax contributes no declarations or generated source slots.
+        if syntax.origin.is_from_proc_expander()
+            && !syntax
+                .parse
+                .syntax_node()
+                .children()
+                .all(|node| ast::AssocItem::can_cast(node.kind()))
+        {
+            metric::EXPANDER_REJECTED_MEMBER.inc();
+            tracing::debug!(
+                export,
+                ?call_site,
+                "expander output is not valid in an impl or trait"
+            );
+            return None;
+        }
         syntax
             .parse
             .parse_errors()
@@ -96,6 +96,7 @@ impl MemberExpansion<'_> {
             .then_some(Self::Generated {
                 syntax,
                 call_site,
+                macro_input_span,
                 dollar_crate,
             })
     }
@@ -112,6 +113,7 @@ impl AssociatedItemInput {
         krate: CrateRef,
         source_store: GeneratedSourceStoreId,
         scopes: &ajika::Output<MacroScopeData>,
+        target_sources: &ajika::Output<GeneratedSourceStore>,
         env: &(impl CrateResolutionEnv + MacroDefinitionEnv),
     ) -> anyhow::Result<ExpandedAssociatedItems> {
         let Self::Source(input) = self else {
@@ -127,6 +129,8 @@ impl AssociatedItemInput {
             db,
             krate,
             scopes,
+            target_sources,
+            expanders_in_scope: PackageInput::at(krate.package).expanders_in_dependencies(db)?,
             env,
             cfg: config.cfg(),
             edition: config.edition,
@@ -146,6 +150,8 @@ struct MemberExpansionBuilder<'a, 'db, E> {
     db: &'a QueryContext<'db>,
     krate: CrateRef,
     scopes: &'a ajika::Output<MacroScopeData>,
+    target_sources: &'a ajika::Output<GeneratedSourceStore>,
+    expanders_in_scope: bool,
     env: &'a E,
     cfg: CfgEvaluator<'a>,
     edition: RustEdition,
@@ -170,12 +176,38 @@ impl<E: CrateResolutionEnv + MacroDefinitionEnv> MemberExpansionBuilder<'_, '_, 
                 dollar_crate: self.input.dollar_crate,
                 order: self.input.order.generated_child(index),
                 depth: 0,
+                expansion_origin: self
+                    .input
+                    .generated
+                    .as_ref()
+                    .map_or(ExpansionOrigin::Rust, |s| s.expansion_origin),
                 include_ancestors: Rc::clone(&include_ancestors),
             });
         }
+        let mut generated_calls = 0;
         while let Some(member) = self.pending.pop() {
             self.db.check_cancelled()?;
             if !self.cfg.is_enabled(&member.item.cfg) {
+                continue;
+            }
+            if member.expansion_origin.is_from_proc_expander()
+                && (!member.item.macro_attributes.is_empty()
+                    || matches!(member.item.kind, ItemKind::MacroCall(_)))
+            {
+                generated_calls += 1;
+                if generated_calls > expander_limits::MAX_DESCENDANT_CALLS {
+                    metric::EXPANDER_REJECTED_LIMIT.inc();
+                    if generated_calls == expander_limits::MAX_DESCENDANT_CALLS + 1 {
+                        tracing::debug!(source = ?member.source, "member expansion call limit reached");
+                    }
+                    continue;
+                }
+            }
+            if self.expanders_in_scope
+                && !member.item.macro_attributes.is_empty()
+                && member.depth < MAX_MACRO_EXPANSION_DEPTH
+                && self.expand_attributes(&member)?
+            {
                 continue;
             }
             match &member.item.kind {
@@ -183,7 +215,12 @@ impl<E: CrateResolutionEnv + MacroDefinitionEnv> MemberExpansionBuilder<'_, '_, 
                     self.items.push((member.source, member.item));
                 }
                 ItemKind::MacroCall(call) => {
-                    let expansion = self.expand_macro(&member, call)?;
+                    // Both the rule's reads and the generated members can refer to arguments
+                    // passed through a parent expansion.
+                    let forwarding = call.input.as_ref().and_then(|input| {
+                        ForwardedMacroInputs::new(member.source, self.krate, &input.forwarded)
+                    });
+                    let expansion = self.expand_macro(&member, call, forwarding.as_ref())?;
                     if matches!(member.source.kind, ItemSourceKind::ItemTree(_))
                         && !matches!(
                             expansion,
@@ -197,7 +234,7 @@ impl<E: CrateResolutionEnv + MacroDefinitionEnv> MemberExpansionBuilder<'_, '_, 
                         self.generated.record_unverified_call(input.call_site);
                     }
                     if let Some(expansion) = expansion {
-                        self.enqueue_expansion(&member, call, expansion)?;
+                        self.enqueue_expansion(&member, forwarding.as_ref(), expansion)?;
                     }
                 }
                 _ => {}
@@ -213,12 +250,80 @@ impl<E: CrateResolutionEnv + MacroDefinitionEnv> MemberExpansionBuilder<'_, '_, 
         })
     }
 
+    /// Method attributes run in the owning module, just like free-function attributes.
+    /// Forwarding keeps the original body ID. Replacement members enter this owner's stack.
+    fn expand_attributes(&mut self, member: &PendingMember) -> anyhow::Result<bool> {
+        let module = ModuleRef::krate(self.krate, self.input.module);
+        let resolver = NameResolver::new(self.env);
+        if ExpanderEvaluation::without_rule(&member.item, self.db, self.cfg, |path| {
+            Ok(resolver.attribute_definition(module, path)?)
+        })?
+        .is_some()
+        {
+            return Ok(false);
+        }
+        let generated = match member.source.kind {
+            ItemSourceKind::Generated(id)
+                if id.source_store() == GeneratedSourceStoreId::Target =>
+            {
+                self.target_sources
+                    .value_ref(self.db)?
+                    .expander_owners(self.db, id.source())?
+            }
+            ItemSourceKind::Generated(id) => self.generated.expander_owners(id.source()),
+            _ => None,
+        };
+        let Some(owner) = OwnerSyntax::open(
+            member.source,
+            member.item.location,
+            self.db,
+            self.krate,
+            self.edition,
+            generated,
+        )?
+        else {
+            return Ok(false);
+        };
+        let runtime = shared_macro_runtime(self.db, self.krate)?;
+        let mut outcome = ExpanderEvaluation::run(
+            &owner,
+            module,
+            member.dollar_crate,
+            true,
+            self.db,
+            self.cfg,
+            |path| Ok(resolver.attribute_definition(module, path)?.map(Into::into)),
+            |id, rule| runtime.expander(id, rule),
+            |contribution| {
+                MemberExpansion::from_syntax(
+                    contribution.syntax,
+                    &contribution.name,
+                    contribution.site,
+                    contribution.macro_input_span,
+                    Some(contribution.defining_crate),
+                )
+            },
+        )?;
+        let keep = matches!(outcome.decision, OwnerDecision::Keep);
+        outcome.record_inputs(member.source, &mut self.generated, keep);
+        // Pending members are a stack. Process the replacement first, then
+        // siblings in the order in which the attributes introduced them.
+        for expansion in outcome.additions.into_iter().rev() {
+            self.enqueue_expansion(member, None, expansion)?;
+        }
+        if let OwnerDecision::Replace(replacement) = outcome.decision {
+            self.enqueue_expansion(member, None, replacement)?;
+        }
+        Ok(!keep)
+    }
+
     /// Resolve and expand one call without changing the traversal. `None` means there is no usable
     /// expansion; query failures still propagate to the caller.
     fn expand_macro<'call>(
-        &self,
+        &mut self,
         member: &PendingMember,
         call: &'call MacroCallItem,
+        forwarding: Option<&ForwardedMacroInputs>,
     ) -> anyhow::Result<Option<MemberExpansion<'call>>> {
         let Some(input) = &call.input else {
             return Ok(None);
@@ -240,54 +345,74 @@ impl<E: CrateResolutionEnv + MacroDefinitionEnv> MemberExpansionBuilder<'_, '_, 
         let Some(resolved) = resolver.resolve(self.input.module, &member.order, &path)? else {
             return Ok(None);
         };
-        if resolved.definition.is_proc_macro() {
-            return Ok(None);
-        }
         if member.depth >= MAX_MACRO_EXPANSION_DEPTH {
             tracing::warn!(%path_text, "associated macro expansion reached recursion limit");
             return Ok(None);
         }
 
-        // Keep the token-tree call site. A selected cfg_select arm can give the call a new
-        // declaration owner while its argument tokens still belong to the original invocation.
-        match resolved.definition.data.builtin {
-            Some(BuiltinMacroKind::Include) => Ok(self
-                .include_file(member.source.file_id, call, args)?
-                .map(MemberExpansion::IncludedFile)),
-            Some(BuiltinMacroKind::CfgSelect) => Ok(SelectedCfgArm::select(
-                call.builtin.as_ref(),
-                args,
-                self.cfg,
-            )
-            .and_then(|arm| match arm {
-                SelectedCfgArm::Lowered(items) => Some(MemberExpansion::SelectedItems(items)),
-                SelectedCfgArm::Generated(syntax) => {
-                    MemberExpansion::from_syntax(syntax, input.call_site, member.dollar_crate)
-                }
-            })),
-            Some(_) => Ok(None),
-            None => {
-                let Some(definition) = resolved.definition.declarative_definition() else {
-                    return Ok(None);
-                };
-                let syntax =
-                    member_macro_runtime(self.db, self.krate)?.expand(MacroExpansionRequest {
-                        def_ref: resolved.definition.def_ref,
-                        definition,
-                        path_text,
-                        args,
-                        call_site: input.call_site,
-                        parse_kind: ExpansionParseKind::Items,
-                    });
-                Ok(syntax.and_then(|syntax| {
-                    MemberExpansion::from_syntax(
-                        syntax,
-                        input.call_site,
-                        Some(resolved.definition.data.dollar_crate),
-                    )
-                }))
+        let definition = resolved.definition;
+        let syntax = match resolved.callee(self.db)? {
+            ItemMacroCallee::NoItemExpansion => return Ok(None),
+            ItemMacroCallee::Include if member.expansion_origin.is_from_proc_expander() => {
+                return Ok(None);
             }
-        }
+            ItemMacroCallee::Include => {
+                let file = self.include_file(member.source.file_id, call, args)?;
+                return Ok(file.map(MemberExpansion::IncludedFile));
+            }
+            ItemMacroCallee::CfgSelect => {
+                // A selected arm keeps the enclosing `$crate` and the original call site.
+                let arm = SelectedCfgArm::select(
+                    call.builtin.as_ref(),
+                    args,
+                    self.cfg,
+                    member.expansion_origin,
+                );
+                return Ok(arm.and_then(|arm| match arm {
+                    SelectedCfgArm::Lowered(items) => Some(MemberExpansion::SelectedItems(items)),
+                    SelectedCfgArm::Generated(syntax) => MemberExpansion::from_syntax(
+                        syntax,
+                        definition.local_def.name.as_str(),
+                        input.call_site,
+                        None,
+                        member.dollar_crate,
+                    ),
+                }));
+            }
+            ItemMacroCallee::ProcExpander(rule) => {
+                let runtime = shared_macro_runtime(self.db, self.krate)?;
+                let (syntax, inputs) = ItemMacroInputs::from_bang(
+                    ExpanderCall::items(&rule, input.call_site),
+                    runtime.expander(definition.def_ref, &rule),
+                    args,
+                    self.cfg,
+                    ModuleRef::krate(self.krate, self.input.module),
+                    forwarding,
+                    definition.def_ref,
+                );
+                inputs.record_into(&mut self.generated.expander_inputs);
+                syntax
+            }
+            ItemMacroCallee::Declarative(declarative) => shared_macro_runtime(self.db, self.krate)?
+                .expand(MacroExpansionRequest {
+                    expansion_origin: member.expansion_origin,
+                    def_ref: definition.def_ref,
+                    definition: declarative,
+                    path_text,
+                    args,
+                    call_site: input.call_site,
+                    parse_kind: ExpansionParseKind::Items,
+                }),
+        };
+        Ok(syntax.and_then(|syntax| {
+            MemberExpansion::from_syntax(
+                syntax,
+                definition.local_def.name.as_str(),
+                input.call_site,
+                None,
+                Some(definition.data.dollar_crate),
+            )
+        }))
     }
 
     /// Resolve an include relative to its invocation. The readability probe also records failed
@@ -319,7 +444,7 @@ impl<E: CrateResolutionEnv + MacroDefinitionEnv> MemberExpansionBuilder<'_, '_, 
     fn enqueue_expansion(
         &mut self,
         parent: &PendingMember,
-        call: &MacroCallItem,
+        forwarding: Option<&ForwardedMacroInputs>,
         expansion: MemberExpansion<'_>,
     ) -> anyhow::Result<()> {
         match expansion {
@@ -353,6 +478,7 @@ impl<E: CrateResolutionEnv + MacroDefinitionEnv> MemberExpansionBuilder<'_, '_, 
                         dollar_crate: None,
                         order: parent.order.generated_child(index),
                         depth: parent.depth + 1,
+                        expansion_origin: parent.expansion_origin,
                         include_ancestors: Rc::clone(&include_ancestors),
                     });
                 }
@@ -367,6 +493,7 @@ impl<E: CrateResolutionEnv + MacroDefinitionEnv> MemberExpansionBuilder<'_, '_, 
                         dollar_crate: parent.dollar_crate,
                         order: parent.order.generated_child(index),
                         depth: parent.depth + 1,
+                        expansion_origin: parent.expansion_origin,
                         include_ancestors: Rc::clone(&parent.include_ancestors),
                     });
                 }
@@ -374,18 +501,19 @@ impl<E: CrateResolutionEnv + MacroDefinitionEnv> MemberExpansionBuilder<'_, '_, 
             MemberExpansion::Generated {
                 syntax,
                 call_site,
+                macro_input_span,
                 dollar_crate,
             } => {
-                let forwarding = call.input.as_ref().and_then(|input| {
-                    ForwardedMacroInputs::new(parent.source, self.krate, &input.forwarded)
-                });
+                let expansion_origin = syntax.origin;
                 let data = GeneratedSourceLowering::lower(
                     parent.origin_source,
                     parent.source.file_id,
                     call_site,
+                    macro_input_span,
                     dollar_crate,
                     syntax,
-                    forwarding.as_ref(),
+                    forwarding,
+                    self.expanders_in_scope,
                 )?;
                 let source_id = self.generated.alloc_source(data);
                 let data = self
@@ -403,6 +531,7 @@ impl<E: CrateResolutionEnv + MacroDefinitionEnv> MemberExpansionBuilder<'_, '_, 
                         dollar_crate,
                         order: parent.order.generated_child(index),
                         depth: parent.depth + 1,
+                        expansion_origin,
                         include_ancestors: Rc::clone(&parent.include_ancestors),
                     });
                 }

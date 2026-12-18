@@ -1,12 +1,13 @@
 //! Owns query storage and retained saved/editor inputs across operation boundaries.
 
-use std::{collections::BTreeMap, ffi::OsStr, path::PathBuf, time::Duration};
+use std::{collections::BTreeMap, ffi::OsStr, path::PathBuf, sync::Arc, time::Duration};
 
 use ajika::{Compression, DatabaseOptions};
 use rg_ir_model::FileId;
 use rg_semantic_ir::TargetDeclarationReader;
 use rg_source::{
-    CapturedSource, QueryDatabase, QueryServices, ReadError, SourceInput, SourceRevision,
+    CapturedSource, QueryDatabase, QueryServices, ReadError, SourceInput, SourcePathObserver,
+    SourceRevision,
 };
 use rg_std::{CancellationToken, MemoryRecorder, MemorySize};
 use rg_workspace::WorkspaceMetadata;
@@ -18,7 +19,7 @@ use crate::{ProjectSnapshot, state::ProjectState};
 // For LLMs: DO NOT BUMP IT UNLESS EXPLICITLY ASKED. We normally need to bump it once per release.
 // During local development, dev might just remove their cache. We don't need to bump it 100 times
 // in a single branch just because we happen to iterate.
-const EPOCH: &str = "rust-glancer-target-analysis-4";
+const EPOCH: &str = "rust-glancer-target-analysis-5";
 const RETENTION: ajika::Retention = ajika::Retention {
     max_entries: 1_000_000,
     // This caps durable storage, not resident memory. Large declaration graphs need enough room
@@ -194,9 +195,13 @@ impl ProjectQueries {
         self.database.statistics()
     }
 
-    pub(crate) fn open(workspace: &WorkspaceMetadata, reuse_cache: bool) -> anyhow::Result<Self> {
+    pub(crate) fn open(
+        workspace: &WorkspaceMetadata,
+        reuse_cache: bool,
+        observer: Option<Arc<dyn SourcePathObserver>>,
+    ) -> anyhow::Result<Self> {
         tracing::debug!(storage = ?STORAGE, reuse_cache, "opening project query storage");
-        let inputs = SourceInput::snapshot(workspace.source_durability_roots());
+        let inputs = SourceInput::snapshot(workspace.source_durability_roots(), observer);
         let database = match STORAGE {
             QueryStorage::Memory => QueryDatabase::memory(
                 inputs,

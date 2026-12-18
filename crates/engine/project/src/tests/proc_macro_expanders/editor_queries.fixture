@@ -1,0 +1,383 @@
+//- /Cargo.toml
+[package]
+name = "consumer"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+provider = { package = "macro-provider", path = "provider" }
+
+[workspace]
+members = ["provider"]
+
+//- /provider/Cargo.toml
+[package]
+name = "macro-provider"
+version = "1.4.0"
+edition = "2024"
+
+[lib]
+proc-macro = true
+
+//- /provider/src/lib.rs
+extern crate proc_macro;
+
+use proc_macro::TokenStream;
+
+#[proc_macro_derive(Constructor)]
+pub fn constructor(_: TokenStream) -> TokenStream {
+    TokenStream::new()
+}
+
+#[proc_macro_derive(Serialize, attributes(serde))]
+pub fn serializer(_: TokenStream) -> TokenStream {
+    TokenStream::new()
+}
+
+#[proc_macro_attribute]
+pub fn instrument(_: TokenStream, item: TokenStream) -> TokenStream {
+    item
+}
+
+#[proc_macro_attribute]
+pub fn replace(_: TokenStream, item: TokenStream) -> TokenStream {
+    item
+}
+
+#[proc_macro]
+pub fn bind(_: TokenStream) -> TokenStream {
+    TokenStream::new()
+}
+
+//- /provider/tests/own.rs
+#[derive(macro_provider::Constructor)]
+struct Own(u16);
+
+fn own_target() {
+    let _ = Own::$provider_constructor$new(1);
+}
+
+//- /.rust-glancer/config.toml
+[proc-macros]
+bundles = ["expanders"]
+
+//- /expanders/bundle.toml
+format = 1
+edition = "2024"
+
+[descriptions]
+policy = "Selects the policy."
+often = "Use for frequent changes."
+flag = "Observes this function."
+
+[applies]
+package = "macro-provider"
+source = "path:provider"
+version = ">=1.2"
+
+[[macros]]
+kind = "derive"
+export = "Constructor"
+rules = "constructor.rge"
+
+[[macros]]
+kind = "derive"
+export = "Serialize"
+rules = "serialize.rge"
+
+[[macros]]
+kind = "attribute"
+export = "instrument"
+rules = "instrument.rge"
+
+[[macros]]
+kind = "attribute"
+export = "replace"
+rules = "replace.rge"
+
+[[macros]]
+kind = "function"
+export = "bind"
+rules = "bind.rge"
+
+//- /expanders/constructor.rge
+macro_rules! Constructor {
+    derive() ($s:named_struct) => {
+        impl ${s.name} {
+            fn new(${for f in s.fields sep(,) { ${f.name}: ${f.ty} }}) -> Self {
+                unimplemented!()
+            }
+        }
+    };
+
+    derive() ($s:tuple_struct) => {
+        impl ${s.name} {
+            fn new(${for f in s.fields sep(,) { _: ${f.ty} }}) -> Self {
+                unimplemented!()
+            }
+        }
+    };
+}
+
+//- /expanders/serialize.rge
+macro_rules! Serialize {
+    derive() ($s:named_struct) => {} reads {
+        ${for f in s.fields let [o] = f.options(serde, (with = $path:literal)) {
+            path_in_string(${o.path}, module);
+        }}
+        ${for f in s.fields let [o] = f.options(serde, (serialize_with = $path:literal)) {
+            path_in_string(${o.path}, value);
+        }}
+    };
+}
+
+//- /expanders/instrument.rge
+macro_rules! instrument {
+    attr(callback = $p:path) ($s:item) => keep reads {
+        expr($p);
+    };
+
+    attr(flag = $flag:ident, field = $e:expr) ($f:item) => keep reads {
+        note($flag, flag);
+        expr($e);
+    };
+
+    attr($key:ident = $v:ident) ($s:item) => keep reads {
+        note($key, policy, crate::Policy);
+        expr(crate::Policy::$v);
+        note($v, often);
+    };
+
+    attr(skip($($p:ident),*)) ($f:item) => keep reads {
+        $(parameter($p);)*
+    };
+
+    attr($rest:tokens) ($f:item) => keep;
+}
+
+//- /expanders/replace.rge
+macro_rules! replace {
+    attr(blocked) ($s:item) => {
+        mod forbidden;
+    };
+
+    attr(derive_again) ($s:named_struct) => {
+        #[derive(provider::Constructor)]
+        struct Nested {
+            value: u8
+        }
+    };
+
+    attr(wrong_position) ($s:item) => { struct InvalidMember; };
+
+    attr(method) ($s:item) => {
+        fn rewritten(&self) -> u32 { 0 }
+    };
+
+    attr(nested) ($s:item) => { load_definitions!(); };
+
+    attr() ($s:named_struct) => {
+        struct ${s.name} {
+            hidden: u8
+        }
+
+        impl ${s.name} {
+            fn getter(&self) -> u8 { 0 }
+        }
+    };
+}
+
+//- /expanders/bind.rge
+macro_rules! bind {
+    (bad $word:ident, $target:expr) => unknown reads {
+        note($word, flag, $target);
+    };
+
+    (help $word:ident) => unknown reads {
+        note($word, flag, crate::Policy);
+    };
+
+    (decl $word:ident) => {} reads {
+        note($word, flag, crate::Policy);
+    };
+
+    (method $name:ident) => { fn $name(&self) -> u32 { 0 } };
+
+    (observe $a:expr) => { 0 } reads { expr($a); };
+
+    (row = $row:ty, $a:expr) => unknown reads {
+        ty($row);
+        expr($a);
+    };
+
+    ($a:expr) => unknown reads { expr($a); };
+}
+
+//- /src/lib.rs
+// An expander cannot add a source file directly or through a generated bang call.
+macro_rules! load_definitions {
+    () => { include!("forbidden.rs"); };
+}
+
+#[provider::replace(blocked)]
+struct Kept;
+
+#[provider::replace(nested)]
+struct Removed;
+
+// The consumer can use a derive through an alias and a re-export.
+mod facade {
+    pub use provider::Constructor as Make;
+}
+
+#[rustfmt::skip]
+use facade::Make as New;
+
+// Even when an attribute holds it back, the later definition must win.
+macro_rules! choose {
+    () => { struct Earlier; };
+}
+
+#[rustfmt::skip]
+macro_rules! choose {
+    () => { struct Later; };
+}
+
+choose!();
+
+#[provider::replace(derive_again)]
+struct Seed {
+    value: u8,
+}
+
+mod $codec_decl$codec {}
+
+pub enum Policy {
+    Often,
+}
+
+impl Policy {
+    fn choose(_: &u8) -> Self {
+        Self::Often
+    }
+}
+
+#[provider::instrument(callback = $callback_type$Policy::$callback$choose)]
+struct WithCallback;
+
+// The attribute name comes from a block-local import.
+fn local_attributes() {
+    use provider::instrument as traced;
+
+    #[traced(
+        flag = $local_flag$on,
+        field = $local_arg$request.$local_field$nested.number()
+    )]
+    fn local(request: Request) -> u32 {
+        request.nested.number()
+    }
+}
+
+provider::bind!(decl $item_note$documented);
+
+#[provider::instrument($policy_key$policy = $policy_value$Often)]
+struct Input;
+
+struct Request {
+    nested: NestedRequest,
+}
+
+struct NestedRequest {
+    number: u32,
+}
+
+impl NestedRequest {
+    fn number(&self) -> u32 {
+        self.number
+    }
+}
+
+impl Input {
+    // The attribute sees the parameter before the body declares a local with its name.
+    #[provider::instrument(
+        flag = $flag_only$on,
+        $field_label$field = $expr_param$request.$expr_field$nested.$expr_method$number()
+    )]
+    fn handle(&self, request: Request) -> u32 {
+        let request = 5u32;
+        $written_param$request
+    }
+
+    #[provider::instrument(flag = on, field = $later_in_attr$later)]
+    fn other(&self) -> u32 {
+        let later = 4;
+        later
+    }
+}
+
+#[derive(New, provider::Serialize)]
+struct Packet {
+    #[serde(rename = "$wire_name$codec", with = "$module_read$codec")]
+    x: u16,
+}
+
+#[derive(provider::Serialize)]
+struct $envelope$Envelope {
+    #[serde(serialize_with = "Self::$encode_read$encode")]
+    value: u16,
+}
+
+impl $envelope_impl$Envelope {
+    fn $encode_decl$encode(value: &u16) {}
+}
+
+#[cfg_attr(all(), provider::replace)]
+struct Replaced {
+    removed: bool,
+}
+
+impl Replaced {
+    #[provider::instrument(skip(self, $method_read$argument))]
+    fn observed(&self, argument: u16) -> u16 {
+        argument
+    }
+
+    #[provider::replace(method)]
+    fn original(&self) {}
+
+    #[provider::replace(wrong_position)]
+    fn kept_method(&self) {}
+
+    provider::bind!(method generated_method);
+}
+
+#[provider::instrument(skip($parameter_read$request))]
+fn use_expanders($parameter_decl$request: u16, object: Replaced) {
+    // Generated and replaced declarations.
+    let _ = Packet::$constructor$new(request);
+    let _ = Nested::$nested_ctor$new(1);
+    let _ = object.$getter$getter();
+    let _ = object.$removed_field$removed;
+    let _ = object.$method_new$rewritten();
+    let _ = object.$method_old$original();
+    let _ = object.$method_kept$kept_method();
+    let _ = object.$method_generated$generated_method();
+
+    // Input reads, completion, and notes, even when the call has unknown output.
+    let _ = provider::bind!($bound$request);
+    provider::bind!(observe $stmt_read$request);
+    let _ = provider::bind!(row = $row$Packet, request);
+    let _ = provider::bind!(object.$bare_dot$);
+    let _ = provider::bind!(help $body_note$documented);
+    provider::bind!(help $stmt_note$documented);
+    let _ = provider::bind!(bad $bad_note$documented, crate::Policy + 1);
+
+    // Scheduling and limits also affect the names visible inside the body.
+    let _ = $later_macro_output$Later;
+    let _ = $earlier_macro_output$Earlier;
+    let _ = $kept_item$Kept;
+    let _ = $forbidden_include$Secret;
+}
+
+//- /src/forbidden.rs
+pub struct Secret;

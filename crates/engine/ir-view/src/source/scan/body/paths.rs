@@ -13,14 +13,12 @@
 //!
 //! Both scans visit expanded syntax and only emit segments with an exact written location.
 
-use rg_body_ir::{
-    BodyAssociatedPathPrefix, BodyPath, BodyView, ExprKind, PatData, RecordExprField,
-};
-use rg_ir_model::{BodyRef, BodySource, ExprId, FieldKey, FileId, Path, ScopeId, Span};
+use rg_body_ir::{BodyAssociatedPathPrefix, BodyPath, BodyView, ExprKind, PatData};
+use rg_ir_model::{BodyRef, BodySource, ExprId, FileId, ScopeId, Span};
 use rg_item_tree::{SourceLocations as _, TypePath, TypeRef};
 
 use super::{
-    BodySourceCandidate, ValueReferenceSource, ValueReferenceSurface, sites::BodyScanSites,
+    BodySourceCandidate, IndexedSourceSurface, ValueReferenceSource, sites::BodyScanSites,
 };
 
 /// Adds type-namespace path candidates from body-local type syntax.
@@ -201,13 +199,6 @@ impl<'a> BodyPathSourceScanner<'a> {
                 ),
                 _ => {}
             }
-            if let ExprKind::Record { fields, .. } = &expr_data.kind {
-                self.scan_record_expr_shorthand_values(
-                    expr_data.scope,
-                    fields,
-                    self.body.source_at(expr_data.source),
-                );
-            }
         }
 
         // Pattern paths are not represented as expressions, but they are still editor-visible
@@ -306,47 +297,10 @@ impl<'a> BodyPathSourceScanner<'a> {
                             Some(expr) => ValueReferenceSource::Expr(expr),
                             None => ValueReferenceSource::Path(def_map_path),
                         },
-                        surface: ValueReferenceSurface::Plain,
+                        surface: IndexedSourceSurface::Plain,
                     });
                 }
             }
-        }
-    }
-
-    /// Shorthand record fields are source-level value uses even though there is no child
-    /// expression node to attach a regular `Expr` candidate to.
-    fn scan_record_expr_shorthand_values(
-        &mut self,
-        scope: ScopeId,
-        fields: &[RecordExprField],
-        source: BodySource,
-    ) {
-        for field in fields {
-            let location = self.body.source_at(field.key_location).location();
-            if field.syntax.is_explicit()
-                || !location.is_exact()
-                || !self.offset_matches(location.span)
-            {
-                continue;
-            }
-            let FieldKey::Named(name) = &field.key else {
-                continue;
-            };
-            self.candidates.push(BodySourceCandidate::ValueReference {
-                body: self.body_ref,
-                scope,
-                name: field.key_location,
-                file_id: source.file_id,
-                location,
-                source: match field.value {
-                    Some(expr) => ValueReferenceSource::Expr(expr),
-                    None => ValueReferenceSource::Path(Path::unqualified_name(name.as_str())),
-                },
-                surface: ValueReferenceSurface::RecordExprShorthand {
-                    key: field.key.clone(),
-                    field_span: self.body.span(field.location),
-                },
-            });
         }
     }
 

@@ -6,16 +6,21 @@
 use std::{collections::HashSet, sync::Arc};
 
 use rg_arena::Arena;
-use rg_ir_model::{CrateRef, FileId, PackageSlot, SourceId};
-use rg_item_tree::{DeclarationSourceStore, ItemNode, ItemTreeId, ItemTreeRef};
+use rg_ir_model::{CrateRef, FileId, PackageSlot, SourceId, SourceLocationKind, Span};
+use rg_item_tree::{
+    DeclarationSourceStore, ItemNode, ItemTreeId, ItemTreeRef, file_declaration_sources,
+};
 use rg_source::QueryContext;
 use rg_std::{MemorySize, Shrink};
 use rg_tt::Span as TtSpan;
 use wincode::{SchemaRead, SchemaWrite};
 
 use super::{
-    GeneratedBodySyntax, GeneratedItemExpansion, GeneratedItemRef, GeneratedSourceId,
-    GeneratedSourceStoreId, ItemMacroCopySource, ItemSource, expansion::SavedItemExpansion,
+    AttributeExpression, ExpanderInputNote, ExpanderRead, GeneratedBodySyntax,
+    GeneratedItemExpansion, GeneratedItemRef, GeneratedSourceId, GeneratedSourceStoreId,
+    ItemMacroCopySource, ItemSource,
+    expander_read::{ExpanderBodyExpression, ExpanderInputLocations, ExpanderInputSources},
+    expansion::{GeneratedExpanderOwners, SavedItemExpansion, saved_expander_owners},
 };
 
 /// Item-tree-shaped payload produced for one macro expansion or synthetic declaration.
@@ -23,11 +28,14 @@ use super::{
 /// DefMap uses this while collecting scopes, and Semantic IR copies the declaration facts it
 /// needs. The item payload is then dropped. Locations and handles to body tokens move into
 /// [`GeneratedSourceStore`].
-#[derive(Debug, Clone, PartialEq, Eq, MemorySize, Shrink)]
+#[derive(Debug, Clone, MemorySize, Shrink)]
 pub(crate) struct GeneratedSourceData {
     pub(crate) origin_file_id: FileId,
     pub(crate) locations: GeneratedLocations,
     pub(crate) expansion: Option<GeneratedItemExpansion>,
+    #[memsize(skip)]
+    #[shrink(skip)]
+    pub(crate) expander_owners: Option<Box<GeneratedExpanderOwners>>,
     pub(crate) origin_source: ItemTreeRef,
     pub(crate) top_level: Vec<ItemTreeId>,
     pub(crate) items: Arena<ItemTreeId, ItemNode>,
@@ -48,6 +56,8 @@ impl GeneratedSourceData {
 /// accidentally label a source with the semantic owner of one of its declarations.
 #[derive(Debug, Clone, MemorySize, Shrink)]
 pub struct GeneratedItemStore {
+    pub(crate) expander_inputs: ExpanderInputSources,
+    pub(crate) expander_expressions: Vec<(ItemSource, ExpanderBodyExpression)>,
     id: GeneratedSourceStoreId,
     sources: Arena<GeneratedSourceId, GeneratedSourceData>,
     #[memsize(skip)]
@@ -61,6 +71,8 @@ impl GeneratedItemStore {
             id,
             sources: Arena::new(),
             unverified_calls: Vec::new(),
+            expander_inputs: Default::default(),
+            expander_expressions: Vec::new(),
         }
     }
 
@@ -80,29 +92,40 @@ impl GeneratedItemStore {
     pub fn publish_sources(self, db: &QueryContext<'_>) -> ajika::Result<GeneratedSourceStore> {
         let mut sources = Vec::with_capacity(self.sources.len());
         let mut bodies = Vec::new();
+        let mut rewritten_body_inputs = Vec::new();
         let mut expansions = Vec::new();
         for (index, source) in self.sources.into_vec().into_iter().enumerate() {
             if let Some(data) = source.expansion {
                 let id = GeneratedSourceId(index);
-                let has_bodies = !data.syntax.body_items.is_empty();
+                let needs_syntax =
+                    !data.syntax.body_items.is_empty() || !data.expander_items.is_empty();
                 let call_site = data.syntax.call_site;
                 let is_root = data.forwarding.is_none();
+                let expansion_origin = data.syntax.expansion_origin;
+                if !data.syntax.body_items.is_empty()
+                    && let Some(input) = data.macro_input_span
+                {
+                    rewritten_body_inputs.push((id, input));
+                }
                 let output = db.output(("generated expansion", index), Arc::new(data))?;
-                if has_bodies {
+                if needs_syntax {
                     bodies.push((id, output.clone()));
                 }
-                expansions.push((
-                    id,
-                    ItemMacroCopySource {
-                        call_site,
-                        is_root,
-                        expansion: output,
-                    },
-                ));
+                if !expansion_origin.is_from_proc_expander() {
+                    expansions.push((
+                        id,
+                        ItemMacroCopySource {
+                            call_site,
+                            is_root,
+                            expansion: output,
+                        },
+                    ));
+                }
             }
             sources.push(source.locations);
         }
         bodies.shrink_to_fit();
+        rewritten_body_inputs.shrink_to_fit();
         // Rename can find the invocations covering an edit before opening their expansion tokens.
         let copy_sources = if expansions.is_empty() && self.unverified_calls.is_empty() {
             None
@@ -115,9 +138,21 @@ impl GeneratedItemStore {
                 }),
             )?)
         };
+        // A cursor over a written option only needs its range. Open the captured Rust
+        // expressions separately when lowering a function body.
+        let mut expressions = self.expander_expressions;
+        expressions.sort_by_key(|(owner, _)| owner.file_id);
+        let expander_expressions = if expressions.is_empty() {
+            None
+        } else {
+            Some(db.output("proc-macro function expressions", Arc::new(expressions))?)
+        };
         Ok(GeneratedSourceStore {
+            expander_inputs: self.expander_inputs.publish(db)?,
+            expander_expressions,
             sources,
             bodies,
+            rewritten_body_inputs,
             copy_sources,
         })
     }
@@ -132,6 +167,13 @@ impl GeneratedItemStore {
 
     pub(crate) fn source(&self, source: GeneratedSourceId) -> Option<&GeneratedSourceData> {
         self.sources.get(source)
+    }
+
+    pub(crate) fn expander_owners(
+        &self,
+        source: GeneratedSourceId,
+    ) -> Option<&GeneratedExpanderOwners> {
+        self.source(source)?.expander_owners.as_deref()
     }
 
     pub fn item(&self, item: GeneratedItemRef) -> Option<&ItemNode> {
@@ -152,14 +194,14 @@ impl GeneratedItemStore {
 /// without changing its declaration structure, the token reference still yields the new position.
 ///
 /// A copied macro argument can retain its own origin. Template syntax instead uses the invocation
-/// as a navigation fallback and has `editable: false`. For example, expanding `make!(User)` to
+/// as a navigation fallback. For example, expanding `make!(User)` to
 /// `struct User; struct Generated;` gives `User` an input occurrence and `Generated` a fallback.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, SchemaRead, SchemaWrite, MemorySize, Shrink)]
 #[memsize(leaf)]
 #[shrink(leaf)]
 pub struct GeneratedLocation {
     pub origin: TtSpan,
-    pub editable: bool,
+    pub kind: SourceLocationKind,
     pub copy: Option<u32>,
 }
 
@@ -252,16 +294,73 @@ pub enum GeneratedLocations {
 /// tokens through a separate output. Declaration lookups can read just the locations.
 #[derive(Debug, Clone, Default, PartialEq, Eq, SchemaRead, SchemaWrite, MemorySize, Shrink)]
 pub struct GeneratedSourceStore {
+    #[memsize(skip)]
+    #[shrink(skip)]
+    expander_inputs: Option<ajika::Output<ExpanderInputSources>>,
+    #[memsize(skip)]
+    #[shrink(skip)]
+    expander_expressions: Option<ajika::Output<Vec<(ItemSource, ExpanderBodyExpression)>>>,
     sources: Vec<GeneratedLocations>,
     #[memsize(skip)]
     #[shrink(skip)]
     bodies: Vec<(GeneratedSourceId, ajika::Output<GeneratedItemExpansion>)>,
+    /// Select rewritten bodies by their input range without opening packed expansion tokens.
+    #[memsize(skip)]
+    #[shrink(skip)]
+    rewritten_body_inputs: Vec<(GeneratedSourceId, TtSpan)>,
     #[memsize(skip)]
     #[shrink(skip)]
     copy_sources: Option<ajika::Output<ItemMacroCopySources>>,
 }
 
 impl GeneratedSourceStore {
+    pub fn expander_body_expressions(
+        &self,
+        db: &QueryContext<'_>,
+        owner: ItemSource,
+    ) -> ajika::Result<Vec<AttributeExpression>> {
+        let Some(inputs) = &self.expander_expressions else {
+            return Ok(Vec::new());
+        };
+        let entries = inputs.value_ref(db)?;
+        let start = entries.partition_point(|(source, _)| source.file_id < owner.file_id);
+        let mut expressions = Vec::new();
+        for (source, expr) in entries[start..]
+            .iter()
+            .take_while(|(source, _)| source.file_id == owner.file_id)
+        {
+            if *source == owner
+                && let Some(read) = expr.syntax(db)?
+            {
+                expressions.push(read);
+            }
+        }
+        Ok(expressions)
+    }
+
+    pub fn expander_notes_at<'db>(
+        &self,
+        db: &'db QueryContext<'db>,
+        file: FileId,
+        offset: u32,
+    ) -> ajika::Result<&'db [ExpanderInputNote]> {
+        let Some(inputs) = &self.expander_inputs else {
+            return Ok(&[]);
+        };
+        Ok(ExpanderInputLocations::resolve(db, inputs.clone(), Some(file))?.notes_at(offset))
+    }
+
+    pub fn expander_reads<'db>(
+        &self,
+        db: &'db QueryContext<'db>,
+        file: Option<FileId>,
+    ) -> ajika::Result<&'db [ExpanderRead]> {
+        let Some(output) = &self.expander_inputs else {
+            return Ok(&[]);
+        };
+        Ok(&ExpanderInputLocations::resolve(db, output.clone(), file)?.reads)
+    }
+
     pub fn macro_copy_sources<'db>(
         &self,
         db: &'db QueryContext<'db>,
@@ -274,6 +373,38 @@ impl GeneratedSourceStore {
 
     pub fn get(&self, source: GeneratedSourceId) -> Option<&GeneratedLocations> {
         self.sources.get(source.0)
+    }
+
+    pub(crate) fn expander_owners<'db>(
+        &self,
+        db: &'db QueryContext<'db>,
+        id: GeneratedSourceId,
+    ) -> ajika::Result<Option<&'db GeneratedExpanderOwners>> {
+        let Ok(index) = self.bodies.binary_search_by_key(&id.0, |(id, _)| id.0) else {
+            return Ok(None);
+        };
+        saved_expander_owners(db, self.bodies[index].1.clone()).map(Some)
+    }
+
+    pub fn rewritten_body_input_span(
+        &self,
+        db: &QueryContext<'_>,
+        source: GeneratedSourceId,
+        file: FileId,
+    ) -> ajika::Result<Option<Span>> {
+        let Ok(index) = self
+            .rewritten_body_inputs
+            .binary_search_by_key(&source.0, |(id, _)| id.0)
+        else {
+            return Ok(None);
+        };
+        let site = self.rewritten_body_inputs[index].1;
+        let anchor = site.anchor;
+        if anchor.file_id.raw_file_id() != file.as_raw() {
+            return Ok(None);
+        }
+        let inputs = file_declaration_sources(db, PackageSlot(anchor.package as usize), file)?;
+        Ok(inputs.rewritten_input_span(site))
     }
 
     pub fn body_syntax(

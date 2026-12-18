@@ -16,11 +16,7 @@ use super::{
 };
 use crate::{
     body::BodyResolutionView,
-    source::scan::{
-        BodyUnqualifiedNameContext, DotCompletionSiteScanner, LabelScopeScanner,
-        PathCompletionSiteScanner, RecordFieldCompletionSiteScanner, TypeNamePosition,
-        UnqualifiedCompletionSiteScanner,
-    },
+    source::scan::{BodyCompletionScanner, BodyUnqualifiedNameContext, TypeNamePosition},
 };
 
 impl<'a, 'db> SourceCompletionView<'a, 'db> {
@@ -34,7 +30,7 @@ impl<'a, 'db> SourceCompletionView<'a, 'db> {
         file_id: FileId,
         offset: u32,
     ) -> anyhow::Result<Vec<String>> {
-        LabelScopeScanner::new(&self.db.body_ir, crate_ref, file_id, offset)
+        BodyCompletionScanner::new(&self.db.body_ir, crate_ref, file_id, offset)
             .labels()
             .context("scan enclosing loop labels")
     }
@@ -47,7 +43,7 @@ impl<'a, 'db> SourceCompletionView<'a, 'db> {
         offset: u32,
     ) -> anyhow::Result<Vec<IndexedMemberAccessSite>> {
         Ok(
-            DotCompletionSiteScanner::new(&self.db.body_ir, crate_ref, file_id, offset)
+            BodyCompletionScanner::new(&self.db.body_ir, crate_ref, file_id, offset)
                 .sites_at_dot()
                 .context("scan member access completion site")?
                 .into_iter()
@@ -69,7 +65,7 @@ impl<'a, 'db> SourceCompletionView<'a, 'db> {
         offset: u32,
     ) -> anyhow::Result<Option<IndexedQualifiedPathSite>> {
         Ok(
-            PathCompletionSiteScanner::new(&self.db.body_ir, crate_ref, file_id, offset)
+            BodyCompletionScanner::new(&self.db.body_ir, crate_ref, file_id, offset)
                 .site_at_path()
                 .context("scan body qualified path completion site")?
                 .map(|site| IndexedQualifiedPathSite {
@@ -99,7 +95,7 @@ impl<'a, 'db> SourceCompletionView<'a, 'db> {
         offset: u32,
     ) -> anyhow::Result<Option<IndexedAssociatedTypeBindingSite>> {
         Ok(
-            PathCompletionSiteScanner::new(&self.db.body_ir, crate_ref, file_id, offset)
+            BodyCompletionScanner::new(&self.db.body_ir, crate_ref, file_id, offset)
                 .associated_type_binding_site_at()
                 .context("scan associated type binding completion site")?
                 .map(|site| IndexedAssociatedTypeBindingSite {
@@ -121,7 +117,7 @@ impl<'a, 'db> SourceCompletionView<'a, 'db> {
         offset: u32,
     ) -> anyhow::Result<Option<IndexedUnqualifiedNameSite>> {
         Ok(
-            UnqualifiedCompletionSiteScanner::new(&self.db.body_ir, crate_ref, file_id, offset)
+            BodyCompletionScanner::new(&self.db.body_ir, crate_ref, file_id, offset)
                 .site_at_name()
                 .context("scan unqualified body completion site")?
                 .map(|site| IndexedUnqualifiedNameSite {
@@ -258,7 +254,7 @@ impl<'a, 'db> SourceCompletionView<'a, 'db> {
             IndexedUnqualifiedNameContext::Pattern(_) => return Ok(None),
         };
         Ok(
-            UnqualifiedCompletionSiteScanner::new(&self.db.body_ir, crate_ref, file_id, offset)
+            BodyCompletionScanner::new(&self.db.body_ir, crate_ref, file_id, offset)
                 .site_at_syntax_name(
                     body_context,
                     member_prefix_span,
@@ -424,10 +420,9 @@ impl<'a, 'db> SourceCompletionView<'a, 'db> {
         file_id: FileId,
         offset: u32,
     ) -> anyhow::Result<Option<IndexedRecordFieldListSite>> {
-        let Some(site) =
-            RecordFieldCompletionSiteScanner::new(&self.db.body_ir, crate_ref, file_id, offset)
-                .site_at_record_field()
-                .context("scan record field completion site")?
+        let Some(site) = BodyCompletionScanner::new(&self.db.body_ir, crate_ref, file_id, offset)
+            .site_at_record_field()
+            .context("scan record field completion site")?
         else {
             return Ok(None);
         };

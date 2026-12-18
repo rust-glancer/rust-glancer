@@ -10,7 +10,9 @@ use rg_item_tree::SourceLocations as _;
 use rg_semantic_ir::SemanticItemSource as _;
 use rg_source::ReadError;
 
-use super::{BindingSurface, BodySourceCandidate, record_pat_shorthand::RecordPatShorthandBinding};
+use super::{
+    BodySourceCandidate, IndexedSourceSurface, record_pat_shorthand::RecordPatShorthandBinding,
+};
 use crate::IndexedViewDb;
 
 /// Finds bindings and local item declarations using each name's own source location.
@@ -62,13 +64,8 @@ impl<'view, 'db, 'body> BodyDeclarationScanner<'view, 'db, 'body> {
             let surface = record_bindings
                 .iter()
                 .find(|shorthand| shorthand.binding == binding)
-                .map_or(BindingSurface::Plain, |shorthand| {
-                    BindingSurface::RecordPatShorthand {
-                        key: shorthand.key.clone(),
-                        field_span: shorthand.field_span,
-                        pat_span: shorthand.pat_span,
-                        binding_name_span: shorthand.binding_name_span,
-                    }
+                .map_or(IndexedSourceSurface::Plain, |shorthand| {
+                    shorthand.surface.clone()
                 });
             visit(BodySourceCandidate::Binding {
                 body: self.body_ref,

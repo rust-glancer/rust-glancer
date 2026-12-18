@@ -34,7 +34,7 @@ not affected.
 Now, obviously Rust Glancer is a much younger project than rust-analyzer, so it's less complete:
 - Type inference doesn't work in some cases
 - There are bugs here and there
-- Advanced features like proc macros are not supported.
+- Procedural macro coverage depends on the available [expanders](../usage/PROC_MACROS.md).
 
 For some the above can be a deal breaker, but I'm using Rust Glancer to build Rust Glancer (and
 for other projects I'm working on) and I find it sufficient even in its current form. And oh boy

@@ -14,60 +14,28 @@
 //! module::it$0;          not handled here: candidates come from `module`
 //! ```
 
-use rg_body_ir::{BodyPath, BodyReader, BodySourceStore, BodyView, ExprKind, PatKind, StmtKind};
+use rg_body_ir::{BodyPath, BodySourceStore, BodyView, ExprKind, PatKind, StmtKind};
 use rg_def_map::ItemSourceKind;
-use rg_ir_model::{BindingId, BodyRef, CrateRef, DefMapRef, FileId, GenericDefRef, ScopeId, Span};
+use rg_ir_model::{BindingId, BodyRef, DefMapRef, GenericDefRef, ScopeId, Span};
 use rg_item_tree::{SourceLocations, TypePath};
 use rg_semantic_ir::{SemanticItemSource, SemanticItemView};
 use rg_source::ReadError;
 
 use super::{
-    BodyUnqualifiedNameContext, PatternCompletionKind, UnqualifiedCompletionSite,
-    sites::BodyScanSites,
+    BodyCompletionScanner, BodyUnqualifiedNameContext, PatternCompletionKind,
+    UnqualifiedCompletionSite, sites::BodyScanSites,
 };
 use crate::source::scan::{
     NarrowestSourceSite, TypeNamePosition,
     type_path::{TypePathCompletionSite, identifier_prefix_at},
 };
 
-/// Finds the source site that belongs to an unqualified completion offset.
-///
-/// The site retains the lexical scope and source-order binding cutoff. Lowering has already built
-/// the complete binding arena, but names declared after the cursor must not appear as candidates.
-pub(crate) struct UnqualifiedCompletionSiteScanner<'txn, 'db> {
-    body_ir: &'txn BodyReader<'db>,
-    crate_ref: CrateRef,
-    file_id: FileId,
-    offset: u32,
-}
-
-impl<'txn, 'db> UnqualifiedCompletionSiteScanner<'txn, 'db> {
-    pub(crate) fn new(
-        body_ir: &'txn BodyReader<'db>,
-        crate_ref: CrateRef,
-        file_id: FileId,
-        offset: u32,
-    ) -> Self {
-        Self {
-            body_ir,
-            crate_ref,
-            file_id,
-            offset,
-        }
-    }
-
+impl BodyCompletionScanner<'_, '_> {
     /// Returns the smallest type or value name prefix that accepts completions.
     pub(crate) fn site_at_name(&self) -> Result<Option<UnqualifiedCompletionSite>, ReadError> {
         let mut best = NarrowestSourceSite::new();
 
-        for (body_ref, body) in
-            self.body_ir
-                .bodies_at(self.crate_ref, self.file_id, self.offset, None)?
-        {
-            if !body.source().span.touches(self.offset) {
-                continue;
-            }
-
+        for (body_ref, body) in self.bodies(None)? {
             let items = self.body_ir.all_items(DefMapRef::Body(body_ref))?;
             self.scan_type_names(body_ref, body, &items, &mut best);
             self.scan_value_names(body_ref, body, &mut best);
@@ -95,52 +63,46 @@ impl<'txn, 'db> UnqualifiedCompletionSiteScanner<'txn, 'db> {
     ) -> Result<Option<UnqualifiedCompletionSite>, ReadError> {
         let mut best = NarrowestSourceSite::new();
 
-        for (body_ref, body) in
-            self.body_ir
-                .bodies_at(self.crate_ref, self.file_id, self.offset, body_owner_start)?
-        {
-            if !body.source().span.touches(self.offset)
-                && body_owner_start
-                    .is_none_or(|owner_start| body.source().span.start != owner_start)
-            {
-                continue;
-            }
-
-            let mut scope = body.param_scope();
+        for (body_ref, body) in self.bodies(body_owner_start)? {
+            // Methods rewritten by one attribute share the same input range. Only use a
+            // generated method's scope if some copied syntax encloses the cursor.
+            let mut scope = body.source().is_written().then(|| body.param_scope());
             let mut visible_bindings = Self::binding_cutoff_at(body, self.offset);
-            let mut source_len = body.source().span.len();
+            let mut source_len = body.source_bounds().len();
 
             // A real enclosing expression is the strongest scope fact for empty call arguments
             // and similar recovered children. Broad block expressions use their inner scope but
             // derive the binding cutoff from source order so earlier statements remain visible.
             for expr in body.exprs() {
-                if !body.source_at(expr.source).is_written_in_file(self.file_id)
-                    || !body.source_at(expr.source).span.touches(self.offset)
-                    || body.source_at(expr.source).span.len() > source_len
+                let (location, expr_scope) = match expr.kind {
+                    ExprKind::Block { scope_location, .. } => (scope_location, expr.scope),
+                    ExprKind::Closure { scope, .. } => (expr.source, scope),
+                    _ => (expr.source, expr.scope),
+                };
+                let source = body.source_at(location);
+                if !source.is_exact_in_file(self.file_id)
+                    || !source.span.touches(self.offset)
+                    || source.span.len() > source_len
                 {
                     continue;
                 }
-                scope = match &expr.kind {
-                    ExprKind::Block { scope, .. } | ExprKind::Closure { scope, .. } => *scope,
-                    _ => expr.scope,
-                };
+                scope = Some(expr_scope);
                 visible_bindings = if matches!(&expr.kind, ExprKind::Block { .. }) {
                     Self::binding_cutoff_at(body, self.offset)
                 } else {
                     expr.visible_bindings
                 };
-                source_len = body.source_at(expr.source).span.len();
+                source_len = source.span.len();
             }
 
             // Missing let annotations and initializers may have no expression node. The statement
             // still preserves their lexical scope and the bindings introduced by that let, which
             // must not be visible within its own initializer.
             for statement in body.statements() {
-                if !body
-                    .source_at(statement.source)
-                    .is_written_in_file(self.file_id)
-                    || !body.source_at(statement.source).span.touches(self.offset)
-                    || body.source_at(statement.source).span.len() > source_len
+                let source = body.source_at(statement.source);
+                if !source.is_exact_in_file(self.file_id)
+                    || !source.span.touches(self.offset)
+                    || source.span.len() > source_len
                 {
                     continue;
                 }
@@ -150,16 +112,19 @@ impl<'txn, 'db> UnqualifiedCompletionSiteScanner<'txn, 'db> {
                     ..
                 } = &statement.kind
                 {
-                    scope = *statement_scope;
+                    scope = Some(*statement_scope);
                     visible_bindings = bindings
                         .iter()
                         .map(|binding| binding.0)
                         .min()
                         .unwrap_or_else(|| Self::binding_cutoff_at(body, self.offset));
-                    source_len = body.source_at(statement.source).span.len();
+                    source_len = source.span.len();
                 }
             }
 
+            let Some(scope) = scope else {
+                continue;
+            };
             let generic_owner = self.empty_site_generic_owner(body_ref, body)?;
             best.consider(
                 UnqualifiedCompletionSite {
@@ -172,7 +137,7 @@ impl<'txn, 'db> UnqualifiedCompletionSiteScanner<'txn, 'db> {
                     expected_type_binding: None,
                     visible_bindings,
                 },
-                body.source().span.len(),
+                source_len,
             );
         }
 
@@ -226,9 +191,9 @@ impl<'txn, 'db> UnqualifiedCompletionSiteScanner<'txn, 'db> {
         items: &[SemanticItemView<'_>],
         best: &mut NarrowestSourceSite<UnqualifiedCompletionSite>,
     ) {
-        let sites = BodyScanSites::written(body);
+        let sites = BodyScanSites::exact(body);
         sites.walk_type_paths(Some(self.file_id), |site| {
-            if let Some(completion_site) = self.site_for_type_path(
+            if let Some(completion_site) = self.site_for_unqualified_type_path(
                 body_ref,
                 site.scope,
                 site.visible_bindings,
@@ -257,7 +222,7 @@ impl<'txn, 'db> UnqualifiedCompletionSiteScanner<'txn, 'db> {
         for expr_data in body.exprs() {
             if !body
                 .source_at(expr_data.source)
-                .is_written_in_file(self.file_id)
+                .is_exact_in_file(self.file_id)
             {
                 continue;
             }
@@ -266,7 +231,7 @@ impl<'txn, 'db> UnqualifiedCompletionSiteScanner<'txn, 'db> {
                 | ExprKind::Record {
                     path: Some(path), ..
                 } => {
-                    self.scan_body_path(
+                    self.scan_unqualified_path(
                         body.sources(),
                         body_ref,
                         expr_data.scope,
@@ -293,7 +258,7 @@ impl<'txn, 'db> UnqualifiedCompletionSiteScanner<'txn, 'db> {
         best: &mut NarrowestSourceSite<UnqualifiedCompletionSite>,
     ) {
         let visible_bindings = body.bindings().len();
-        BodyScanSites::written(body).walk_pats(Some(self.file_id), Some(self.offset), |site| {
+        BodyScanSites::exact(body).walk_pats(Some(self.file_id), Some(self.offset), |site| {
             let (path, kind, expected_type_binding) = match &site.data.kind {
                 PatKind::Record { path, .. } => (
                     path.as_ref(),
@@ -321,7 +286,7 @@ impl<'txn, 'db> UnqualifiedCompletionSiteScanner<'txn, 'db> {
             };
 
             if let Some(path) = path {
-                self.scan_body_path(
+                self.scan_unqualified_path(
                     body.sources(),
                     body_ref,
                     site.scope,
@@ -340,7 +305,7 @@ impl<'txn, 'db> UnqualifiedCompletionSiteScanner<'txn, 'db> {
             let Some(binding_data) = body.binding(binding) else {
                 return;
             };
-            let Some(span) = binding_data.name_location.map(|id| body.span(id)) else {
+            let Some(span) = body.sources().editable_span(binding_data.name_location) else {
                 return;
             };
             if !span.touches(self.offset) {
@@ -368,7 +333,7 @@ impl<'txn, 'db> UnqualifiedCompletionSiteScanner<'txn, 'db> {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn site_for_type_path(
+    fn site_for_unqualified_type_path(
         &self,
         body: BodyRef,
         scope: ScopeId,
@@ -428,7 +393,7 @@ impl<'txn, 'db> UnqualifiedCompletionSiteScanner<'txn, 'db> {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn scan_body_path(
+    fn scan_unqualified_path(
         &self,
         sources: &BodySourceStore,
         body: BodyRef,
@@ -445,7 +410,7 @@ impl<'txn, 'db> UnqualifiedCompletionSiteScanner<'txn, 'db> {
         if !def_map_path.is_relative() || path.segment_count() != 1 {
             return;
         }
-        let Some(span) = path.segment_location(0).map(|id| sources.span(id)) else {
+        let Some(span) = sources.editable_span(path.segment_location(0)) else {
             return;
         };
         if !span.touches(self.offset) {

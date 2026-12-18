@@ -83,6 +83,7 @@ export class LanguageClientSession implements vscode.Disposable {
         diagnostics: config.diagnostics,
         inlayHints: config.inlayHints,
         cargo: config.cargo,
+        procMacros: config.procMacros,
       },
       middleware: this.middleware(),
     };

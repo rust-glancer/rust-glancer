@@ -19,6 +19,7 @@ use rg_item_tree::{ItemKind, ItemTrees};
 use rg_source::{QueryContext, ReadError};
 use rg_std::{MemorySize, Shrink as _, UniqueVec};
 use rg_text::Name;
+use rg_workspace::{PackageInput, PackageOrigin, SysrootCrate};
 use wincode::{SchemaRead, SchemaWrite};
 
 use super::{
@@ -221,8 +222,14 @@ impl TargetItemData {
         member_inputs: &HashMap<AssociatedItemOwner, AssociatedItemInput>,
         dependencies: &(impl CrateDefinitionSource + CrateItemSource),
     ) -> ajika::Result<Self> {
-        let mut items = ItemStore::lower_crate(data.def_map(), &trees, generated_items)
-            .map_err(|error| ajika::Error::application(error.into_boxed_dyn_error()))?;
+        let package = PackageInput::at(data.def_map().own_ref().origin_crate().package);
+        let core_sysroot = matches!(
+            package.origin(db)?,
+            PackageOrigin::Sysroot(SysrootCrate::Core)
+        );
+        let mut items =
+            ItemStore::lower_crate(data.def_map(), &trees, generated_items, core_sysroot)
+                .map_err(|error| ajika::Error::application(error.into_boxed_dyn_error()))?;
         let mut lookup_hints = HashMap::new();
         let mut lang_item_owners = Vec::new();
         let mut source_ownership = SourceOwnershipIndex::default();
@@ -247,6 +254,7 @@ impl TargetItemData {
                 )
             }))
             .collect();
+        let expanders_in_scope = package.expanders_in_dependencies(db)?;
         for (owner, collected, file) in owners {
             source_ownership.record(file, owner);
             let input = member_inputs
@@ -255,14 +263,17 @@ impl TargetItemData {
             let mut hints = AssociatedItemHints::default();
             let mut written_names = Vec::new();
             let mut has_lang_items = false;
+            let mut may_include = false;
             for (_, item) in input.declarations(db, items.crate_ref())? {
                 has_lang_items |= item.lang_item.is_some();
+                hints.has_macros |= expanders_in_scope && !item.macro_attributes.is_empty();
                 match &item.kind {
                     ItemKind::Function(_) => hints.functions.extend(item.name.clone()),
                     ItemKind::Const(_) => hints.consts.extend(item.name.clone()),
                     ItemKind::TypeAlias(_) => hints.types.extend(item.name.clone()),
                     ItemKind::MacroCall(_) => {
                         hints.has_macros = true;
+                        may_include = true;
                         continue;
                     }
                     _ => continue,
@@ -282,7 +293,9 @@ impl TargetItemData {
             // IDs, so these written names select a whole owner, not syntax-order IDs.
             if hints.has_macros {
                 symbol_names.macro_owners.push(owner);
-                source_ownership.defer(owner);
+                if may_include {
+                    source_ownership.defer(owner);
+                }
             } else if !written_names.is_empty() {
                 symbol_names.members.push(MemberNameData {
                     owner,

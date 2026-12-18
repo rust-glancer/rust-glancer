@@ -4,20 +4,6 @@
 //! and context-free Rust primitives needed below more than one owning domain. Item syntax belongs
 //! to `rg_item_tree`; structural bodies belong to `rg_body_ir`.
 
-mod body_source;
-mod builtin_macro;
-mod const_value;
-mod field;
-mod ids;
-mod literal;
-mod mutability;
-mod operator;
-pub mod path;
-mod primitive;
-mod source_id;
-mod source_location;
-mod span;
-
 pub use self::{
     body_source::BodySource,
     builtin_macro::BuiltinMacroExprKind,
@@ -51,10 +37,26 @@ pub use self::{
     operator::{ExprBinaryOp, ExprUnaryOp},
     path::{Path, PathRoot},
     primitive::{FloatTy, PrimitiveTy, SignedIntTy, UnsignedIntTy},
+    proc_macro::ProcMacroKind,
     source_id::SourceId,
     source_location::{SourceLocation, SourceLocationKind},
     span::Span,
 };
+
+mod body_source;
+mod builtin_macro;
+mod const_value;
+mod field;
+mod ids;
+mod literal;
+mod mutability;
+mod operator;
+pub mod path;
+mod primitive;
+mod proc_macro;
+mod source_id;
+mod source_location;
+mod span;
 
 // We have a lot of arenas, and each has to have a unique ID.
 // This macro takes care of boilerplate.

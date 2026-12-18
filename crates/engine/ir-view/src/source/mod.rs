@@ -6,17 +6,6 @@
 //! survive lowering, the completion view can also attach a request-local spelling and replacement
 //! span to the nearest indexed scope.
 
-mod completion;
-mod documentation;
-mod format;
-mod macro_edits;
-mod occurrence;
-mod references;
-mod scan;
-
-#[cfg(test)]
-mod tests;
-
 pub use rg_def_map::SourceOccurrenceLocation;
 
 pub use self::{
@@ -42,3 +31,15 @@ pub use self::{
     },
     references::{ReferenceMacroTargets, ReferenceSearchLabel, ReferenceSourceSelection},
 };
+
+mod completion;
+mod documentation;
+mod expander_reads;
+mod format;
+mod macro_edits;
+mod macro_notes;
+mod occurrence;
+mod references;
+mod scan;
+#[cfg(test)]
+mod tests;

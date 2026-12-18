@@ -12,7 +12,7 @@
 //! as separate inputs, so collecting `impl Bag { include!("methods.rs"); }` does not read that
 //! include file. A later query for this impl's members performs that work.
 
-use std::{borrow::Cow, collections::HashSet, sync::Arc};
+use std::{borrow::Cow, sync::Arc};
 
 use anyhow::{Context as _, Result};
 use rg_ir_model::{
@@ -36,8 +36,9 @@ use crate::{
         MacroSourceFileResolution, MacroSourceFileResolutions,
         crates::CrateBuilder,
         macros::{
-            AssociatedItemInput, AssociatedItemOwner, GeneratedOrigin, ItemOrder, MacroCallOrigin,
-            MacroCallSite, MacroDefinitionRecord, MacroUseImport, PendingGeneratedModule,
+            AssociatedItemInput, AssociatedItemOwner, ExpanderItem, ExpanderItemKind,
+            GeneratedOrigin, ItemOrder, MacroCallOrigin, MacroCallSite, MacroDefinitionRecord,
+            MacroUseImport, PendingGeneratedModule,
         },
     },
     macro_copies::ForwardedMacroInputs,
@@ -57,7 +58,6 @@ pub(crate) struct DeclarationCollector<'a> {
     origin: MacroCallOrigin,
     dollar_crate: Option<CrateRef>,
     changed: bool,
-    active_files: HashSet<FileId>,
 }
 
 impl<'a> DeclarationCollector<'a> {
@@ -75,7 +75,6 @@ impl<'a> DeclarationCollector<'a> {
             origin,
             dollar_crate,
             changed: false,
-            active_files: HashSet::new(),
         }
     }
 
@@ -112,9 +111,6 @@ impl<'a> DeclarationCollector<'a> {
         order: ItemOrder,
         context: Arc<ModuleFileContext>,
     ) -> Result<bool> {
-        // This subset still belongs to the active file. A child module pointing back to that
-        // file must not re-enter its full contents while this fragment is being collected.
-        self.active_files.insert(file);
         self.collect_items(
             module,
             items.iter().map(|item| {
@@ -159,7 +155,6 @@ impl<'a> DeclarationCollector<'a> {
     /// Complete only the deferred module declaration; its surrounding expansion was already collected.
     pub(crate) fn collect_pending_module(mut self, pending: PendingGeneratedModule) -> Result<()> {
         let item = self.item(pending.source);
-        self.active_files.insert(item.file_id);
         let ItemKind::Module(module_item) = &item.kind else {
             unreachable!("pending module should point to a module item");
         };
@@ -194,7 +189,6 @@ impl<'a> DeclarationCollector<'a> {
         }
     }
 
-    /// Stop cycles on the active source path, while allowing another interpretation after returning.
     fn collect_file_items(
         &mut self,
         module: ModuleId,
@@ -202,14 +196,11 @@ impl<'a> DeclarationCollector<'a> {
         order_for: impl Fn(usize) -> ItemOrder,
         context: Arc<ModuleFileContext>,
     ) -> Result<()> {
-        if !self.active_files.insert(file) {
-            return Ok(());
-        }
         let tree = self
             .item_tree
             .file(file)
             .context("module item tree should exist")?;
-        let result = self.collect_items(
+        self.collect_items(
             module,
             tree.top_level.iter().map(|item| {
                 ItemTreeRef {
@@ -220,9 +211,7 @@ impl<'a> DeclarationCollector<'a> {
             }),
             order_for,
             context,
-        );
-        self.active_files.remove(&file);
-        result
+        )
     }
 
     /// Apply the same cfg and declaration rules to written and generated module items.
@@ -243,9 +232,39 @@ impl<'a> DeclarationCollector<'a> {
             if matches!(source.kind, ItemSourceKind::Generated(_)) {
                 metric::GENERATED_ITEMS_SEEN.inc();
             }
+            // A derive adds items beside its owner, so the written item can enter scope
+            // now. An attribute can replace it entirely, so wait for macro resolution
+            // before publishing a name the replacement might remove.
+            if let Some(kind) = self.state.expander_items.kind_for(&item) {
+                self.state.expander_items.push(ExpanderItem {
+                    module,
+                    source,
+                    order: order.clone(),
+                    context: Arc::clone(&context),
+                    origin: self.origin,
+                    dollar_crate: self.dollar_crate,
+                    kind,
+                });
+                if kind == ExpanderItemKind::Attribute {
+                    continue;
+                }
+            }
             self.collect_item(module, &item, source, order, Arc::clone(&context))?;
         }
         Ok(())
+    }
+
+    /// Publish an attribute owner after its applicable expanders have either forwarded it
+    /// or missed. Going straight to this step prevents scheduling the same owner twice.
+    pub(crate) fn collect_expander_owner(mut self, owner: &ExpanderItem) -> Result<()> {
+        let item = self.item(owner.source);
+        self.collect_item(
+            owner.module,
+            &item,
+            owner.source,
+            owner.order.clone(),
+            Arc::clone(&owner.context),
+        )
     }
 
     fn collect_item(
@@ -256,6 +275,19 @@ impl<'a> DeclarationCollector<'a> {
         order: ItemOrder,
         context: Arc<ModuleFileContext>,
     ) -> Result<()> {
+        // An import or definition can supply a missing macro. A type can also shadow
+        // a module in a path like `#[tools::trace]`. Calls, impls and ordinary values
+        // leave both parts of the path alone.
+        match &item.kind {
+            ItemKind::MacroCall(_)
+            | ItemKind::Impl(_)
+            | ItemKind::AsmExpr
+            | ItemKind::Static(_)
+            | ItemKind::Const(_) => {}
+            ItemKind::Function(function) if function.proc_macro_exports.is_empty() => {}
+            _ => self.state.expander_items.macro_scope_changed(),
+        }
+
         match &item.kind {
             ItemKind::ExternBlock(block) => self.collect_extern_block(module, source, block),
             ItemKind::ExternCrate(extern_crate) => {
@@ -489,10 +521,14 @@ impl<'a> DeclarationCollector<'a> {
                 NameBindingProvenance::Direct,
             ),
         );
+        let macro_use = module_item
+            .macro_use
+            .as_ref()
+            .and_then(|attr| attr.active_selector(&self.state.cfg_evaluator()));
         self.state
             .macro_scopes
             .textual_macro_scopes
-            .record_module_declaration(child, order.clone());
+            .record_module_declaration(parent_module, child, order.clone(), macro_use);
         match &module_item.source {
             ModuleSource::Inline { items } => {
                 let child_context = Arc::new(
@@ -517,16 +553,18 @@ impl<'a> DeclarationCollector<'a> {
                 let Some((file, child_context)) = resolved_file else {
                     return Ok(());
                 };
-                self.collect_file_items(child, file, ItemOrder::real, child_context)?;
+                // Keep the declaration in scope, but don't enter a file twice on this path.
+                // The parent chain survives deferred attributes. An include! can also put
+                // the declaration in a file that has no module of its own.
+                let cycle = file == source.file_id
+                    || self
+                        .state
+                        .def_map_builder
+                        .module_path_contains_file(parent_module, file);
+                if !cycle {
+                    self.collect_file_items(child, file, ItemOrder::real, child_context)?;
+                }
             }
-        }
-        if let Some(macro_use) = &module_item.macro_use
-            && let Some(selector) = macro_use.active_selector(&self.state.cfg_evaluator())
-        {
-            self.state
-                .macro_scopes
-                .textual_macro_scopes
-                .import_module_definitions(parent_module, child, order, &selector);
         }
         Ok(())
     }
@@ -563,7 +601,6 @@ impl<'a> DeclarationCollector<'a> {
         self.state.cfg_evaluator().is_enabled(&item.cfg)
     }
 
-    /// Allocate a named declaration and insert its bindings into each namespace it occupies.
     fn collect_local_def(
         &mut self,
         module_id: ModuleId,
@@ -571,48 +608,9 @@ impl<'a> DeclarationCollector<'a> {
         source: ItemSource,
         provenance: NameBindingProvenance,
     ) -> Option<LocalDefId> {
-        let kind = LocalDefKind::from_item_tag(item.kind.tag())?;
-        let namespaces = kind.scope_namespaces(&item.kind);
-        let name = item.name.clone()?;
-        let visibilities = self.state.def_map_builder.resolve_local_def_visibilities(
-            module_id,
-            &item.kind,
-            &item.visibility,
-        );
-
-        // Keep the item's source identity for Semantic IR while making its name visible now.
-        let local_def_id = self.state.def_map_builder.alloc_local_def(LocalDefData {
-            module: module_id,
-            name: name.clone(),
-            kind,
-            namespaces,
-            visibility: item.visibility.clone(),
-            source,
-            file_id: item.file_id,
-            name_location: item.name_location,
-            location: item.location,
-            user_facing_attrs: item.user_facing_attrs,
-        });
         self.state
             .def_map_builder
-            .module_mut(module_id)
-            .expect("module should exist for local definition")
-            .local_defs
-            .push(local_def_id);
-        let def = DefId::Local(LocalDefRef {
-            origin: DefMapRef::Crate(self.state.crate_ref),
-            local_def: local_def_id,
-        });
-        for namespace in namespaces.iter() {
-            self.state.def_map_builder.insert_direct_binding(
-                module_id,
-                &name,
-                namespace,
-                NameBinding::new(def, *visibilities.get(namespace), provenance),
-            );
-        }
-
-        Some(local_def_id)
+            .collect_local_def(module_id, item, source, provenance)
     }
 
     /// Retain variant targets for qualified paths and imports without adding bare names to the module.
@@ -757,6 +755,7 @@ impl<'a> DeclarationCollector<'a> {
             source,
             origin_source,
             self.dollar_crate,
+            self.origin.expansion_origin(&self.state.macro_expansions),
             order,
             items,
             |id| self.item(source.with_item(id)).into_owned(),
@@ -926,18 +925,25 @@ impl<'a> DeclarationCollector<'a> {
         implementation: LocalDefId,
         order: ItemOrder,
     ) {
-        let Some(proc_macro) = &function.proc_macro else {
-            return;
-        };
         if !matches!(self.state.target_kind, TargetKind::ProcMacro)
             || module_id != self.state.root_module
         {
             return;
         }
+        let cfg = self.state.cfg_evaluator();
+        // If several export attributes are active while editing, keep the last one in source order.
+        let Some(export) = function.proc_macro_exports.iter().rfind(|export| {
+            export
+                .predicate
+                .as_ref()
+                .is_none_or(|predicate| cfg.is_predicate_enabled(predicate))
+        }) else {
+            return;
+        };
 
         let local_def_id = self.state.def_map_builder.alloc_local_def(LocalDefData {
             module: module_id,
-            name: proc_macro.name.clone(),
+            name: export.name.clone(),
             kind: LocalDefKind::MacroDefinition,
             namespaces: NamespaceSet::MACROS,
             visibility: VisibilityLevel::Public,
@@ -947,12 +953,6 @@ impl<'a> DeclarationCollector<'a> {
             location: item.location,
             user_facing_attrs: item.user_facing_attrs,
         });
-        self.state
-            .def_map_builder
-            .module_mut(module_id)
-            .expect("proc-macro root module should exist")
-            .local_defs
-            .push(local_def_id);
 
         let def = DefId::Local(LocalDefRef {
             origin: DefMapRef::Crate(self.state.crate_ref),
@@ -960,7 +960,7 @@ impl<'a> DeclarationCollector<'a> {
         });
         self.state.def_map_builder.insert_direct_binding(
             module_id,
-            &proc_macro.name,
+            &export.name,
             Namespace::Macros,
             NameBinding::new(def, Visibility::Public, NameBindingProvenance::Direct),
         );
@@ -973,7 +973,8 @@ impl<'a> DeclarationCollector<'a> {
         self.state.def_map_builder.insert_macro_definition(
             local_def_id,
             MacroDefinitionData::from_proc_macro(
-                proc_macro.kind,
+                export.kind,
+                export.helper_attrs.clone(),
                 implementation,
                 item.docs.clone(),
                 self.state.crate_ref,

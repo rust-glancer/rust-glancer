@@ -4,28 +4,29 @@
 //! `tt::TokenTree` representing an argument of macro invocation, and produces a
 //! `tt::TokenTree` for the result of the expansion.
 
+mod captures;
 mod matcher;
 mod transcriber;
 
-use rg_tt::{
-    span::{Edition, Span, SyntaxContext},
-    tt,
-    tt::symbol::Symbol,
-};
+use rg_tt::{span::Span, tt, tt::symbol::Symbol};
 use rustc_hash::FxHashMap;
 
+pub use self::{
+    captures::{ExpanderCapture, ExpanderCaptures, ExpanderMatcher},
+    matcher::MatcherInput,
+};
 use super::{
     ExpandError, ExpandErrorKind, ExpandResult, MacroCallStyle, MatchedArmIndex, Rule,
     Transcription, parser::MetaVarKind,
 };
 
-pub(crate) fn expand_rules(
+pub(super) fn expand_rules(
     rules: &[Rule],
     input: &tt::TopSubtree,
     marker: impl Fn(&mut Span) + Copy,
     call_style: MacroCallStyle,
     call_site: Span,
-    ctx_edition: impl Copy + Fn(SyntaxContext) -> Edition,
+    mut budget: usize,
 ) -> ExpandResult<(Transcription, MatchedArmIndex)> {
     let mut match_: Option<(matcher::Match<'_>, &Rule, usize)> = None;
     for (idx, rule) in rules.iter().enumerate() {
@@ -34,8 +35,14 @@ pub(crate) fn expand_rules(
             continue;
         }
 
-        let new_match = matcher::match_(ctx_edition, &rule.lhs, input);
+        let new_match = matcher::match_(&rule.lhs, input, &mut budget);
 
+        if budget == 0 {
+            return ExpandResult::new(
+                (Transcription::empty(call_site), None),
+                ExpandError::new(call_site, ExpandErrorKind::LimitExceeded),
+            );
+        }
         if new_match.err.is_none() {
             // If we find a rule that applies without errors, we're done.
             // Unconditionally returning the transcription here makes the
@@ -43,7 +50,13 @@ pub(crate) fn expand_rules(
             let ExpandResult {
                 value,
                 err: transcribe_err,
-            } = transcriber::transcribe(&rule.rhs, &new_match.bindings, marker, call_site);
+            } = transcriber::transcribe(
+                &rule.rhs,
+                &new_match.bindings,
+                marker,
+                call_site,
+                &mut budget,
+            );
             if transcribe_err.is_none() {
                 return ExpandResult::ok((value, Some(idx as u32)));
             }
@@ -80,7 +93,7 @@ pub(crate) fn expand_rules(
         let ExpandResult {
             value,
             err: transcribe_err,
-        } = transcriber::transcribe(&rule.rhs, &bindings, marker, call_site);
+        } = transcriber::transcribe(&rule.rhs, &bindings, marker, call_site, &mut budget);
         ExpandResult {
             value: (value, idx.try_into().ok()),
             err: transcribe_err,
@@ -184,14 +197,16 @@ enum Fragment<'a> {
 }
 
 impl Fragment<'_> {
-    fn is_empty(&self) -> bool {
+    fn len(&self) -> usize {
         match self {
-            Fragment::Empty => true,
-            Fragment::Tokens { tree, .. } => tree.len() == 0,
-            Fragment::Expr(it) => it.len() == 0,
-            Fragment::Path(it) => it.len() == 0,
-            Fragment::TokensOwned(_) => false, // A `TopSubtree` is never empty
+            Self::Empty => 0,
+            Self::Tokens { tree, .. } | Self::Expr(tree) | Self::Path(tree) => tree.len(),
+            Self::TokensOwned(tree) => tree.view().token_trees().len(),
         }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.len() == 0
     }
 }
 

@@ -12,7 +12,11 @@ use rg_source::ReadError;
 use rg_std::UniqueVec;
 
 use super::ImplQuery;
-use crate::{Substitution, Ty, solver::SolverScope, trait_selection::TraitSelection};
+use crate::{
+    Substitution, Ty,
+    solver::SolverScope,
+    trait_selection::{TraitSelection, TraitSelectionQuery},
+};
 
 /// One inherent impl whose canonical `Self` header matched a receiver.
 ///
@@ -119,7 +123,7 @@ where
         }
 
         let mut matches =
-            self.inherent_matches_for_receiver_from_impls(receiver_ty, inherent_impls)?;
+            self.inherent_matches_for_receiver_from_impls(receiver_ty, inherent_impls, filter)?;
 
         // Builtin types and trait objects have no `TypeDefRef` index key. Keep this routing rule
         // beside the structural index it selects: being "unkeyed" is a property of the lookup
@@ -144,7 +148,11 @@ where
                 .context
                 .item_lookup()
                 .structural_inherent_impls(filter)?;
-            matches.extend(self.inherent_matches_for_receiver_from_impls(receiver_ty, candidates)?);
+            matches.extend(self.inherent_matches_for_receiver_from_impls(
+                receiver_ty,
+                candidates,
+                filter,
+            )?);
         }
 
         Ok(matches)
@@ -170,7 +178,7 @@ where
     }
 
     /// Select an explicit, already-narrowed impl set, such as a current-body overlay.
-    fn trait_selections_for_receiver_from_impls(
+    pub fn trait_selections_for_receiver_from_impls(
         &self,
         receiver_ty: &Ty,
         trait_impls: impl IntoIterator<Item = TraitImplRef>,
@@ -188,17 +196,20 @@ where
 
     /// Match a caller-selected impl universe while retaining all instantiation evidence.
     ///
-    /// Body lookup uses this for current-body overlays; explicitly qualified trait paths use it
-    /// for the already narrowed impl set. Index routing remains outside this operation, while the
-    /// canonical header match and trait proof remain shared.
+    /// Body lookup uses this for current-body overlays. Index routing remains outside this
+    /// operation, while the canonical header match and trait proof remain shared.
     pub fn matches_for_receiver_from_impls(
         &self,
         receiver_ty: &Ty,
         inherent_impls: UniqueVec<ImplRef>,
         trait_impls: UniqueVec<TraitImplRef>,
+        inherent_filter: AssociatedItemFilter<'_>,
     ) -> Result<ReceiverImplMatches, ReadError> {
-        let mut matches =
-            self.inherent_matches_for_receiver_from_impls(receiver_ty, inherent_impls)?;
+        let mut matches = self.inherent_matches_for_receiver_from_impls(
+            receiver_ty,
+            inherent_impls,
+            inherent_filter,
+        )?;
         matches
             .traits
             .extend(self.trait_selections_for_receiver_from_impls(receiver_ty, trait_impls)?);
@@ -210,8 +221,10 @@ where
         &self,
         receiver_ty: &Ty,
         inherent_impls: impl IntoIterator<Item = ImplRef>,
+        filter: AssociatedItemFilter<'_>,
     ) -> Result<ReceiverImplMatches, ReadError> {
         let item_query = self.context.item_paths().items();
+        let selection = TraitSelectionQuery::with_resolver(self.context.clone(), &self.resolver);
         let mut matches = ReceiverImplMatches::default();
 
         for impl_ref in inherent_impls {
@@ -222,11 +235,20 @@ where
             if impl_data.trait_ref.is_some() {
                 continue;
             }
-            let Some(selected) = crate::trait_selection::TraitSelectionQuery::with_resolver(
-                self.context.clone(),
-                &self.resolver,
-            )
-            .select_impl(impl_ref, receiver_ty)?
+
+            // A macro can supply any constant name. Wait for the receiver match so that
+            // `bool::from_str` doesn't expand the integer impls. Check the name before
+            // proving bounds, since the path may refer to a function.
+            let has_requested_const = || {
+                let AssociatedItemFilter::ConstNamed(name) = filter else {
+                    return Ok(true);
+                };
+                Ok(item_query
+                    .associated_const_by_name(impl_ref.member_store(), name)?
+                    .is_some())
+            };
+            let Some(selected) =
+                selection.select_impl(impl_ref, receiver_ty, has_requested_const)?
             else {
                 continue;
             };

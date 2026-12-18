@@ -18,7 +18,8 @@ As a result, the following things are expected:
 
 - Type inference is not expected to be complete.
 - Trait solving is not expected to be complete.
-- No "traditional" proc macro support via remote code execution.
+- [Procedural macros](../usage/PROC_MACROS.md) are described by expander rules. Rust Glancer
+  does not execute the procedural macro crate to analyze a call.
 - No proactive/interactive build script resolving.
 - New or changed module-level things (declarations, impls, derives, imports, and so on) become fully
   available after save. While the file is dirty, we still analyze the current function body using

@@ -4,15 +4,17 @@ use std::sync::Arc;
 
 use anyhow::Context as _;
 use rg_body_ir::{BodyReader, DeclarationSourceView};
-use rg_def_map::{DefMap, DefMapSource, DefMapView, DefinitionReader, ItemSource};
+use rg_def_map::{
+    DefMap, DefMapSource, DefMapView, DefinitionReader, ExpanderInputNote, ItemSource,
+};
 use rg_ir_model::{
     CrateRef, DefMapRef, FileId, ItemStoreRef, LocalDefRef, ModuleRef, PackageSlot,
     SemanticItemRef, SourceId, Span,
 };
 use rg_parse::SourceReader;
 use rg_semantic_ir::{
-    AssociatedItemStore, ItemLookupQuery, ItemMacroCopyIndex, ItemReader, SemanticItemSource,
-    SemanticItemView, SourceSelection,
+    AssociatedItemStore, ItemLookupQuery, ItemMacroCopyIndex, ItemReader, ItemSourceView,
+    SemanticItemSource, SemanticItemView, SourceSelection,
 };
 use rg_source::{QueryContext, ReadError};
 use rg_std::{Cancelable, CancellationToken, Cancelled, UniqueVec};
@@ -28,7 +30,7 @@ pub struct IndexedViewDb<'db> {
     pub(crate) def_map: DefinitionReader<'db>,
     pub(crate) semantic_ir: ItemReader<'db>,
     pub(crate) body_ir: BodyReader<'db>,
-    queries: &'db QueryContext<'db>,
+    pub(crate) queries: &'db QueryContext<'db>,
     cancellation: CancellationToken,
 }
 
@@ -60,6 +62,32 @@ impl<'db> IndexedViewDb<'db> {
             .map(|location| location.span)
     }
 
+    /// Read the full range of the item, including its attributes. A function stores its location
+    /// with its signature, while items like structs and impls keep theirs in DefMap. Either
+    /// location needs the declaration's source table to recover the byte range.
+    pub(crate) fn item_span(
+        &self,
+        item: SemanticItemView<'_>,
+        definitions: DefMapView<'_>,
+    ) -> Result<Option<Span>, ReadError> {
+        let location = if let Some(location) = item.location() {
+            Some(location)
+        } else if let Some(local) = item.local_def() {
+            definitions
+                .local_def(local.local_def)?
+                .map(|data| data.location)
+        } else if let Some(local) = item.local_impl() {
+            definitions
+                .local_impl(local.local_impl)?
+                .map(|data| data.location)
+        } else {
+            None
+        };
+        location
+            .map(|location| self.source_span(item.item().origin(), item.source(), location))
+            .transpose()
+    }
+
     pub fn new(
         queries: &'db QueryContext<'db>,
         def_map: DefinitionReader<'db>,
@@ -74,6 +102,29 @@ impl<'db> IndexedViewDb<'db> {
             queries,
             cancellation,
         }
+    }
+
+    pub(crate) fn has_expanders(&self, krate: CrateRef) -> Result<bool, ReadError> {
+        PackageInput::at(krate.package)
+            .expanders_in_dependencies(self.queries)
+            .map_err(ReadError::Query)
+    }
+
+    pub(crate) fn expander_notes_at(
+        &self,
+        krate: CrateRef,
+        file: FileId,
+        offset: u32,
+    ) -> anyhow::Result<Vec<&'db ExpanderInputNote>> {
+        let mut notes = Vec::new();
+        for store in ItemSourceView::expander_input_stores(
+            self.queries,
+            krate,
+            SourceSelection::at(file, offset),
+        )? {
+            notes.extend(store.expander_notes_at(self.queries, file, offset)?);
+        }
+        Ok(notes)
     }
 
     pub fn sources(&self) -> SourceReader<'db> {

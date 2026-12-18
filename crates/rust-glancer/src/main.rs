@@ -2,9 +2,12 @@ use std::{net::SocketAddr, path::PathBuf, sync::OnceLock};
 
 use clap::{Parser, Subcommand};
 
+use self::registry::RegistryCommand;
+
 mod analyze;
 mod logging;
 mod memory;
+mod registry;
 mod start_engine;
 mod start_server;
 
@@ -65,6 +68,9 @@ enum Command {
         #[arg(long)]
         check: bool,
     },
+    /// Check and package procedural macro expanders.
+    #[command(subcommand)]
+    Registry(RegistryCommand),
     /// Start the language server over stdio.
     Lsp,
     /// Start one analysis engine subprocess.
@@ -101,6 +107,7 @@ fn main() -> anyhow::Result<()> {
             command.run(check);
             Ok(())
         }
+        Command::Registry(command) => command.run(),
         Command::Lsp => start_server::start_server(),
         Command::LspEngine {
             engine_addr,

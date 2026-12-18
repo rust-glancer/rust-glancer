@@ -81,7 +81,7 @@ impl AssociatedItemInputs {
         })
     }
 
-    fn get<'db>(
+    pub(crate) fn get<'db>(
         &self,
         db: &'db QueryContext<'db>,
         store: ItemStoreId,
@@ -168,7 +168,14 @@ pub fn associated_declarations(
         let reader = TargetDeclarationReader::for_target(db, krate)?;
         let env = DefMapQuery::new(CrateDefMapReader(&reader));
         let expanded = input
-            .expand(db, krate, source_store, &target.macro_scopes, &env)
+            .expand(
+                db,
+                krate,
+                source_store,
+                &target.macro_scopes,
+                &target.generated_sources,
+                &env,
+            )
             .map_err(|error| {
                 ReadError::query_cause(error.as_ref())
                     .unwrap_or_else(|| ajika::Error::application(error.into_boxed_dyn_error()))
@@ -191,7 +198,7 @@ pub fn associated_declarations(
 }
 
 /// Select body owners before preparing or inferring them. Header bounds first narrow trait/impl
-/// stores; declaration bounds then select individual functions and initializers within them.
+/// stores; each function or initializer is selected by its written or macro input range.
 pub fn body_owners(
     db: &QueryContext<'_>,
     krate: CrateRef,
@@ -225,11 +232,13 @@ pub fn body_owners(
     };
     let mut selected = Vec::new();
     for owner in owners {
-        let sources = ItemSourceView::new(db, krate, owner.source)?;
-        if sources
-            .location(owner.location)
-            .is_some_and(|location| location.span.touches_span(bounds))
-        {
+        let span = match ItemSourceView::generated_body_input_span(db, &owner)? {
+            Some(input) => Some(input),
+            None => ItemSourceView::new(db, krate, owner.source)?
+                .location(owner.location)
+                .map(|location| location.span),
+        };
+        if span.is_some_and(|span| span.touches_span(bounds)) {
             selected.push(owner);
         }
     }

@@ -3,6 +3,91 @@ use expect_test::expect;
 use super::utils::{LspEngineFixture, LspQuery};
 
 #[tokio::test]
+async fn hover_resolves_aliased_constructor_and_macro_generated_associated_const() {
+    let fixture = LspEngineFixture::initialized(
+        r#"
+        //- /Cargo.toml
+        [package]
+        name = "associated_const_lookup"
+        version = "0.1.0"
+        edition = "2024"
+
+        //- /src/lib.rs
+        pub trait Check {}
+        pub struct Layer<T>(T);
+        impl Check for i32 {}
+        impl<T: Check> Check for Layer<T> {}
+
+        type Eight<T> = Layer<Layer<Layer<Layer<Layer<Layer<Layer<Layer<T>>>>>>>>;
+        type Deep<T> = Eight<Eight<Eight<Eight<T>>>>;
+
+        macro_rules! capacity {
+            () => { pub const CAPACITY: usize = 4; };
+        }
+        macro_rules! unrelated {
+            () => { pub fn unrelated(&self) {} };
+        }
+
+        pub struct Matrix<T, const N: usize>([T; N]);
+        pub type Square<T, const N: usize> = Matrix<T, N>;
+        impl<T, const N: usize> Square<T, N> {
+            capacity!();
+            pub fn make(value: [T; N]) -> Self { Matrix(value) }
+        }
+        // The macro makes this a possible const owner until its members have been expanded.
+        impl<T, const N: usize> Matrix<T, N> where Deep<T>: Check {
+            unrelated!();
+        }
+
+        pub fn inspect() {
+            let ma$0trix = Square::<_, 2>::make([1i32, 2]); // hover("matrix constructor result")
+            let _ = Matrix::<i32, 2>::CAPA$0CITY; // hover("macro-generated constant")
+        }
+
+        pub fn inspect_variant() {
+            enum Choice<T> { Ready(T) }
+            #[allow(non_snake_case)]
+            impl<T> Choice<T> where Deep<T>: Check {
+                fn Ready() -> Self { loop {} }
+            }
+
+            let ch$0oice = Choice::<_>::Ready(1i32); // hover("variant with a same-named function")
+        }
+        "#,
+    )
+    .await;
+
+    fixture.did_open_saved("src/lib.rs", 1).await;
+    fixture
+        .check(expect![[r#"
+            // matrix constructor result
+            range: /src/lib.rs:27:8-27:14
+            markdown:
+              ```rust
+              let matrix: Matrix<i32, 2>
+              ```
+
+            // macro-generated constant
+            range: /src/lib.rs:28:30-28:38
+            markdown:
+              ```rust
+              associated_const_lookup::Matrix::CAPACITY
+
+              pub const CAPACITY: usize = 4 ; // 4
+              ```
+
+            // variant with a same-named function
+            range: /src/lib.rs:38:8-38:14
+            markdown:
+              ```rust
+              let choice: Choice<i32>
+              ```
+        "#]])
+        .await;
+    fixture.shutdown().await;
+}
+
+#[tokio::test]
 async fn syntax_requests_preserve_lazy_member_capture() {
     for request in ["formatting", "folding", "outline"] {
         let fixture = LspEngineFixture::initialized(

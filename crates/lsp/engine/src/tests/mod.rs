@@ -41,6 +41,7 @@ mod formatting_flow;
 mod global_operation_flow;
 mod hover_links;
 mod macro_navigation;
+mod proc_macro_config;
 mod rename_flow;
 mod save_flow;
 mod semantic_tokens_flow;

@@ -1,4 +1,4 @@
-use rg_cfg_eval::CfgPredicate;
+use rg_cfg_eval::{UnsafeAttrHandling, visit_guarded_outer_metas};
 use rg_syntax::{AstNode as _, TextRange, ast};
 use rg_text::Name;
 use rg_tt::{Span, syntax_bridge::syntax_node_to_token_tree_with_span};
@@ -67,12 +67,21 @@ impl MaybeFromAst for MacroUseAttr {
     fn maybe_from_ast(item: &Self::AstNode, (): Self::Context<'_>) -> Option<Self> {
         let mut attr = Self::default();
 
-        for source_attr in item.attrs().filter(|attr| attr.kind().is_outer()) {
-            let Some(meta) = source_attr.meta() else {
-                continue;
+        visit_guarded_outer_metas(item, UnsafeAttrHandling::Unwrap, |meta, predicate| {
+            let Some(selector) = macro_use_selector_from_meta(&meta) else {
+                return;
             };
-            collect_macro_use_meta(&mut attr, meta, None);
-        }
+            match predicate {
+                Some(predicate) => attr.cfg_attr_macro_use.push(CfgAttrMacroUse {
+                    predicate,
+                    selector,
+                }),
+                None => match &mut attr.direct {
+                    Some(direct) => direct.merge(&selector),
+                    None => attr.direct = Some(selector),
+                },
+            }
+        });
 
         (attr.direct.is_some() || !attr.cfg_attr_macro_use.is_empty()).then_some(attr)
     }
@@ -113,108 +122,23 @@ fn macro_definition_attrs(item: &(impl ast::HasAttrs + ast::HasName)) -> MacroDe
     let mut attrs = MacroDefinitionAttrs::default();
     let name = item.name().map(|name| name.text().to_owned());
 
-    for attr in item.attrs().filter(|attr| attr.kind().is_outer()) {
-        let Some(meta) = attr.meta() else {
-            continue;
-        };
-        collect_macro_definition_meta(&mut attrs, meta, None, name.as_deref());
-    }
+    visit_guarded_outer_metas(item, UnsafeAttrHandling::Unwrap, |meta, predicate| {
+        match meta.simple_name().as_deref() {
+            Some("macro_export") => match predicate {
+                Some(predicate) => attrs.cfg_attr_macro_export.push(predicate),
+                None => attrs.macro_export = true,
+            },
+            // A direct compiler hook gets its builtin behavior once macro lookup finds it.
+            Some("rustc_builtin_macro") if predicate.is_none() => {
+                attrs.builtin = name
+                    .as_deref()
+                    .map(BuiltinMacroKind::from_rustc_builtin_macro_name);
+            }
+            _ => {}
+        }
+    });
 
     attrs
-}
-
-fn collect_macro_definition_meta(
-    attrs: &mut MacroDefinitionAttrs,
-    meta: ast::Meta,
-    predicate: Option<CfgPredicate>,
-    macro_name: Option<&str>,
-) {
-    if meta.simple_name().as_deref() == Some("macro_export") {
-        match predicate {
-            Some(predicate) => attrs.cfg_attr_macro_export.push(predicate),
-            None => attrs.macro_export = true,
-        }
-        return;
-    }
-
-    if meta.simple_name().as_deref() == Some("rustc_builtin_macro") {
-        // `#[rustc_builtin_macro]` means the definition is a compiler hook. Its name tells us
-        // which builtin behavior should run after ordinary macro resolution finds this definition.
-        if predicate.is_none() {
-            attrs.builtin = macro_name.map(BuiltinMacroKind::from_rustc_builtin_macro_name);
-        }
-        return;
-    }
-
-    match meta {
-        ast::Meta::CfgAttrMeta(cfg_attr) => {
-            let cfg_attr_predicate = cfg_attr
-                .cfg_predicate()
-                .map(CfgPredicate::from_ast)
-                .unwrap_or(CfgPredicate::Invalid);
-            let predicate = match predicate {
-                Some(predicate) => CfgPredicate::All(vec![predicate, cfg_attr_predicate]),
-                None => cfg_attr_predicate,
-            };
-            for nested in cfg_attr.metas() {
-                collect_macro_definition_meta(attrs, nested, Some(predicate.clone()), macro_name);
-            }
-        }
-        ast::Meta::UnsafeMeta(meta) => {
-            if let Some(meta) = meta.meta() {
-                collect_macro_definition_meta(attrs, meta, predicate, macro_name);
-            }
-        }
-        ast::Meta::CfgMeta(_)
-        | ast::Meta::PathMeta(_)
-        | ast::Meta::TokenTreeMeta(_)
-        | ast::Meta::KeyValueMeta(_) => {}
-    }
-}
-
-fn collect_macro_use_meta(
-    attr: &mut MacroUseAttr,
-    meta: ast::Meta,
-    predicate: Option<CfgPredicate>,
-) {
-    if let Some(selector) = macro_use_selector_from_meta(&meta) {
-        match predicate {
-            Some(predicate) => attr.cfg_attr_macro_use.push(CfgAttrMacroUse {
-                predicate,
-                selector,
-            }),
-            None => match &mut attr.direct {
-                Some(direct) => direct.merge(&selector),
-                None => attr.direct = Some(selector),
-            },
-        }
-        return;
-    }
-
-    match meta {
-        ast::Meta::CfgAttrMeta(cfg_attr) => {
-            let cfg_attr_predicate = cfg_attr
-                .cfg_predicate()
-                .map(CfgPredicate::from_ast)
-                .unwrap_or(CfgPredicate::Invalid);
-            let predicate = match predicate {
-                Some(predicate) => CfgPredicate::All(vec![predicate, cfg_attr_predicate]),
-                None => cfg_attr_predicate,
-            };
-            for nested in cfg_attr.metas() {
-                collect_macro_use_meta(attr, nested, Some(predicate.clone()));
-            }
-        }
-        ast::Meta::UnsafeMeta(meta) => {
-            if let Some(meta) = meta.meta() {
-                collect_macro_use_meta(attr, meta, predicate);
-            }
-        }
-        ast::Meta::CfgMeta(_)
-        | ast::Meta::PathMeta(_)
-        | ast::Meta::TokenTreeMeta(_)
-        | ast::Meta::KeyValueMeta(_) => {}
-    }
 }
 
 fn macro_use_selector_from_meta(meta: &ast::Meta) -> Option<MacroUseSelector> {

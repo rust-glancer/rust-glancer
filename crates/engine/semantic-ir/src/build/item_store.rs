@@ -11,7 +11,7 @@ use rg_ir_model::{
     AssocItemId, ItemId, ItemOwner, LocalDefRef, LocalImplRef, ModuleRef, StaticId, TraitId,
 };
 use rg_item_tree::{
-    ConstItem, FunctionItem, ImplItem, ItemKind, ItemNode, StaticItem, TraitItem, TypeAliasItem,
+    ConstItem, FieldList, ImplItem, ItemKind, ItemNode, StaticItem, TraitItem, TypeAliasItem,
     UserFacingAttrs,
 };
 use rg_std::ExpectedUnique;
@@ -36,6 +36,7 @@ pub struct ItemStoreLowerer<'def_map, 'item, R> {
     def_map: &'def_map DefMap,
     reader: R,
     items: ItemStoreBuilder,
+    core_sysroot: bool,
     item_lifetime: PhantomData<&'item ItemNode>,
 }
 
@@ -43,11 +44,12 @@ impl<'def_map, 'item, R> ItemStoreLowerer<'def_map, 'item, R>
 where
     R: ItemStoreSourceReader<'item>,
 {
-    pub fn new(def_map: &'def_map DefMap, reader: R) -> Self {
+    pub fn new(def_map: &'def_map DefMap, reader: R, core_sysroot: bool) -> Self {
         Self {
             def_map,
             reader,
             items: ItemStoreBuilder::new(def_map.own_ref(), def_map.local_defs().len()),
+            core_sysroot,
             item_lifetime: PhantomData,
         }
     }
@@ -89,7 +91,7 @@ where
             };
 
             if let Some(item_id) =
-                self.lower_local_item(local_def_ref, local_def.source, owner, item)
+                self.lower_local_item(local_def_ref, local_def.source, owner, item)?
             {
                 self.items.set_local_item(local_def_ref.local_def, item_id);
             }
@@ -133,11 +135,11 @@ where
         source: ItemSource,
         owner: ModuleRef,
         item: &ItemNode,
-    ) -> Option<ItemId> {
+    ) -> anyhow::Result<Option<ItemId>> {
         // Imports, modules, and unsupported syntax already did their def-map work. Item stores keep
         // declarations that carry signature facts or item identities for queries.
-        let item_id = match &item.kind {
-            ItemKind::Const(const_item) => {
+        let item_id = match (&item.kind, &item.name) {
+            (ItemKind::Const(const_item), _) => {
                 let data = ConstData::from_item(
                     Some(local_def),
                     source,
@@ -148,12 +150,12 @@ where
                 );
                 ItemId::Const(self.items.consts.alloc(data))
             }
-            ItemKind::Enum(enum_item) => {
+            (ItemKind::Enum(enum_item), Some(name)) => {
                 let id = self.items.enums.alloc(EnumData {
                     local_def,
                     source,
                     owner,
-                    name: item.name.clone()?,
+                    name: name.clone(),
                     visibility: item.visibility.clone(),
                     docs: item.docs.clone(),
                     generics: enum_item.generics.clone(),
@@ -161,37 +163,57 @@ where
                 });
                 ItemId::Enum(id)
             }
-            ItemKind::Function(fn_def) => {
+            (ItemKind::Function(fn_def), _) => {
+                let foreign_abi = if let Some(block_source) =
+                    self.def_map.foreign_block(local_def.local_def)
+                {
+                    let ItemKind::ExternBlock(block) = &self.reader.item(block_source)?.kind else {
+                        anyhow::bail!("foreign function's owner is not an extern block");
+                    };
+                    Some(&block.abi)
+                } else {
+                    None
+                };
                 let data = FunctionData::from_item(
                     Some(local_def),
                     source,
                     ItemOwner::Module(owner),
                     item,
-                    fn_def,
+                    FunctionSignature::from_item(fn_def, foreign_abi),
                     item.user_facing_attrs,
                 );
                 ItemId::Function(self.items.functions.alloc(data))
             }
-            ItemKind::Static(static_item) => {
+            (ItemKind::Static(static_item), _) => {
                 ItemId::Static(self.lower_static(local_def, source, owner, item, static_item))
             }
-            ItemKind::Struct(struct_item) => {
+            (ItemKind::Struct(struct_item), Some(name)) => {
+                let mut fields = struct_item.fields.clone();
+                // Written and generated declarations both reach this arm.
+                // Core uses pattern types in both shapes of struct field.
+                if self.core_sysroot
+                    && let FieldList::Named(fields) | FieldList::Tuple(fields) = &mut fields
+                {
+                    for field in fields {
+                        field.ty.mark_sysroot_pattern_field();
+                    }
+                }
                 let id = self.items.structs.alloc(StructData {
                     local_def,
                     source,
                     owner,
-                    name: item.name.clone()?,
+                    name: name.clone(),
                     visibility: item.visibility.clone(),
                     docs: item.docs.clone(),
                     generics: struct_item.generics.clone(),
-                    fields: struct_item.fields.clone(),
+                    fields,
                 });
                 ItemId::Struct(id)
             }
-            ItemKind::Trait(trait_item) => {
+            (ItemKind::Trait(trait_item), _) => {
                 ItemId::Trait(self.lower_trait(local_def, source, owner, item, trait_item))
             }
-            ItemKind::TypeAlias(type_alias) => {
+            (ItemKind::TypeAlias(type_alias), _) => {
                 let data = TypeAliasData::from_item(
                     Some(local_def),
                     source,
@@ -202,12 +224,12 @@ where
                 );
                 ItemId::TypeAlias(self.items.type_aliases.alloc(data))
             }
-            ItemKind::Union(union_item) => {
+            (ItemKind::Union(union_item), Some(name)) => {
                 let id = self.items.unions.alloc(UnionData {
                     local_def,
                     source,
                     owner,
-                    name: item.name.clone()?,
+                    name: name.clone(),
                     visibility: item.visibility.clone(),
                     docs: item.docs.clone(),
                     generics: union_item.generics.clone(),
@@ -215,11 +237,11 @@ where
                 });
                 ItemId::Union(id)
             }
-            _ => return None,
+            _ => return Ok(None),
         };
         self.items
             .register_lang_item(item.lang_item, item_id.semantic_ref(self.def_map.own_ref()));
-        Some(item_id)
+        Ok(Some(item_id))
     }
 
     fn lower_trait(
@@ -301,7 +323,7 @@ impl FunctionData {
         source: ItemSource,
         owner: ItemOwner,
         item: &ItemNode,
-        declaration: &FunctionItem,
+        signature: FunctionSignature,
         user_facing_attrs: UserFacingAttrs,
     ) -> Self {
         Self {
@@ -314,7 +336,7 @@ impl FunctionData {
             name: item.name.clone().unwrap_or_else(Name::missing),
             visibility: item.visibility.clone(),
             docs: item.docs.clone(),
-            signature: FunctionSignature::from_item(declaration),
+            signature,
         }
     }
 }
@@ -384,7 +406,8 @@ impl AssociatedItemStoreBuilder {
         let attrs = item.user_facing_attrs.merge(impl_attrs);
         Some(match &item.kind {
             ItemKind::Function(declaration) => {
-                let data = FunctionData::from_item(None, source, owner, item, declaration, attrs);
+                let signature = FunctionSignature::from_item(declaration, None);
+                let data = FunctionData::from_item(None, source, owner, item, signature, attrs);
                 AssocItemId::Function(self.alloc_function(data))
             }
             ItemKind::Const(declaration) => {

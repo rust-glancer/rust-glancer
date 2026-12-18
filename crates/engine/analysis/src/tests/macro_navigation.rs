@@ -46,6 +46,118 @@ pub fn repeated_meanings() { let _ = both!($ambiguous$run); }
 "#;
 
 #[test]
+fn attribute_names_use_the_proc_macro_declaration() {
+    // The declarations in the dependency supply Rustdoc and definitions without expander rules.
+    check_analysis_queries(
+        r#"
+//- /macros/src/lib.rs crate:decorators root:macros kind:proc-macro
+extern crate proc_macro;
+
+/// Records a call to the annotated item.
+#[proc_macro_attribute]
+pub fn trace(_attr: proc_macro::TokenStream, item: proc_macro::TokenStream) -> proc_macro::TokenStream { item }
+
+/// Implements the model trait.
+#[proc_macro_derive(Model)]
+pub fn derive_model(item: proc_macro::TokenStream) -> proc_macro::TokenStream { item }
+
+//- /app/src/lib.rs crate:attribute_app root:app deps:decorators
+use decorators as api;
+
+#[api::tra$qualified$ce(opt$argument$ion)]
+pub mod nested {
+    use decorators::trace as record;
+
+    #[rustc_builtin_macro]
+    macro_rules! include { ($path:literal) => {}; }
+    include!("included.rs");
+
+    #[rec$alias$ord]
+    pub fn run() {}
+
+    pub fn outer() {
+        use decorators::trace as local_record;
+
+        #[cfg_attr(all(), local_rec$local$ord)]
+        fn inner() {}
+
+        mod local_module {
+            use decorators::trace as react;
+
+            #[re$module$act]
+            pub fn run() {}
+        }
+    }
+}
+
+#[derive(Debug, api::Mo$qualified_derive$del)]
+struct Record;
+
+use decorators::Model as Renamed;
+#[cfg_attr(all(), derive(Ren$alias_derive$amed))]
+struct Other;
+
+//- /app/src/included.rs
+#[rec$included$ord]
+pub fn included() {}
+"#,
+        &[
+            AnalysisQuery::hover("qualified attribute", "qualified").in_lib("attribute_app"),
+            AnalysisQuery::goto("qualified attribute", "qualified").in_lib("attribute_app"),
+            AnalysisQuery::hover("aliased attribute", "alias").in_lib("attribute_app"),
+            AnalysisQuery::goto("aliased attribute", "alias").in_lib("attribute_app"),
+            AnalysisQuery::goto("block-local alias", "local").in_lib("attribute_app"),
+            AnalysisQuery::goto("alias in a block-local module", "module").in_lib("attribute_app"),
+            AnalysisQuery::goto("alias in an included file", "included").in_lib("attribute_app"),
+            AnalysisQuery::hover("attribute argument", "argument").in_lib("attribute_app"),
+            AnalysisQuery::hover("qualified derive", "qualified_derive").in_lib("attribute_app"),
+            AnalysisQuery::goto("aliased derive", "alias_derive").in_lib("attribute_app"),
+        ],
+        expect![[r#"
+            // qualified attribute
+            range: 3:8-3:13
+            block:
+              kind: macro
+              path: decorators::trace
+              signature:
+                macro_definition trace
+              docs:
+                Records a call to the annotated item.
+
+            macro trace @ 5:8-5:13 // qualified attribute
+
+            // aliased attribute
+            range: 11:7-11:13
+            block:
+              kind: macro
+              path: decorators::trace
+              signature:
+                macro_definition trace
+              docs:
+                Records a call to the annotated item.
+
+            macro trace @ 5:8-5:13 // aliased attribute
+            macro trace @ 5:8-5:13 // block-local alias
+            macro trace @ 5:8-5:13 // alias in a block-local module
+            macro trace @ 5:8-5:13 // alias in an included file
+            <none> // attribute argument
+
+            // qualified derive
+            range: 29:22-29:27
+            block:
+              kind: macro
+              path: decorators::Model
+              signature:
+                macro_definition Model
+              docs:
+                Implements the model trait.
+
+            macro Model @ 9:8-9:20 // aliased derive
+        "#]],
+    );
+}
+
+#[test]
 fn cfg_select_macro_arguments_keep_original_locations() {
     check_analysis_queries_with_fake_sysroot(
         r#"

@@ -1,0 +1,69 @@
+//- /Cargo.toml
+[package]
+name = "consumer"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+provider = { path = "provider" }
+
+//- /src/lib.rs
+#[provider::observe]
+pub mod RegistryOriginal {}
+
+#[provider::local]
+pub mod BundleOriginal {}
+
+//- /provider/Cargo.toml
+[package]
+name = "provider"
+version = "1.0.0"
+edition = "2024"
+
+[lib]
+proc-macro = true
+
+//- /provider/src/lib.rs
+extern crate proc_macro;
+use proc_macro::TokenStream;
+
+#[proc_macro_attribute]
+pub fn observe(_: TokenStream, item: TokenStream) -> TokenStream { item }
+
+#[proc_macro_attribute]
+pub fn local(_: TokenStream, item: TokenStream) -> TokenStream { item }
+
+//- /local/bundle.toml
+format = 1
+edition = "2024"
+[applies]
+package = "provider"
+source = "path:provider"
+version = "1"
+[[macros]]
+kind = "attribute"
+export = "local"
+rules = "rule.rge"
+
+//- /local/rule.rge
+macro_rules! local { attr() ($item:item) => { pub struct BundleExpanded; }; }
+
+//- /private/index.toml
+format = 1
+[packages]
+provider = ["provider"]
+
+//- /private/provider/bundle.toml
+format = 1
+edition = "2024"
+[applies]
+package = "provider"
+source = "path:provider"
+version = "1"
+[[macros]]
+kind = "attribute"
+export = "observe"
+rules = "rule.rge"
+
+//- /private/provider/rule.rge
+macro_rules! observe { attr() ($item:item) => { pub struct RegistryExpanded; }; }

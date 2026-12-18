@@ -133,6 +133,56 @@ impl CfgKeyValue {
     }
 }
 
+/// How an attribute reader treats `#[unsafe(...)]` while walking outer attributes.
+#[derive(Clone, Copy)]
+pub enum UnsafeAttrHandling {
+    Keep,
+    Unwrap,
+}
+
+/// Visit outer attributes in written order with the conditions that guard them.
+/// For `cfg_attr(a, cfg_attr(b, derive(Clone)))`, `derive(Clone)` is guarded by `all(a, b)`.
+pub fn visit_guarded_outer_metas(
+    syntax: &(impl HasAttrs + ?Sized),
+    unsafe_attrs: UnsafeAttrHandling,
+    mut visit: impl FnMut(ast::Meta, Option<CfgPredicate>),
+) {
+    fn visit_meta(
+        meta: ast::Meta,
+        predicate: Option<CfgPredicate>,
+        unsafe_attrs: UnsafeAttrHandling,
+        visit: &mut impl FnMut(ast::Meta, Option<CfgPredicate>),
+    ) {
+        match meta {
+            ast::Meta::CfgAttrMeta(meta) => {
+                let nested_predicate = meta
+                    .cfg_predicate()
+                    .map(CfgPredicate::from_ast)
+                    .unwrap_or(CfgPredicate::Invalid);
+                let predicate = match predicate {
+                    Some(parent) => CfgPredicate::All(vec![parent, nested_predicate]),
+                    None => nested_predicate,
+                };
+                for nested in meta.metas() {
+                    visit_meta(nested, Some(predicate.clone()), unsafe_attrs, visit);
+                }
+            }
+            ast::Meta::UnsafeMeta(meta) if matches!(unsafe_attrs, UnsafeAttrHandling::Unwrap) => {
+                if let Some(meta) = meta.meta() {
+                    visit_meta(meta, predicate, unsafe_attrs, visit);
+                }
+            }
+            meta => visit(meta, predicate),
+        }
+    }
+
+    for attr in syntax.attrs().filter(|attr| attr.kind().is_outer()) {
+        if let Some(meta) = attr.meta() {
+            visit_meta(meta, None, unsafe_attrs, &mut visit);
+        }
+    }
+}
+
 /// Outer cfg gates that target-specific phases evaluate for attr-bearing syntax.
 #[derive(Debug, Clone, PartialEq, Eq, Default, SchemaRead, SchemaWrite, Shrink)]
 pub struct CfgExpr {
@@ -144,39 +194,19 @@ impl CfgExpr {
     pub fn from_attrs(syntax: &impl HasAttrs) -> Self {
         let mut expr = Self::default();
 
-        for attr in syntax.attrs().filter(|attr| attr.kind().is_outer()) {
-            match attr.meta() {
-                Some(ast::Meta::CfgMeta(meta)) => {
-                    let predicate = meta
-                        .cfg_predicate()
-                        .map(CfgPredicate::from_ast)
-                        .unwrap_or(CfgPredicate::Invalid);
-                    expr.gates.push(CfgGate::Direct(predicate));
-                }
-                Some(ast::Meta::CfgAttrMeta(meta)) => {
-                    let predicate = meta
-                        .cfg_predicate()
-                        .map(CfgPredicate::from_ast)
-                        .unwrap_or(CfgPredicate::Invalid);
-
-                    // Only cfg-bearing attributes change whether syntax is active. Other attrs
-                    // exposed by cfg_attr are left to later attribute-aware features.
-                    for nested in meta.metas() {
-                        if let ast::Meta::CfgMeta(nested) = nested {
-                            let cfg = nested
-                                .cfg_predicate()
-                                .map(CfgPredicate::from_ast)
-                                .unwrap_or(CfgPredicate::Invalid);
-                            expr.gates.push(CfgGate::CfgAttr {
-                                predicate: predicate.clone(),
-                                cfg,
-                            });
-                        }
-                    }
-                }
-                _ => {}
-            }
-        }
+        visit_guarded_outer_metas(syntax, UnsafeAttrHandling::Keep, |meta, guard| {
+            let ast::Meta::CfgMeta(meta) = meta else {
+                return;
+            };
+            let cfg = meta
+                .cfg_predicate()
+                .map(CfgPredicate::from_ast)
+                .unwrap_or(CfgPredicate::Invalid);
+            expr.gates.push(match guard {
+                Some(predicate) => CfgGate::CfgAttr { predicate, cfg },
+                None => CfgGate::Direct(cfg),
+            });
+        });
 
         expr
     }
@@ -187,7 +217,7 @@ impl CfgExpr {
 pub enum CfgGate {
     /// A direct outer `#[cfg(...)]` attribute.
     Direct(CfgPredicate),
-    /// A `#[cfg_attr(predicate, cfg(...))]` attribute that may activate a nested cfg gate.
+    /// A `cfg` attribute enabled only when its enclosing `cfg_attr` conditions all hold.
     CfgAttr {
         predicate: CfgPredicate,
         cfg: CfgPredicate,
@@ -315,6 +345,30 @@ impl<'a> CfgEvaluator<'a> {
             options,
             target_test_enabled,
         }
+    }
+
+    /// Flatten nested cfg_attr in written order. A missing predicate contributes no
+    /// attributes. Return the number visited so callers with a work budget can charge it.
+    pub fn collect_active_metas(
+        cfg: Option<Self>,
+        meta: ast::Meta,
+        out: &mut Vec<ast::Meta>,
+    ) -> usize {
+        let ast::Meta::CfgAttrMeta(conditional) = meta else {
+            out.push(meta);
+            return 1;
+        };
+        let mut visited = 1;
+        if let Some(cfg) = cfg
+            && conditional
+                .cfg_predicate()
+                .is_some_and(|p| cfg.is_predicate_enabled(&CfgPredicate::from_ast(p)))
+        {
+            for meta in conditional.metas() {
+                visited += Self::collect_active_metas(Some(cfg), meta, out);
+            }
+        }
+        visited
     }
 
     /// Returns whether all gates admit the syntax for this target.

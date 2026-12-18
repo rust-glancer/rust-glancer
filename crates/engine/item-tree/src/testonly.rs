@@ -19,7 +19,7 @@ use test_fixture::{CrateFixture, fixture_crate};
 use crate::{DeclarationSourceStore, ItemTrees, file_declarations, target_sources};
 
 pub fn fixture_database(workspace: &WorkspaceMetadata) -> QueryDatabase {
-    let inputs = SourceInput::snapshot(workspace.source_durability_roots())
+    let inputs = SourceInput::snapshot(workspace.source_durability_roots(), None)
         .edit(|update| workspace.write_inputs(update))
         .expect("fixture workspace inputs should install");
     // The fixture owns the whole database lifetime and can keep all its results until teardown.

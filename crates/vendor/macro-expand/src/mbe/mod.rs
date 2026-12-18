@@ -4,20 +4,21 @@
 //! `macro_rules` macros. It uses `TokenTree` from the local `tt` module as its
 //! interface.
 
-mod expander;
-mod macro_call_style;
-mod parser;
-
 use std::{fmt, sync::Arc};
 
 use rg_tt::{
     span::{Edition, Span, SyntaxContext},
+    syntax_bridge::FragmentInput,
     tt,
     tt::{DelimSpan, iter::TtIter},
 };
 
-pub use self::macro_call_style::MacroCallStyle;
 use self::parser::MetaTemplate;
+pub use crate::mbe::macro_call_style::MacroCallStyle;
+
+pub(crate) mod expander;
+mod macro_call_style;
+mod parser;
 
 #[derive(Debug, PartialEq, Eq, Clone)]
 pub enum ParseError {
@@ -210,9 +211,9 @@ impl DeclarativeMacro {
         marker: impl Fn(&mut Span) + Copy,
         call_style: MacroCallStyle,
         call_site: Span,
-        ctx_edition: impl Copy + Fn(SyntaxContext) -> Edition,
+        budget: usize,
     ) -> ExpandResult<(Transcription, MatchedArmIndex)> {
-        expander::expand_rules(&self.rules, tt, marker, call_style, call_site, ctx_edition)
+        expander::expand_rules(&self.rules, tt, marker, call_style, call_site, budget)
     }
 }
 
@@ -303,16 +304,15 @@ impl<T: Default, E> From<Result<T, E>> for ValueResult<T, E> {
     }
 }
 
-pub fn expect_fragment<'t>(
-    ctx_edition: impl Copy + Fn(SyntaxContext) -> Edition,
+fn expect_fragment<'t>(
+    fragments: &FragmentInput<'t>,
     tt_iter: &mut TtIter<'t>,
     entry_point: ::parser::PrefixEntryPoint,
     delim_span: DelimSpan,
 ) -> ExpandResult<tt::TokenTreesView<'t>> {
     use ::parser;
     let buffer = tt_iter.remaining();
-    let parser_input = to_parser_input(buffer, ctx_edition);
-    let tree_traversal = entry_point.parse(&parser_input);
+    let tree_traversal = fragments.parse(&entry_point, buffer);
     let mut cursor = buffer.cursor();
     let mut error = false;
     for step in tree_traversal.iter() {
@@ -358,113 +358,4 @@ pub fn expect_fragment<'t>(
     tt_iter.flat_advance_to(&cursor);
 
     ExpandResult { value: res, err }
-}
-
-fn to_parser_input(
-    buffer: tt::TokenTreesView<'_>,
-    ctx_edition: impl Copy + Fn(SyntaxContext) -> Edition,
-) -> ::parser::Input {
-    use ::parser::{SyntaxKind, T};
-    use rustc_hash::FxHashMap;
-
-    let mut res = ::parser::Input::with_capacity(buffer.len());
-    let mut current = buffer.cursor();
-    let mut context_cache = FxHashMap::default();
-    let mut edition = |ctx| *context_cache.entry(ctx).or_insert_with(|| ctx_edition(ctx));
-
-    while !current.eof() {
-        let tt = current.token_tree();
-
-        if let Some(tt::TokenTree::Leaf(tt::Leaf::Punct(punct))) = tt
-            && punct.char == '\''
-        {
-            current.bump();
-            match current.token_tree() {
-                Some(tt::TokenTree::Leaf(tt::Leaf::Ident(ident))) => {
-                    res.push(SyntaxKind::LIFETIME_IDENT, edition(ident.span.ctx));
-                    current.bump();
-                    continue;
-                }
-                _ => panic!("next token after lifetime quote must be an ident"),
-            }
-        }
-
-        match tt {
-            Some(tt::TokenTree::Leaf(leaf)) => {
-                match leaf {
-                    tt::Leaf::Literal(lit) => {
-                        let kind = match lit.kind {
-                            tt::LitKind::Byte => SyntaxKind::BYTE,
-                            tt::LitKind::Char => SyntaxKind::CHAR,
-                            tt::LitKind::Integer => SyntaxKind::INT_NUMBER,
-                            tt::LitKind::Float => SyntaxKind::FLOAT_NUMBER,
-                            tt::LitKind::Str | tt::LitKind::StrRaw(_) => SyntaxKind::STRING,
-                            tt::LitKind::ByteStr | tt::LitKind::ByteStrRaw(_) => {
-                                SyntaxKind::BYTE_STRING
-                            }
-                            tt::LitKind::CStr | tt::LitKind::CStrRaw(_) => SyntaxKind::C_STRING,
-                            tt::LitKind::Err(_) => SyntaxKind::ERROR,
-                        };
-                        res.push(kind, edition(lit.span.ctx));
-
-                        if kind == SyntaxKind::FLOAT_NUMBER && !lit.text().ends_with('.') {
-                            res.was_joint();
-                        }
-                    }
-                    tt::Leaf::Ident(ident) => {
-                        let edition = edition(ident.span.ctx);
-                        match ident.sym.as_str() {
-                            "_" => res.push(T![_], edition),
-                            i if i.starts_with('\'') => {
-                                res.push(SyntaxKind::LIFETIME_IDENT, edition)
-                            }
-                            _ if ident.is_raw.yes() => res.push(SyntaxKind::IDENT, edition),
-                            text => match SyntaxKind::from_keyword(text, edition) {
-                                Some(kind) => res.push(kind, edition),
-                                None => {
-                                    let contextual_keyword =
-                                        SyntaxKind::from_contextual_keyword(text, edition)
-                                            .unwrap_or(SyntaxKind::IDENT);
-                                    res.push_ident(contextual_keyword, edition);
-                                }
-                            },
-                        }
-                    }
-                    tt::Leaf::Punct(punct) => {
-                        let kind = SyntaxKind::from_char(punct.char)
-                            .unwrap_or_else(|| panic!("{punct:#?} is not a valid punct"));
-                        res.push(kind, edition(punct.span.ctx));
-                        if punct.spacing == tt::Spacing::Joint {
-                            res.was_joint();
-                        }
-                    }
-                }
-                current.bump();
-            }
-            Some(tt::TokenTree::Subtree(subtree)) => {
-                if let Some(kind) = match subtree.delimiter.kind {
-                    tt::DelimiterKind::Parenthesis => Some(T!['(']),
-                    tt::DelimiterKind::Brace => Some(T!['{']),
-                    tt::DelimiterKind::Bracket => Some(T!['[']),
-                    tt::DelimiterKind::Invisible => None,
-                } {
-                    res.push(kind, edition(subtree.delimiter.open.ctx));
-                }
-                current.bump();
-            }
-            None => {
-                let subtree = current.end();
-                if let Some(kind) = match subtree.delimiter.kind {
-                    tt::DelimiterKind::Parenthesis => Some(T![')']),
-                    tt::DelimiterKind::Brace => Some(T!['}']),
-                    tt::DelimiterKind::Bracket => Some(T![']']),
-                    tt::DelimiterKind::Invisible => None,
-                } {
-                    res.push(kind, edition(subtree.delimiter.close.ctx));
-                }
-            }
-        };
-    }
-
-    res
 }

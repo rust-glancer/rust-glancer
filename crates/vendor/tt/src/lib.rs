@@ -21,7 +21,7 @@ mod tests {
     use rg_syntax::{AstNode as _, ast};
 
     use crate::{
-        Edition, TokenOrigins, TokenOwner, TopSubtree,
+        Edition, TokenOrigins, TopSubtree,
         syntax_bridge::{SpanFactory, TokenSourceMap, syntax_node_to_token_tree},
     };
 
@@ -31,17 +31,11 @@ mod tests {
             Delimiter, DelimiterKind, Ident, Leaf, LitKind, Literal, TopSubtreeBuilder,
         };
 
-        let root =
-            SpanFactory::new(0, 0, TokenOwner::Declaration(0), Edition::Edition2015).span_for(0);
+        let root = SpanFactory::declaration(0, 0, 0, Edition::Edition2015).span_for(0);
         let mut builder = TopSubtreeBuilder::new(Delimiter::invisible_spanned(root));
         for index in 0..80 {
-            let mut span = SpanFactory::new(
-                index,
-                index + 7,
-                TokenOwner::Declaration(index),
-                Edition::Edition2024,
-            )
-            .span_for(0x100_0000 + index * 100);
+            let mut span = SpanFactory::declaration(index, index + 7, index, Edition::Edition2024)
+                .span_for(0x100_0000 + index * 100);
             // Reordered endpoints and synthetic origins must survive the compact span codec too.
             span.origins = match index % 4 {
                 0 => span.origins.join(TokenOrigins::single(index)),
@@ -92,7 +86,7 @@ mod tests {
     fn preserves_delimiter_origins_through_compression_and_serialization() {
         use crate::tt::{Delimiter, DelimiterKind, Subtree, TokenTree};
 
-        let root = SpanFactory::new(0, 0, TokenOwner::Declaration(0), Edition::CURRENT).span_for(0);
+        let root = SpanFactory::declaration(0, 0, 0, Edition::CURRENT).span_for(0);
         let reversed = TokenOrigins::single(2).join(TokenOrigins::single(1));
         for (open, close) in [
             (TokenOrigins::synthetic(1), reversed),
@@ -158,7 +152,7 @@ macro_rules! make {
 
         let subtree = syntax_node_to_token_tree(
             &body,
-            SpanFactory::new(0, 0, TokenOwner::Declaration(0), Edition::CURRENT),
+            SpanFactory::declaration(0, 0, 0, Edition::CURRENT),
             &mut TokenSourceMap::default(),
         );
         let bytes = wincode::serialize(&subtree).expect("top subtree should serialize");

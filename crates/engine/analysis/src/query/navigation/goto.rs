@@ -2,6 +2,7 @@
 
 use anyhow::Context as _;
 use rg_ir_model::{CrateRef, FileId};
+use rg_ir_view::source::SourceOccurrenceView;
 use rg_std::UniqueVec;
 
 use super::{NavigationTargetProjection, SymbolResolver};
@@ -42,6 +43,15 @@ impl<'a, 'db> GotoResolver<'a, 'db> {
             .source_symbols_at_for_query(crate_ref, file_id, offset)?
         {
             targets.extend(resolver.resolve_symbol(source.into_symbol())?);
+        }
+        for declaration in SourceOccurrenceView::new(self.0.view_db())
+            .macro_note_destinations_at(crate_ref, file_id, offset)?
+        {
+            if let Some(target) = NavigationTargetProjection::new(self.0.view_db())
+                .target_for_declaration(declaration)?
+            {
+                targets.push(target);
+            }
         }
         Ok(targets.into_vec())
     }

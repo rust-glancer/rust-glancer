@@ -107,12 +107,10 @@ impl<'db> ItemSourceView<'db> {
         Self::generated_sources(db, krate, item.source_store())?.body_syntax(db, krate, item)
     }
 
-    /// Return the invocation that bounds a generated body's exact source occurrences in its file.
-    ///
-    /// A generated item's full declaration maps to the invocation used to lower its body.
-    /// For `make!(name)`, exact occurrences in the generated body must be copied from that
-    /// invocation. Read the declaration's origin without reopening the expanded tokens.
-    pub fn generated_body_invocation(
+    /// Bound a generated body's exact source occurrences without reopening the expanded tokens.
+    /// A replacing attribute gets the annotated item as input. For `make!(name)`, the
+    /// declaration's fallback location gives the invocation that supplied the input.
+    pub fn generated_body_input_span(
         db: &'db QueryContext<'db>,
         owner: &BodyOwnerData,
     ) -> ajika::Result<Option<Span>> {
@@ -121,12 +119,15 @@ impl<'db> ItemSourceView<'db> {
         };
         let sources =
             Self::generated_sources(db, owner.module.origin.origin_crate(), item.source_store())?;
+        if let Some(span) = sources.rewritten_body_input_span(db, item.source(), owner.file)? {
+            return Ok(Some(span));
+        }
         let Some(GeneratedLocations::Expansion(locations)) = sources.get(item.source()) else {
             return Ok(None);
         };
         let Some(location) = locations
             .get(owner.location)
-            .filter(|location| !location.editable)
+            .filter(|location| location.kind == SourceLocationKind::NavigationFallback)
         else {
             return Ok(None);
         };
@@ -136,6 +137,35 @@ impl<'db> ItemSourceView<'db> {
         }
         let inputs = file_declaration_sources(db, package, file)?;
         Ok(inputs.token_span(location.origin))
+    }
+
+    /// Open the target store and any member stores whose expander inputs can touch the selection.
+    pub fn expander_input_stores(
+        db: &'db QueryContext<'db>,
+        krate: CrateRef,
+        selection: SourceSelection,
+    ) -> ajika::Result<Vec<&'db GeneratedSourceStore>> {
+        let mut stores = vec![Self::generated_sources(
+            db,
+            krate,
+            GeneratedSourceStoreId::Target,
+        )?];
+        for owner in DeclarationSourceResolver::new(db, krate).member_stores(selection)? {
+            stores.push(Self::member_sources(db, krate, owner.id)?);
+        }
+        Ok(stores)
+    }
+
+    pub fn expander_input_store(
+        db: &'db QueryContext<'db>,
+        krate: CrateRef,
+        store: ItemStoreId,
+    ) -> ajika::Result<&'db GeneratedSourceStore> {
+        if store == ItemStoreId::Scope {
+            Self::generated_sources(db, krate, GeneratedSourceStoreId::Target)
+        } else {
+            Self::member_sources(db, krate, store)
+        }
     }
 
     fn generated_sources(
@@ -192,11 +222,7 @@ impl<'db> ItemSourceView<'db> {
                 Some(SourceOccurrenceLocation {
                     location: SourceLocation {
                         span: sources.token_span(source.origin)?,
-                        kind: if source.editable {
-                            SourceLocationKind::MacroArgument
-                        } else {
-                            SourceLocationKind::NavigationFallback
-                        },
+                        kind: source.kind,
                     },
                     copy: source.copy.map(|token| MacroCopyRef {
                         expansion: *expansion,

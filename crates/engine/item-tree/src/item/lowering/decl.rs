@@ -1,7 +1,8 @@
-use rg_ir_model::{CrateRef, Mutability};
+use rg_cfg_eval::{CfgPredicate, UnsafeAttrHandling, visit_guarded_outer_metas};
+use rg_ir_model::{CrateRef, FieldKey, Mutability, ProcMacroKind};
 use rg_syntax::{
     AstNode as _,
-    ast::{self, HasAttrs, HasGenericParams, HasName, HasTypeBounds, HasVisibility},
+    ast::{self, HasGenericParams, HasName, HasTypeBounds, HasVisibility},
 };
 use rg_text::Name;
 
@@ -10,11 +11,10 @@ use crate::{
     RecordSource, SourceRole,
     item::{
         ConstExpr, ConstItem, ConstParamData, DeriveAttrs, Documentation, EnumItem,
-        EnumVariantItem, ExternBlockItem, FieldItem, FieldKey, FieldList, FunctionItem,
+        EnumVariantItem, ExternAbi, ExternBlockItem, FieldItem, FieldList, FunctionItem,
         FunctionQualifiers, GenericParams, ImplItem, ImplPolarity, ItemTreeId, LifetimeParamData,
-        ParamItem, ParamKind, ProcMacroDefinition, ProcMacroKind, StaticItem, StructItem,
-        TraitItem, TypeAliasItem, TypeParamData, TypeRef, UnionItem, UserFacingAttrs,
-        VisibilityLevel, WherePredicate,
+        ParamItem, ParamKind, ProcMacroExport, StaticItem, StructItem, TraitItem, TypeAliasItem,
+        TypeParamData, TypeRef, UnionItem, UserFacingAttrs, VisibilityLevel, WherePredicate,
     },
 };
 
@@ -109,49 +109,10 @@ impl FromAst for FunctionItem {
     fn from_ast(item: &Self::AstNode, source: Self::Context<'_>) -> Self {
         // Proc macros are functions syntactically, but their exported name lives in the macro
         // namespace. Retain that identity here so DefMap does not need the original attribute AST.
-        let mut proc_macro = None;
-        for attr in item.attrs().filter(|attr| attr.kind().is_outer()) {
-            let Some(meta) = attr.meta() else {
-                continue;
-            };
-            match meta.simple_name().as_deref() {
-                Some("proc_macro") => {
-                    if let Some(name) = item.name() {
-                        proc_macro = Some(ProcMacroDefinition {
-                            name: Name::new(name.text()),
-                            kind: ProcMacroKind::FunctionLike,
-                        });
-                    }
-                }
-                Some("proc_macro_attribute") => {
-                    if let Some(name) = item.name() {
-                        proc_macro = Some(ProcMacroDefinition {
-                            name: Name::new(name.text()),
-                            kind: ProcMacroKind::Attribute,
-                        });
-                    }
-                }
-                Some("proc_macro_derive") => {
-                    let ast::Meta::TokenTreeMeta(meta) = meta else {
-                        continue;
-                    };
-                    let Some(name) = meta.token_tree().and_then(|tokens| {
-                        tokens
-                            .syntax()
-                            .descendants_with_tokens()
-                            .filter_map(|element| element.into_token())
-                            .find(|token| token.kind().is_any_identifier())
-                    }) else {
-                        continue;
-                    };
-                    proc_macro = Some(ProcMacroDefinition {
-                        name: Name::new(name.text()),
-                        kind: ProcMacroKind::Derive,
-                    });
-                }
-                Some(_) | None => {}
-            }
-        }
+        let mut proc_macro_exports = Vec::new();
+        visit_guarded_outer_metas(item, UnsafeAttrHandling::Keep, |meta, predicate| {
+            proc_macro_exports.extend(ProcMacroExport::from_meta(item, meta, predicate));
+        });
 
         Self {
             generics: GenericParams::from_ast(item, source),
@@ -165,9 +126,66 @@ impl FromAst for FunctionItem {
                 is_const: item.const_token().is_some(),
                 is_unsafe: item.unsafe_token().is_some(),
             },
+            extern_abi: item
+                .abi()
+                .map(|abi| Box::new(ExternAbi::from_ast(&abi, ()))),
+            is_explicitly_safe: item.safe_token().is_some(),
             has_body: item.semicolon_token().is_none(),
-            proc_macro,
+            proc_macro_exports,
         }
+    }
+}
+
+impl ProcMacroExport {
+    fn from_meta(item: &ast::Fn, meta: ast::Meta, predicate: Option<CfgPredicate>) -> Option<Self> {
+        let kind = match meta.simple_name().as_deref()? {
+            "proc_macro" => ProcMacroKind::FunctionLike,
+            "proc_macro_attribute" => ProcMacroKind::Attribute,
+            "proc_macro_derive" => ProcMacroKind::Derive,
+            _ => return None,
+        };
+
+        let (name, helper_attrs) = if kind == ProcMacroKind::Derive {
+            // Derives name their public macro and its helpers inside the attribute.
+            let (_, tokens) = meta.as_simple_call()?;
+            let mut outer = tokens
+                .syntax()
+                .children_with_tokens()
+                .filter(|element| !element.kind().is_trivia());
+            let name = outer.find_map(|element| {
+                element
+                    .into_token()
+                    .filter(|token| token.kind().is_any_identifier())
+            })?;
+            let helper_attrs = outer
+                .find(|element| {
+                    element
+                        .as_token()
+                        .is_some_and(|token| token.text() == "attributes")
+                })
+                .and_then(|_| outer.next())
+                .and_then(|element| element.into_node())
+                .and_then(ast::TokenTree::cast)
+                .map(|group| {
+                    group
+                        .syntax()
+                        .children_with_tokens()
+                        .filter_map(|element| element.into_token())
+                        .filter(|token| token.kind().is_any_identifier())
+                        .map(|token| Name::new(token.text()))
+                        .collect()
+                })
+                .unwrap_or_default();
+            (Name::new(name.text()), helper_attrs)
+        } else {
+            (Name::new(item.name()?.text()), Vec::new())
+        };
+        Some(Self {
+            name,
+            helper_attrs,
+            kind,
+            predicate,
+        })
     }
 }
 
@@ -180,10 +198,19 @@ impl FromAst for ExternBlockItem {
             items,
             abi: block
                 .abi()
-                .and_then(|abi| abi.string_token())
-                .map(|token| token.text().to_string()),
+                .map_or_else(ExternAbi::default, |abi| ExternAbi::from_ast(&abi, ())),
             is_unsafe: block.unsafe_token().is_some(),
         }
+    }
+}
+
+impl FromAst for ExternAbi {
+    type AstNode = ast::Abi;
+    type Context<'a> = ();
+
+    fn from_ast(abi: &Self::AstNode, (): Self::Context<'_>) -> Self {
+        abi.string_token()
+            .map_or_else(Self::default, |token| Self(token.text().to_owned()))
     }
 }
 
@@ -193,7 +220,12 @@ impl FromAst for StructItem {
 
     fn from_ast(item: &Self::AstNode, (dollar_crate, source): Self::Context<'_>) -> Self {
         Self {
-            derives: DeriveAttrs::from_struct(item, dollar_crate, source),
+            derives: DeriveAttrs::from_struct_or_union(
+                item,
+                item.field_list(),
+                dollar_crate,
+                source,
+            ),
             generics: GenericParams::from_ast(item, source),
             fields: FieldList::from_ast(&item.field_list(), source),
         }
@@ -202,10 +234,17 @@ impl FromAst for StructItem {
 
 impl FromAst for UnionItem {
     type AstNode = ast::Union;
-    type Context<'a> = &'a mut dyn RecordSource;
+    type Context<'a> = (Option<CrateRef>, &'a mut dyn RecordSource);
 
-    fn from_ast(item: &Self::AstNode, source: Self::Context<'_>) -> Self {
+    fn from_ast(item: &Self::AstNode, (dollar_crate, source): Self::Context<'_>) -> Self {
         Self {
+            derives: DeriveAttrs::from_struct_or_union(
+                item,
+                item.record_field_list()
+                    .map(ast::FieldList::RecordFieldList),
+                dollar_crate,
+                source,
+            ),
             generics: GenericParams::from_ast(item, source),
             fields: item
                 .record_field_list()
@@ -336,6 +375,7 @@ impl FromAst for ConstItem {
         Self {
             generics: GenericParams::from_ast(item, source),
             ty: item.ty().map(|ty| TypeRef::from_ast(&ty, source)),
+            is_unnamed: item.underscore_token().is_some(),
             has_value: item.eq_token().is_some(),
             initializer_location: item.body().map(|body| source.record_initializer(&body)),
         }

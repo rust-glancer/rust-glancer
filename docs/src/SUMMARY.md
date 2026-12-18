@@ -12,6 +12,7 @@
 
 - [Installation](usage/INSTALL.md)
 - [Configuration](usage/CONFIGURE.md)
+- [Procedural macros](usage/PROC_MACROS.md)
 - [Troubleshooting](usage/TROUBLESHOOTING.md)
 - [Limitations](usage/LIMITATIONS.md)
 

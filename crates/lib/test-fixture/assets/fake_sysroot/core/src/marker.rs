@@ -14,6 +14,9 @@ pub unsafe auto trait Send {}
 #[lang = "sync"]
 pub unsafe auto trait Sync {}
 
+#[lang = "unpin"]
+pub auto trait Unpin {}
+
 // These impls exercise the exceptions to structural inference used by real core.
 impl<T: ?Sized> !Send for *const T {}
 impl<T: ?Sized> !Send for *mut T {}

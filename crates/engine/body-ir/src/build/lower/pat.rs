@@ -96,7 +96,9 @@ impl BodyLowering<'_> {
         options: PatLoweringOptions,
         bindings: &mut Vec<BindingId>,
     ) -> PatId {
-        let source = self.source_id(pat.syntax());
+        // Keep copied patterns together, including modifiers in `User { ref name }`.
+        let source = self.fragment_source(pat.syntax());
+        let source = self.builder.sources.record(source);
         let kind = options.kind;
         let alloc_bindings = options.alloc_bindings;
         let ident_binding = options.ident_binding;
@@ -259,7 +261,9 @@ impl BodyLowering<'_> {
                         )
                     });
                 PatKind::Record {
-                    path: pat.path().and_then(|path| self.lower_body_path(path)),
+                    path: pat
+                        .path()
+                        .and_then(|path| self.lower_body_path(path, scope)),
                     field_list_location: field_list
                         .as_ref()
                         .map(|field_list| self.source_location(field_list.syntax().text_range())),
@@ -326,12 +330,16 @@ impl BodyLowering<'_> {
                     ));
                 }
                 PatKind::TupleStruct {
-                    path: pat.path().and_then(|path| self.lower_body_path(path)),
+                    path: pat
+                        .path()
+                        .and_then(|path| self.lower_body_path(path, scope)),
                     fields,
                 }
             }
             ast::Pat::PathPat(pat) => PatKind::Path {
-                path: pat.path().and_then(|path| self.lower_body_path(path)),
+                path: pat
+                    .path()
+                    .and_then(|path| self.lower_body_path(path, scope)),
             },
             ast::Pat::RestPat(_) => PatKind::Rest,
             ast::Pat::LiteralPat(pat) => PatKind::Literal {
@@ -377,7 +385,7 @@ impl BodyLowering<'_> {
         options: PatLoweringOptions,
         bindings: &mut Vec<BindingId>,
     ) -> Option<PatId> {
-        let call_source = self.source(pat.syntax());
+        let call_source = self.fragment_source(pat.syntax());
         let call = pat.macro_call()?;
         let _expansion_scope = self.macro_expansion.expansion_scope()?;
         let module = self.macro_resolution_module();
@@ -390,8 +398,7 @@ impl BodyLowering<'_> {
             .expand_pat_call(module, call_source, origin.clone(), &call)
             .ok()
             .flatten()?;
-        self.record_source_macro_call(call_source, &call, origin, outcome.definition);
-        let expanded = outcome.expansion?;
+        let expanded = self.record_macro_outcome(call_source, &call, origin, scope, outcome)?;
 
         // The expanded pattern should behave exactly like handwritten syntax in the same pattern
         // position, including binding allocation and ambiguity handling.

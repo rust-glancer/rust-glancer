@@ -1,7 +1,5 @@
 //! Builds hover payloads from resolved analysis declarations.
 
-mod formatting;
-
 use anyhow::Context as _;
 use rg_ir_model::{CrateRef, FileId, SemanticItemRef, SourceLocation, identity::DeclarationRef};
 use rg_ir_view::{
@@ -10,6 +8,7 @@ use rg_ir_view::{
         details::{DeclarationDetails, DeclarationDetailsContext, DeclarationDetailsView},
         initializer::InitializerView,
     },
+    source::SourceOccurrenceView,
     ty::{IndexedType, TyView},
 };
 use rg_std::UniqueVec;
@@ -20,6 +19,8 @@ use crate::{
     model::{HoverBlock, HoverInfo, SymbolAt},
     source_symbol::{SourceSymbol, SourceSymbolResolver},
 };
+
+mod formatting;
 
 pub(crate) struct HoverResolver<'a, 'db>(&'a Analysis<'db>);
 
@@ -61,6 +62,19 @@ impl<'a, 'db> HoverResolver<'a, 'db> {
             };
             range.get_or_insert(hover.range);
             blocks.extend(hover.blocks);
+        }
+        for (span, markdown) in SourceOccurrenceView::new(self.0.view_db())
+            .macro_note_documentation_at(crate_ref, file_id, offset)?
+        {
+            range.get_or_insert(Some(span));
+            blocks.push(HoverBlock {
+                kind: SymbolKind::Macro,
+                path: None,
+                signature: None,
+                ty: None,
+                docs: Some(markdown),
+                doc_links: Vec::new(),
+            });
         }
         Ok(range.map(|range| HoverInfo {
             range,

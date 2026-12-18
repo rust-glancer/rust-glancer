@@ -5,8 +5,9 @@
 //! text. This preserves token jointness and allows special tokens such as `$crate` to remain
 //! syntax-level facts instead of string rendering conventions.
 
-use std::collections::HashMap;
+use std::{cell::OnceCell, collections::HashMap};
 
+pub use parser::TopEntryPoint;
 use parser::{Edition, SyntaxKind, T};
 use rg_syntax::{
     AstNode as _, GeneratedSyntaxBuilder, NodeOrToken, Parse, SyntaxNode, SyntaxToken, TextRange,
@@ -112,7 +113,15 @@ pub struct SpanFactory {
 }
 
 impl SpanFactory {
-    pub fn new(package: u32, file_id: u32, owner: TokenOwner, edition: Edition) -> Self {
+    pub fn body(package: u32, file_id: u32, edition: Edition) -> Self {
+        Self::new(package, file_id, TokenOwner::Body, edition)
+    }
+
+    pub fn declaration(package: u32, file_id: u32, owner: u32, edition: Edition) -> Self {
+        Self::new(package, file_id, TokenOwner::Declaration(owner), edition)
+    }
+
+    fn new(package: u32, file_id: u32, owner: TokenOwner, edition: Edition) -> Self {
         Self {
             anchor: SpanAnchor {
                 owner,
@@ -185,14 +194,63 @@ pub fn syntax_node_to_token_tree_with_span(
     builder.build()
 }
 
+/// Capture a balanced piece of ordinary Rust syntax as macro input. A derive receives an
+/// entire declaration rather than an existing token-tree node. Projected fields and types
+/// use the same conversion, so their punctuation and source origins survive substitution.
+pub fn syntax_range_to_token_tree(
+    node: &SyntaxNode,
+    range: TextRange,
+    root: Span,
+    mut span: impl FnMut(TextRange) -> Span,
+) -> Option<tt::TopSubtree> {
+    let mut builder = tt::TopSubtreeBuilder::new(tt::Delimiter::invisible_spanned(root));
+    let mut delimiters = Vec::new();
+    let mut token = node.first_token();
+    while let Some(current) = token {
+        if current.text_range().start() >= range.end() {
+            break;
+        }
+        token = current.next_token();
+        if !range.contains_range(current.text_range()) {
+            continue;
+        }
+        let (kind, open) = match current.kind() {
+            T!['('] => (DelimiterKind::Parenthesis, true),
+            T!['['] => (DelimiterKind::Bracket, true),
+            T!['{'] => (DelimiterKind::Brace, true),
+            T![')'] => (DelimiterKind::Parenthesis, false),
+            T![']'] => (DelimiterKind::Bracket, false),
+            T!['}'] => (DelimiterKind::Brace, false),
+            _ => {
+                let adjacent = token.as_ref().is_some_and(|next| {
+                    next.kind().is_punct()
+                        && next.text_range().start() == current.text_range().end()
+                });
+                push_token(&mut builder, &current, &mut span, adjacent);
+                continue;
+            }
+        };
+        if open {
+            delimiters.push(kind);
+            builder.open(kind, span(current.text_range()));
+        } else {
+            if delimiters.pop() != Some(kind) {
+                return None;
+            }
+            builder.close(span(current.text_range()));
+        }
+    }
+    delimiters.is_empty().then(|| builder.build())
+}
+
 /// Parses an expanded token tree without first rendering it to Rust source text.
 pub fn token_tree_to_syntax_node(
     tt: &tt::TopSubtree,
-    entry_point: parser::TopEntryPoint,
+    entry_point: TopEntryPoint,
     span_to_edition: &mut dyn FnMut(SyntaxContext) -> Edition,
 ) -> (Parse<SyntaxNode>, ExpansionSpanMap) {
     let buffer = tt.view().strip_invisible();
-    let parser_input = to_parser_input(buffer, span_to_edition);
+    let parser_input = to_parser_input(buffer, span_to_edition, |_, _| {});
     let parser_output = entry_point.parse(&parser_input);
     let mut tree_sink = TtTreeSink::new(buffer.cursor());
 
@@ -212,16 +270,56 @@ pub fn token_tree_to_syntax_node(
     tree_sink.finish()
 }
 
+/// The matcher can ask the Rust parser to read several fragments from one group.
+/// A lifetime occupies two tokens in a token tree but one in the parser. A
+/// delimited group also adds a closing token when passed to the parser.
+pub struct FragmentInput<'a> {
+    tokens: TokenTreesView<'a>,
+    parsed: OnceCell<(parser::Input, Vec<usize>)>,
+}
+
+impl<'a> FragmentInput<'a> {
+    pub fn new(tokens: TokenTreesView<'a>) -> Self {
+        Self {
+            tokens,
+            parsed: OnceCell::new(),
+        }
+    }
+
+    /// `remaining` is a suffix of the original group, starting between siblings.
+    /// Literal and identifier patterns never need the Rust parser.
+    pub fn parse(
+        &self,
+        entry: &parser::PrefixEntryPoint,
+        remaining: TokenTreesView<'a>,
+    ) -> parser::Output {
+        let (input, offsets) = self.parsed.get_or_init(|| {
+            let mut offsets = vec![0; self.tokens.len() + 1];
+            let input =
+                to_parser_input(self.tokens, &mut SyntaxContext::edition, |tree, parser| {
+                    offsets[tree] = parser;
+                });
+            offsets[self.tokens.len()] = input.len();
+            (input, offsets)
+        });
+        entry.parse(input, offsets[self.tokens.len() - remaining.len()])
+    }
+}
+
 /// Builds parser input from token trees while preserving punctuation jointness.
-pub fn to_parser_input(
+fn to_parser_input(
     buffer: TokenTreesView<'_>,
     ctx_edition: &mut dyn FnMut(SyntaxContext) -> Edition,
+    mut on_top_level_token: impl FnMut(usize, usize),
 ) -> parser::Input {
     let mut input = parser::Input::with_capacity(buffer.len());
     let mut current = buffer.cursor();
     let mut context_cache = HashMap::new();
 
     while !current.eof() {
+        if current.is_root() {
+            on_top_level_token(current.crossed().len(), input.len());
+        }
         let tt = current.token_tree();
 
         if let Some(TokenTree::Leaf(Leaf::Punct(punct))) = tt

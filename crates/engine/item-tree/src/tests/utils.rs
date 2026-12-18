@@ -173,7 +173,7 @@ impl<'a> PackageItemTreeSnapshot<'a> {
         }
 
         if let ItemKind::ExternBlock(extern_block) = &item.kind {
-            let abi = extern_block.abi.as_deref().unwrap_or("<default>");
+            let abi = extern_block.abi.as_str();
             let safety = if extern_block.is_unsafe {
                 "unsafe "
             } else {

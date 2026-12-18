@@ -5,7 +5,8 @@
 
 use std::fmt;
 
-use rg_ir_model::{FieldKey, Mutability, SourceId};
+use rg_cfg_eval::CfgPredicate;
+use rg_ir_model::{FieldKey, Mutability, ProcMacroKind, SourceId};
 use rg_std::{MemorySize, Shrink};
 use rg_text::Name;
 use wincode::{SchemaRead, SchemaWrite};
@@ -216,13 +217,16 @@ pub struct FunctionItem {
     pub params: Vec<ParamItem>,
     pub ret_ty: Option<TypeRef>,
     pub qualifiers: FunctionQualifiers,
+    pub extern_abi: Option<Box<ExternAbi>>,
+    /// Whether the declaration is written `safe fn` inside a foreign block.
+    pub is_explicitly_safe: bool,
     /// Whether the declaration has a body instead of ending with `;`.
     ///
     /// Trait completion uses this bit to distinguish required methods from overridable defaults
     /// without retaining the body syntax in the item tree.
     pub has_body: bool,
-    /// Exported proc-macro identity when this function belongs to a proc-macro target.
-    pub proc_macro: Option<ProcMacroDefinition>,
+    /// Export attributes in source order. Only the target knows which conditions are active.
+    pub proc_macro_exports: Vec<ProcMacroExport>,
 }
 
 /// One foreign declaration block and the item-tree nodes declared directly inside it.
@@ -234,10 +238,25 @@ pub struct FunctionItem {
 pub struct ExternBlockItem {
     /// Direct child declarations in source order.
     pub items: Vec<ItemTreeId>,
-    /// Explicit ABI token text, including quotes, such as `"C"`.
-    pub abi: Option<String>,
+    pub abi: ExternAbi,
     /// Whether the block was written as `unsafe extern ...`.
     pub is_unsafe: bool,
+}
+
+/// ABI string literal, including the quotes. Bare `extern` uses `"C"`.
+#[derive(Debug, Clone, PartialEq, Eq, SchemaRead, SchemaWrite, MemorySize, Shrink)]
+pub struct ExternAbi(pub(crate) String);
+
+impl ExternAbi {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl Default for ExternAbi {
+    fn default() -> Self {
+        Self("\"C\"".to_owned())
+    }
 }
 
 /// Macro-namespace export declared by an attribute on a function-shaped item.
@@ -247,22 +266,14 @@ pub struct ExternBlockItem {
 /// ordinary [`FunctionItem`]; DefMap later allocates a separate macro definition linked to that
 /// function's local identity.
 #[derive(Debug, Clone, PartialEq, Eq, SchemaRead, SchemaWrite, MemorySize, Shrink)]
-pub struct ProcMacroDefinition {
+pub struct ProcMacroExport {
+    /// Names of derive helper attributes. For `#[proc_macro_derive(Error, attributes(from))]`,
+    /// this contains `from`, which can be used as `#[from]` on a field.
+    pub helper_attrs: Vec<Name>,
     pub name: Name,
     pub kind: ProcMacroKind,
-}
-
-/// Rust syntax family accepted by one procedural macro export.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, SchemaRead, SchemaWrite, MemorySize, Shrink)]
-#[memsize(leaf)]
-#[shrink(leaf)]
-pub enum ProcMacroKind {
-    /// `name!(...)`.
-    FunctionLike,
-    /// `#[name]` or `#[name(...)]`.
-    Attribute,
-    /// `#[derive(Name)]`.
-    Derive,
+    /// The `cfg_attr` condition guarding this export. A direct attribute has no condition.
+    pub predicate: Option<CfgPredicate>,
 }
 
 #[derive(
@@ -312,6 +323,7 @@ pub struct StructItem {
 pub struct UnionItem {
     pub generics: GenericParams,
     pub fields: Vec<FieldItem>,
+    pub derives: DeriveAttrs,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, SchemaRead, SchemaWrite, MemorySize, Shrink)]
@@ -411,6 +423,8 @@ pub struct TypeAliasItem {
 pub struct ConstItem {
     pub generics: GenericParams,
     pub ty: Option<TypeRef>,
+    /// Whether the declaration uses an explicit `_` in place of a name.
+    pub is_unnamed: bool,
     /// Whether the declaration supplies a value after `=`.
     pub has_value: bool,
     /// One occurrence for the initializer. Its contents belong to body and source storage.

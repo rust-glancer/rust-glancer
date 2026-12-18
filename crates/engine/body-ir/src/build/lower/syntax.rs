@@ -1,6 +1,6 @@
 //! Syntax helpers shared by the function-body lowering modules.
 
-use rg_ir_model::{FileId, PrimitiveTy, Span, UnsignedIntTy};
+use rg_ir_model::{FileId, PrimitiveTy, ScopeId, Span, UnsignedIntTy};
 use rg_item_tree::{FromAst as _, GenericArg, TypePath, TypeRef};
 use rg_syntax::{
     AstNode as _, SyntaxNode,
@@ -38,13 +38,13 @@ impl BodyLowering<'_> {
         }
     }
 
-    pub(super) fn lower_body_path(&mut self, path: ast::Path) -> Option<BodyPath> {
+    pub(super) fn lower_body_path(&mut self, path: ast::Path, scope: ScopeId) -> Option<BodyPath> {
         let location = self.source_location(path.syntax().text_range());
         let absolute = path
             .first_segment()
             .is_some_and(|segment| segment.coloncolon_token().is_some());
         let mut segments = Vec::new();
-        self.collect_path_segments(&path, &mut segments)?;
+        self.collect_path_segments(&path, scope, &mut segments)?;
 
         if segments.is_empty() {
             return None;
@@ -57,12 +57,12 @@ impl BodyLowering<'_> {
         self.lower_lifetime_label(label.and_then(|label| label.lifetime()))
     }
 
-    pub(super) fn lower_type_ref(&mut self, ty: ast::Type) -> TypeRef {
+    pub(super) fn lower_type_ref(&mut self, ty: ast::Type, scope: ScopeId) -> TypeRef {
         // Body lowering only expands macro calls that occupy the whole type position. Nested type
         // syntax stays delegated to item-tree's TypeRef lowering so we do not duplicate that
         // recursive grammar here.
         if let ast::Type::MacroType(macro_ty) = ty.clone()
-            && let Some(expanded) = self.expand_macro_type(&macro_ty)
+            && let Some(expanded) = self.expand_macro_type(&macro_ty, scope)
         {
             return expanded;
         }
@@ -75,8 +75,8 @@ impl BodyLowering<'_> {
         self.with_sources(|sources| GenericArg::from_ast(arg, sources))
     }
 
-    fn expand_macro_type(&mut self, ty: &ast::MacroType) -> Option<TypeRef> {
-        let call_source = self.source(ty.syntax());
+    fn expand_macro_type(&mut self, ty: &ast::MacroType, scope: ScopeId) -> Option<TypeRef> {
+        let call_source = self.fragment_source(ty.syntax());
         let call = ty.macro_call()?;
         let _expansion_scope = self.macro_expansion.expansion_scope()?;
         let module = self.macro_resolution_module();
@@ -89,12 +89,11 @@ impl BodyLowering<'_> {
             .expand_type_call(module, call_source, origin.clone(), &call)
             .ok()
             .flatten()?;
-        self.record_source_macro_call(call_source, &call, origin, outcome.definition);
-        let expanded = outcome.expansion?;
+        let expanded = self.record_macro_outcome(call_source, &call, origin, scope, outcome)?;
 
         Some(
             self.with_expanded_macro(call_source, expanded, |this, syntax| {
-                this.lower_type_ref(syntax)
+                this.lower_type_ref(syntax, scope)
             }),
         )
     }
@@ -113,21 +112,26 @@ impl BodyLowering<'_> {
     fn collect_path_segments(
         &mut self,
         path: &ast::Path,
+        scope: ScopeId,
         segments: &mut Vec<BodyPathSegment>,
     ) -> Option<()> {
         if let Some(qualifier) = path.qualifier() {
-            self.collect_path_segments(&qualifier, segments)?;
+            self.collect_path_segments(&qualifier, scope, segments)?;
         }
 
         if let Some(segment) = path.segment() {
-            let segment = self.lower_path_segment(segment)?;
+            let segment = self.lower_path_segment(segment, scope)?;
             segments.push(segment);
         }
 
         Some(())
     }
 
-    fn lower_path_segment(&mut self, segment: ast::PathSegment) -> Option<BodyPathSegment> {
+    fn lower_path_segment(
+        &mut self,
+        segment: ast::PathSegment,
+        scope: ScopeId,
+    ) -> Option<BodyPathSegment> {
         let (kind, location) = match segment.kind()? {
             PathSegmentKind::Name(name_ref) => self.with_sources(|source| {
                 let location = source.record(name_ref.syntax().text_range());
@@ -172,7 +176,7 @@ impl BodyLowering<'_> {
                 type_ref,
                 trait_ref,
             } => {
-                let ty = type_ref.map(|ty| self.lower_type_ref(ty));
+                let ty = type_ref.map(|ty| self.lower_type_ref(ty, scope));
                 let trait_ref = trait_ref
                     .and_then(|trait_ref| trait_ref.path())
                     .map(|path| {

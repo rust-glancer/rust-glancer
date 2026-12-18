@@ -1,23 +1,16 @@
 //! Source helpers for colonless record pattern fields.
 
-use rg_body_ir::{BodyView, PatKind, RecordPatField};
-use rg_ir_model::{BindingId, FieldKey, FileId, PatId, Span};
+use rg_body_ir::{BodyView, PatKind};
+use rg_ir_model::{BindingId, FileId, PatId};
 use rg_std::UniqueVec;
 
-use super::sites::BodyScanSites;
+use super::{IndexedSourceSurface, sites::BodyScanSites};
 
 /// Binding metadata recovered from a colonless record pattern field.
-///
-/// For `User { ref name }`, `field_span` covers `ref name`, `pat_span` also covers
-/// `ref name`, and `binding_name_span` covers only `name`. Rename uses those spans to choose
-/// between `title: ref name` for a field rename and `name: ref title` for a binding rename.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct RecordPatShorthandBinding {
     pub(super) binding: BindingId,
-    pub(super) key: FieldKey,
-    pub(super) field_span: Span,
-    pub(super) pat_span: Span,
-    pub(super) binding_name_span: Span,
+    pub(super) surface: IndexedSourceSurface,
 }
 
 impl RecordPatShorthandBinding {
@@ -29,37 +22,30 @@ impl RecordPatShorthandBinding {
     ) -> Vec<Self> {
         let mut bindings = Vec::new();
         let mut seen = UniqueVec::new();
-        BodyScanSites::including_expansions(body).walk_pats(file_id, offset, |site| {
+        let sites = BodyScanSites::including_expansions(body);
+        sites.walk_pats(file_id, offset, |site| {
             let PatKind::Record { fields, .. } = &site.data.kind else {
                 return;
             };
 
             for field in fields {
-                let Some(shorthand) = Self::from_field(body, field) else {
+                if field.syntax.is_explicit() {
+                    continue;
+                }
+                let Some(binding) = Self::binding_in_pat(body, field.pat) else {
                     continue;
                 };
-                if seen.push(shorthand.binding) {
-                    bindings.push(shorthand);
+                if !seen.push(binding) {
+                    continue;
                 }
+                let surface = IndexedSourceSurface::RecordShorthandValue {
+                    key: field.key.clone(),
+                    written_value: sites.written_shorthand_pattern(site.data, field.pat),
+                };
+                bindings.push(Self { binding, surface });
             }
         });
         bindings
-    }
-
-    pub(super) fn from_field(body: BodyView<'_>, field: &RecordPatField) -> Option<Self> {
-        if field.syntax.is_explicit() {
-            return None;
-        }
-
-        let binding = Self::binding_in_pat(body, field.pat)?;
-        let binding_data = body.binding(binding)?;
-        Some(Self {
-            binding,
-            key: field.key.clone(),
-            field_span: body.span(field.location),
-            pat_span: body.span(body.pat(field.pat)?.source),
-            binding_name_span: body.span(binding_data.name_location?),
-        })
     }
 
     fn binding_in_pat(body: BodyView<'_>, pat: PatId) -> Option<BindingId> {
