@@ -4,6 +4,9 @@
 
 `just` and `cargo-nextest`.
 
+On Nix, run `nix develop` to enter a shell with the prerequisites (including `rustup`, which
+requires a program like nix-ld e.g. `programs.nix-ld.enable = true` on NixOS).
+
 ## Development commands
 
 The recommended way to work with the project is via the [project Justfile](https://github.com/rust-glancer/rust-glancer/blob/main/Justfile) and

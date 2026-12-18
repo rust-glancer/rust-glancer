@@ -2,7 +2,9 @@
 
 Before anything else, `rust-src` is mandatory for the project to work correctly,
 so don't forget to run `rustup component add rust-src` if you're not sure if you
-have it installed.
+have it installed. If you use nixpkgs' `rustc` instead of `rustup` for a project,
+set `RUST_SRC_PATH = "${pkgs.rustPlatform.rustLibSrc}"` so Rust Glancer can find
+`rust-src`.
 
 When you install Rust Glancer, do not forget to turn rust-analyzer off. They should work
 together just fine (I've done that and did not have any conflicts), but it's kind of
@@ -60,6 +62,7 @@ Currently I'm not maintaining these, so the pinned version might be outdated. I 
 
 - You can fetch prebuilt binaries on the [releases page](https://github.com/rust-glancer/rust-glancer/releases).
 - For windows, there is [Scoop support](https://github.com/ScoopInstaller/Main/pull/8628) (at the time of writing, 0.3.0).
+- For Nix, the repository provides a flake (`github:rust-glancer/rust-glancer`) exposing the `rust-glancer` package.
 
 ## Other editors
 
