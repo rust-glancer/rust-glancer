@@ -51,9 +51,9 @@ where
             return Ok(None);
         }
 
+        let selection = TraitSelectionQuery::with_resolver(self.context.clone(), &self.resolver);
         let Some(selected) =
-            TraitSelectionQuery::with_resolver(self.context.clone(), &self.resolver)
-                .select_impl(trait_impl.impl_ref, receiver_ty)?
+            selection.select_impl(trait_impl.impl_ref, receiver_ty, || Ok(true))?
         else {
             return Ok(None);
         };

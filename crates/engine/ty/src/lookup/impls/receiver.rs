@@ -12,7 +12,11 @@ use rg_source::ReadError;
 use rg_std::UniqueVec;
 
 use super::ImplQuery;
-use crate::{Substitution, Ty, solver::SolverScope, trait_selection::TraitSelection};
+use crate::{
+    Substitution, Ty,
+    solver::SolverScope,
+    trait_selection::{TraitSelection, TraitSelectionQuery},
+};
 
 /// One inherent impl whose canonical `Self` header matched a receiver.
 ///
@@ -220,30 +224,31 @@ where
         filter: AssociatedItemFilter<'_>,
     ) -> Result<ReceiverImplMatches, ReadError> {
         let item_query = self.context.item_paths().items();
+        let selection = TraitSelectionQuery::with_resolver(self.context.clone(), &self.resolver);
         let mut matches = ReceiverImplMatches::default();
 
         for impl_ref in inherent_impls {
             rg_std::check_cancel!(self.context, "match receiver impls");
-            // Impl candidates can include member macros and body-local impls. Check the expanded
-            // store for the const before proving bounds for a path such as `Matrix::new`.
-            if let AssociatedItemFilter::ConstNamed(name) = filter
-                && item_query
-                    .associated_const_by_name(impl_ref.member_store(), name)?
-                    .is_none()
-            {
-                continue;
-            }
             let Some(impl_data) = item_query.impl_data(impl_ref)? else {
                 continue;
             };
             if impl_data.trait_ref.is_some() {
                 continue;
             }
-            let Some(selected) = crate::trait_selection::TraitSelectionQuery::with_resolver(
-                self.context.clone(),
-                &self.resolver,
-            )
-            .select_impl(impl_ref, receiver_ty)?
+
+            // A macro can supply any constant name. Wait for the receiver match so that
+            // `bool::from_str` doesn't expand the integer impls. Check the name before
+            // proving bounds, since the path may refer to a function.
+            let has_requested_const = || {
+                let AssociatedItemFilter::ConstNamed(name) = filter else {
+                    return Ok(true);
+                };
+                Ok(item_query
+                    .associated_const_by_name(impl_ref.member_store(), name)?
+                    .is_some())
+            };
+            let Some(selected) =
+                selection.select_impl(impl_ref, receiver_ty, has_requested_const)?
             else {
                 continue;
             };

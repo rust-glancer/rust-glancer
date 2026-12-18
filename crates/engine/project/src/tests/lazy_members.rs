@@ -10,17 +10,22 @@ use rg_std::CancellationToken;
 use crate::{AnalysisChangeSummary, Project, SavedFileChange, testonly::ProjectSourceFixture};
 
 #[test]
-fn structural_method_lookup_opens_only_applicable_impls() {
+fn structural_const_and_method_lookup_open_only_applicable_impls() {
     let fixture = ProjectSourceFixture::build(
         r#"
-//- /src/lib.rs crate:structural_methods
+//- /src/lib.rs crate:structural_members
 #[rustc_builtin_macro]
 macro_rules! include { ($($args:tt)*) => {}; }
-macro_rules! define_method { () => { fn read(self) -> u8 { self } }; }
-impl u8 { define_method!(); }
+macro_rules! define_members {
+    () => {
+        const VALUE: u8 = 1;
+        fn read(self) -> u8 { self }
+    };
+}
+impl u8 { define_members!(); }
 impl u32 { include!("methods.rs"); }
 
-fn first(value: u8) { let result = value.read(); let _ = $first$result; }
+fn first() { let result = u8::VALUE.read(); let _ = $first$result; }
 fn second(value: u32) { let result = value.read(); let _ = $second$result; }
 //- /src/methods.rs
 fn read(self) -> u32 { self }
@@ -51,7 +56,7 @@ fn read(self) -> u32 { self }
     );
 
     // Change the include on disk without notifying the project. Seeing u16 on the next
-    // lookup tells us the earlier u8 call left this file unread. An earlier capture would
+    // lookup tells us both u8 lookups left this file unread. An earlier capture would
     // still give us the original u32 signature.
     fs::write(fixture.path("src/methods.rs"), "fn read(self) -> u16 { 0 }")
         .expect("update unread include");

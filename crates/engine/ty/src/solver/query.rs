@@ -197,10 +197,40 @@ impl<'s> ImplHeader<'s> {
 /// Associated-item discovery can use this substitution before the impl's requirements are read.
 /// Matching projection types may also queue goals, which full selection still needs to solve.
 pub(crate) struct ImplHeaderMatch<'s> {
-    pub application: Option<TraitApplication<'s>>,
+    impl_ref: ImplRef,
+    application: Option<TraitApplication<'s>>,
     pub subst: InferenceSubstitution<'s>,
     pub table: InferenceTable<'s>,
     available: bool,
+}
+
+impl<'s> ImplHeaderMatch<'s> {
+    /// Check the impl's bounds in the trial that matched its header. For example, matching
+    /// `impl<T: Clone> Trait for Vec<T>` to `Vec<u8>` gives us `T = u8`, so we queue `u8: Clone`
+    /// alongside any goals left by the receiver match.
+    pub(crate) fn check_bounds(self) -> Option<ImplSelection<'s>> {
+        let cx = self.table.interner();
+        let callbacks = cx.track_callbacks();
+        for clause in cx.predicates(DefId::Impl(self.impl_ref)) {
+            self.table.register(self.subst.apply(cx, clause));
+        }
+        let complete = self.available && callbacks.failure().is_none();
+        let outcome = self.table.fulfill();
+        if complete && outcome == Outcome::NoSolution {
+            return None;
+        }
+        Some(ImplSelection {
+            impl_ref: self.impl_ref,
+            application: self.application,
+            subst: self.subst,
+            outcome: if complete {
+                outcome
+            } else {
+                Outcome::Unavailable
+            },
+            table: self.table,
+        })
+    }
 }
 
 /// Everything learned while checking one impl, including the trial table that owns its variables.
@@ -477,6 +507,7 @@ impl<'s> InferenceTable<'s> {
         let available =
             callbacks.failure().is_none() && !receiver.has_unknown() && !self_ty.has_unknown();
         Some(ImplHeaderMatch {
+            impl_ref,
             application,
             subst,
             table,
@@ -493,32 +524,8 @@ impl<'s> InferenceTable<'s> {
         receiver: Ty<'s>,
         expected: Option<TraitApplication<'s>>,
     ) -> Option<ImplSelection<'s>> {
-        let cx = self.interner();
-        let callbacks = cx.track_callbacks();
-        let matched = self.match_impl_header(impl_ref, receiver, expected)?;
-        // For `impl<T: Clone> Trait for Vec<T>` matched to `Vec<u8>`, this queues `u8: Clone`.
-        // If a bound names an associated alias, resolving it uses header matching and does not
-        // request these predicates again.
-        let clauses = cx.predicates(DefId::Impl(impl_ref));
-        for clause in clauses {
-            matched.table.register(matched.subst.apply(cx, clause));
-        }
-        let complete = matched.available && callbacks.failure().is_none();
-        let outcome = matched.table.fulfill();
-        if complete && outcome == Outcome::NoSolution {
-            return None;
-        }
-        Some(ImplSelection {
-            impl_ref,
-            application: matched.application,
-            subst: matched.subst,
-            outcome: if complete {
-                outcome
-            } else {
-                Outcome::Unavailable
-            },
-            table: matched.table,
-        })
+        self.match_impl_header(impl_ref, receiver, expected)?
+            .check_bounds()
     }
 
     /// Try each source impl in its own table so competing candidates cannot constrain each

@@ -141,20 +141,27 @@ where
         })
     }
 
+    /// Let lookup check a candidate after its receiver matches, before we prove its bounds.
+    /// Keep the trial alive so the proof uses the same arguments and caller assumptions.
     pub(crate) fn select_impl(
         &self,
         impl_ref: ImplRef,
         receiver: &Ty,
+        keep_candidate: impl FnOnce() -> Result<bool, ReadError>,
     ) -> Result<Option<SelectedImpl>, ReadError> {
         if matches!(receiver, Ty::Unknown) {
             return Ok(None);
         }
         self.with_table(|table, params| {
             let receiver = table.interner().lower_ty(receiver, params);
-            table
-                .select_impl(impl_ref, receiver, None)
-                .map(SelectedImpl::freeze)
-        })
+            let Some(matched) = table.match_impl_header(impl_ref, receiver, None) else {
+                return Ok(None);
+            };
+            if !keep_candidate()? {
+                return Ok(None);
+            }
+            Ok(matched.check_bounds().map(SelectedImpl::freeze))
+        })?
     }
 
     /// Selection retains distinct source impls even when they produce identical type arguments.
