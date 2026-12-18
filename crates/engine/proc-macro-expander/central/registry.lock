@@ -1,3 +1,3 @@
 # Source: https://github.com/rust-glancer/proc-macro-registry
-revision = "94ac8f27449f7f4dcf6a1a4deeab3cc91a98ded0"
-sha256 = "08f97ad5b7506d12a84c6dd0780fc7780384baebdbb329bd382b3abbc635f3b5"
+revision = "d91a37c4e7dc215fa87d95a66f4b21ba84a4168c"
+sha256 = "bb9045ff6b91e244611c83d7de783237dfd1a7079b691545d064d63ba8e14341"
