@@ -9,7 +9,10 @@ use rg_macro_runtime::{ExpansionParseKind, ExpansionSyntax};
 use rg_proc_macro_expander::{
     ExpanderInput, ExpanderInputRead, ExpanderInputReadKind, ExpanderNote, ProcExpander,
 };
-use rg_syntax::{AstNode as _, SourceFile, SyntaxNode, TextRange, ast};
+use rg_syntax::{
+    AstNode as _, SourceFile, SyntaxNode, TextRange,
+    ast::{self, HasName as _},
+};
 use rg_text::Name;
 use rg_tt::{
     Span as TtSpan, TopSubtree,
@@ -52,6 +55,7 @@ impl ItemMacroInputs {
             module,
             file: FileId::from_raw(site.anchor.file_id.raw_file_id()),
             generics: None,
+            derive_owner: None,
             input_token: &|token| expansion_argument_origin(site, token, forwarding),
         };
         let mut inputs = Self::default();
@@ -74,6 +78,7 @@ pub(super) struct InputReadResolver<'a> {
     pub(super) module: ModuleRef,
     pub(super) file: FileId,
     pub(super) generics: Option<ast::GenericParamList>,
+    pub(super) derive_owner: Option<&'a ast::Item>,
     pub(super) input_token: &'a dyn Fn(TtSpan) -> Option<TtSpan>,
 }
 
@@ -220,16 +225,32 @@ impl InputReadResolver<'_> {
             let absolute = path
                 .first_segment()
                 .is_some_and(|s| s.coloncolon_token().is_some());
-            let names = path
+            let Some(mut names) = path
                 .segments()
                 .map(|s| {
                     s.name_ref()
                         .map(|n| Name::new(n.text().trim_start_matches("r#")))
                 })
-                .collect::<Option<Vec<_>>>();
-            let Some(written) =
-                names.and_then(|names| Path::from_syntax_names(absolute, names, None))
+                .collect::<Option<Vec<_>>>()
             else {
+                continue;
+            };
+            // In #[memsize(with = "Self::record")] the call happens inside the
+            // generated impl. Use the derived type for lookup, but never record
+            // the word Self as an occurrence to edit when renaming that type.
+            if kind == ExpanderInputReadKind::ValuePath
+                && !absolute
+                && let Some(owner) = self.derive_owner
+                && let [first, _, ..] = names.as_mut_slice()
+                && first.as_str() == "Self"
+            {
+                let Some(ty) = ast::Adt::cast(owner.syntax().clone()).and_then(|adt| adt.name())
+                else {
+                    continue;
+                };
+                *first = Name::new(ty.text().trim_start_matches("r#"));
+            }
+            let Some(written) = Path::from_syntax_names(absolute, names, None) else {
                 continue;
             };
             // In #[serde(bound = "T: Into<crate::T>")] on Wrapper<T>, only

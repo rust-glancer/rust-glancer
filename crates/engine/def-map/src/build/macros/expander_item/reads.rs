@@ -1,6 +1,6 @@
 //! Attribute and derive inputs that need the annotated declaration.
 
-use rg_ir_model::{DefMapRef, ModuleRef};
+use rg_ir_model::{DefMapRef, ModuleRef, ProcMacroKind};
 use rg_proc_macro_expander::{ExpanderInputRead, ExpanderInputReadKind, ExpanderNote};
 use rg_syntax::ast;
 use rg_tt::TopSubtree;
@@ -36,6 +36,10 @@ impl AnnotatedItemInputs {
             module,
             file: owner.file,
             generics: owner.item.generic_param_list(),
+            // Module lookup cannot identify a type declared inside a function.
+            derive_owner: (call.rule.kind == ProcMacroKind::Derive
+                && matches!(module.origin, DefMapRef::Crate(_)))
+            .then_some(&owner.item),
             input_token: &|token| owner.input_token(token),
         };
         resolver.record_notes(call.def_ref, notes, &mut self.written);

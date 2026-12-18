@@ -92,6 +92,7 @@ fn resolved_expanders_contribute_declarations_and_consumed_references() {
         editor.check_definitions(&[
             ("module_read", Some("codec")),
             ("wire_name", None),
+            ("encode_read", Some("encode")),
             ("bound", Some("request")),
             ("stmt_read", Some("request")),
             ("row", Some("Packet")),
@@ -828,6 +829,25 @@ impl EditorQueries<'_, '_> {
     }
 
     fn check_rename_and_references(&self) {
+        // The callback name is written in the string. Renaming the type must
+        // leave the `Self` qualifier alone.
+        self.check_rename(
+            "encode_read",
+            "write",
+            &[
+                ("encode_read", "encode", "write"),
+                ("encode_decl", "encode", "write"),
+            ],
+        );
+        self.check_rename(
+            "envelope",
+            "Wrapper",
+            &[
+                ("envelope", "Envelope", "Wrapper"),
+                ("envelope_impl", "Envelope", "Wrapper"),
+            ],
+        );
+
         let analysis = self.snapshot.analysis();
 
         let (context, declaration) = self.position("parameter_decl");

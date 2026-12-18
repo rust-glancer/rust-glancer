@@ -1,0 +1,13 @@
+macro_rules! cancelable {
+    // The entry check leaves the signature and the caller's local scope intact.
+    attr($args:tokens) ($f:fn_item) => keep reads {
+        ${for arg in args.entries((token = $value:expr), ($value:literal))
+          match arg.head {
+              (token) => {
+                  note(${arg.head}, token, ::rg_std::Cancelable::check_cancelled);
+                  expr(${arg.value});
+              };
+              _ => { note(${arg.head}, label, ::rg_std::Cancelled::checkpoint); };
+          }}
+    };
+}

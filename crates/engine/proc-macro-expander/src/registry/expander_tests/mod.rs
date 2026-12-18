@@ -28,6 +28,13 @@ fn run_bundle(root: &Path, bundle: &CheckedBundle, dir: &str) -> Result<usize> {
     let source = fs::read_to_string(&path).with_context(|| format!("read {}", path.display()))?;
     let test_file = Document::parse(source).context("parse test_cases.toml")?;
 
+    // A registry can live under the workspace, for example in .rust-glancer/registry.
+    // Resolve both sides of a path: match from the same directory as the editor.
+    let workspace = match test_file.get("workspace_root") {
+        Some(path) => root.join(path.as_str().context("expected a workspace_root path")?),
+        None => root.to_owned(),
+    };
+
     // A feature-gated export needs a case that enables it.
     let mut untested: BTreeSet<_> = bundle
         .rules
@@ -43,7 +50,7 @@ fn run_bundle(root: &Path, bundle: &CheckedBundle, dir: &str) -> Result<usize> {
             table,
             defaults: test_file.as_table(),
         };
-        let export = case.check(root, bundle).with_context(|| {
+        let export = case.check(&workspace, bundle).with_context(|| {
             match table.get("name").and_then(Item::as_str) {
                 Some(name) => format!("test case {name:?}"),
                 None => format!("test case {}", index + 1),

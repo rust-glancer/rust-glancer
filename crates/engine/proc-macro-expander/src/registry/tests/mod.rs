@@ -1,6 +1,6 @@
 mod utils;
 
-use std::{fmt::Write as _, fs, thread};
+use std::{fmt::Write as _, fs, path::Path, thread};
 
 use rg_builtin_proc_macros::BuiltinProcMacro;
 
@@ -420,6 +420,12 @@ contains = ["structMade;"]
     ] {
         assert!(format!("{error:#}").contains("invalid expander Broken"));
     }
+}
+
+#[test]
+fn workspace_registry_cases_pass() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../.rust-glancer/registry");
+    ProcExpanderRegistry::check(&root, &[]).expect("check the workspace's own proc macros");
 }
 
 #[test]

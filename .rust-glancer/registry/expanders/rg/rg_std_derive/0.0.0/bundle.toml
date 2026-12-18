@@ -1,0 +1,37 @@
+format = 1
+edition = "2024"
+
+[applies]
+package = "rg_std_derive"
+source = "path:crates/lib/std-derive"
+version = ">=0.0.0"
+
+[[macros]]
+kind = "derive"
+export = "MemorySize"
+rules = "derive.rge"
+
+[[macros]]
+kind = "derive"
+export = "Shrink"
+rules = "derive.rge"
+
+[[macros]]
+kind = "attribute"
+export = "cancelable"
+rules = "cancelable.rge"
+
+[descriptions]
+memsize_leaf = "Count the value's own size without walking its children."
+shrink_leaf = "Implement `shrink_to_fit` without visiting any fields."
+memsize_skip = "Leave this field or variant out of child memory accounting."
+shrink_skip = "Leave this field or variant untouched when shrinking."
+memsize_with = "Call the named function with a shared reference to this value and a mutable `MemoryRecorder`."
+shrink_with = "Pass a mutable reference to this field to the named function."
+inline = "Record this field in the surrounding scope."
+scope = "Use this label for the field or variant in memory reports."
+crate_path = "Use this path in place of `::rg_std` in the generated implementation."
+no_auto_bound = "Keep the written bounds and skip the bounds inferred from fields."
+bound = "Add this predicate to the generated implementation's `where` clause."
+token = "Check cancellation through this expression when the function starts. Methods use `self` by default."
+label = "Name this checkpoint in cancellation errors. The default is the module path and function name."

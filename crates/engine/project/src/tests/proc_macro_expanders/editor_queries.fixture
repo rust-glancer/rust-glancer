@@ -125,6 +125,9 @@ macro_rules! Serialize {
         ${for f in s.fields let [o] = f.options(serde, (with = $path:literal)) {
             path_in_string(${o.path}, module);
         }}
+        ${for f in s.fields let [o] = f.options(serde, (serialize_with = $path:literal)) {
+            path_in_string(${o.path}, value);
+        }}
     };
 }
 
@@ -316,6 +319,16 @@ impl Input {
 struct Packet {
     #[serde(rename = "$wire_name$codec", with = "$module_read$codec")]
     x: u16,
+}
+
+#[derive(provider::Serialize)]
+struct $envelope$Envelope {
+    #[serde(serialize_with = "Self::$encode_read$encode")]
+    value: u16,
+}
+
+impl $envelope_impl$Envelope {
+    fn $encode_decl$encode(value: &u16) {}
 }
 
 #[cfg_attr(all(), provider::replace)]
