@@ -59,9 +59,8 @@ impl<T> Default for ExpanderEvaluation<T> {
 }
 
 impl ExpanderEvaluation {
-    /// Look up names from the lowered header first. Even an attribute such as
-    /// `#[rustfmt::skip]` on a large inline module should not make its contents
-    /// an input of scope construction. Unresolved names can still resolve on retry.
+    /// Look up names from the lowered header first. An unresolved attribute on a large
+    /// inline module should not make us read its contents on every retry.
     /// Once a rule is available, the full evaluation handles the order of calls.
     pub(crate) fn without_rule<'defs>(
         node: &ItemNode,

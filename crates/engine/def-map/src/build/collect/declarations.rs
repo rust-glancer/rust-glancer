@@ -275,6 +275,19 @@ impl<'a> DeclarationCollector<'a> {
         order: ItemOrder,
         context: Arc<ModuleFileContext>,
     ) -> Result<()> {
+        // An import or definition can supply a missing macro. A type can also shadow
+        // a module in a path like `#[tools::trace]`. Calls, impls and ordinary values
+        // leave both parts of the path alone.
+        match &item.kind {
+            ItemKind::MacroCall(_)
+            | ItemKind::Impl(_)
+            | ItemKind::AsmExpr
+            | ItemKind::Static(_)
+            | ItemKind::Const(_) => {}
+            ItemKind::Function(function) if function.proc_macro_exports.is_empty() => {}
+            _ => self.state.expander_items.macro_scope_changed(),
+        }
+
         match &item.kind {
             ItemKind::ExternBlock(block) => self.collect_extern_block(module, source, block),
             ItemKind::ExternCrate(extern_crate) => {

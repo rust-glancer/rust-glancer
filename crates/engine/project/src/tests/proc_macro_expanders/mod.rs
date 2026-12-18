@@ -86,7 +86,7 @@ macro_rules! import_attribute {
 }
 import_attribute!();
 "#,
-        "#[rustfmt::skip] use provider::observe as rewrite;",
+        "#[unresolved] use provider::observe as rewrite;",
         // The outer attribute consumes the derive and supplies the next item's import.
         r#"
 #[provider::observe(setup)]
@@ -128,6 +128,121 @@ macro_rules! observe {
 }
 
 #[test]
+fn generated_attributes_and_imports_can_change_which_macro_the_next_call_sees() {
+    // The glob already supplies a valid select!(). The attribute replaces its
+    // owner with an explicit import that should win before the call runs.
+    for (expansion, file) in [
+        (
+            r#"
+#[rewrite] pub struct SelectedOwner;
+macro_rules! setup {
+    () => { use provider::observe as rewrite; select!(); };
+}
+setup!();
+"#,
+            "lib.rs",
+        ),
+        (
+            r#"
+#[rewrite] pub struct SelectedOwner;
+include!("setup.rs");
+//- /src/setup.rs
+use provider::observe as rewrite;
+select!();
+"#,
+            "setup.rs",
+        ),
+        (
+            r#"
+#[provided::rewrite] pub struct SelectedOwner;
+macro_rules! setup {
+    () => { mod provided; select!(); };
+}
+setup!();
+//- /src/provided.rs
+pub use provider::observe as rewrite;
+"#,
+            "lib.rs",
+        ),
+        (
+            r#"
+macro_rules! setup {
+    () => { #[provider::observe] pub struct SelectedOwner; select!(); };
+}
+setup!();
+"#,
+            "lib.rs",
+        ),
+    ] {
+        let source = r#"
+mod choices {
+    macro_rules! select { () => { pub struct SelectedOriginal; }; }
+    macro_rules! replacement { () => { pub struct SelectedReplacement; }; }
+    pub(crate) use {select, replacement};
+}
+use choices::*;
+"#;
+        let fixture = HostFixture::build_with_fake_sysroot(&attribute_fixture_spec(
+            "macro_rules! observe { attr() ($item:item) => { use choices::replacement as select; }; }",
+            &format!("{source}{expansion}"),
+        ));
+        assert_eq!(
+            fixture.render(&[HostObservation::workspace_symbols("Selected")]),
+            format!(
+                "workspace symbols `Selected`\n- struct SelectedReplacement @ consumer[lib] src/{file}\n"
+            ),
+            "{expansion}",
+        );
+    }
+}
+
+#[test]
+fn waiting_attributes_and_derives_do_not_interrupt_direct_macro_calls() {
+    let import_runs = |attributes: &str| {
+        let profile = ProfileTest::start(profile_descriptors(), "def_map.construction");
+        let source = r#"
+/* attributes */
+pub struct ChainOwner;
+
+macro_rules! step {
+    () => { pub struct ChainEnd; };
+    (x $($rest:tt)*) => { impl ChainOwner {} step!($($rest)*); };
+}
+step!(/* steps */);
+"#
+        .replace("/* attributes */", attributes)
+        .replace("/* steps */", &"x ".repeat(64));
+        let fixture = HostFixture::build(&attribute_fixture_spec(
+            "macro_rules! observe { attr() ($item:item) => keep; }",
+            &source,
+        ));
+        fixture.check(
+            &[HostObservation::workspace_symbols("Chain")],
+            expect![[r#"
+                workspace symbols `Chain`
+                - struct ChainEnd @ consumer[lib] src/lib.rs
+                - struct ChainOwner @ consumer[lib] src/lib.rs
+            "#]],
+        );
+        profile
+            .finish()
+            .inner()
+            .counter("def_map.construction.import_resolution.runs")
+            .expect("import resolution was profiled")
+    };
+
+    let baseline = import_runs("");
+    for attributes in ["#[unresolved]", "#[derive(Unresolved)]"] {
+        let runs = import_runs(attributes);
+        // Publishing the original item after expansion stalls can require one final pass.
+        assert!(
+            runs <= baseline + 1,
+            "{attributes}: {runs} runs, baseline {baseline}"
+        );
+    }
+}
+
+#[test]
 fn macro_use_keeps_definitions_delayed_by_attributes() {
     // An unrelated expander makes the collector wait for attribute resolution.
     let fixture = HostFixture::build(&attribute_fixture_spec(
@@ -140,10 +255,10 @@ make!();
 select!();
 
 //- /src/macros.rs
-#[rustfmt::skip]
+#[unresolved]
 macro_rules! make { () => { pub struct FromDelayed; }; }
 
-#[rustfmt::skip]
+#[unresolved]
 macro_rules! select { () => { pub struct FromEarlier; }; }
 macro_rules! select { () => { pub struct FromLater; }; }
 "#,
@@ -165,10 +280,10 @@ fn deferred_modules_stop_file_cycles_but_can_share_a_file() {
     let fixture = HostFixture::build(&attribute_fixture_spec(
         "macro_rules! observe { attr() ($m:item) => { pub struct Replacement; }; }",
         r#"
-#[rustfmt::skip]
+#[unresolved]
 #[path = "shared.rs"]
 pub mod left;
-#[rustfmt::skip]
+#[unresolved]
 #[path = "shared.rs"]
 pub mod right;
 
@@ -177,7 +292,7 @@ pub fn check(_: left::Sha$left$red, _: right::Sha$right$red, _: right::again::Ro
 
 //- /src/shared.rs
 pub struct Shared;
-#[rustfmt::skip]
+#[unresolved]
 #[path = "lib.rs"]
 pub mod again;
 "#,
@@ -336,7 +451,7 @@ pub fn observe(_: proc_macro::TokenStream) -> proc_macro::TokenStream { proc_mac
 "#,
         "macro_rules! observe { derive() ($item:item) => { pub struct Generated; }; }",
         r#"
-#[rustfmt::skip]
+#[unresolved]
 #[cfg_attr(all(), derive(provider::observe))]
 pub union Value { pub number: u32 }
 "#,

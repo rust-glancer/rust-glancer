@@ -5,10 +5,44 @@ use rg_ir_model::Span;
 use rg_syntax::{AstNode as _, Edition, SourceFile, ast};
 
 use crate::{
-    DeclarationSourceStore, FromAst, GenericArg, GenericParams, ItemKind, NoSource,
+    DeclarationSourceStore, FromAst, GenericArg, GenericParams, ItemKind, ItemLowering, NoSource,
     SourceLocations as _, TraitBoundModifier, TypeBound, TypePathAnchor, TypeRef, UseImportKind,
     UseItem,
 };
+
+#[test]
+fn compiler_and_tool_attributes_leave_macro_candidates_intact() {
+    for (attribute, candidate) in [
+        (r#"link(name = "Foundation")"#, false),
+        (r#"unsafe(link_section = "section")"#, false),
+        ("clippy::has_significant_drop", false),
+        ("rustfmt::skip", false),
+        (
+            r#"cfg_attr(all(), link(name = "lib"), rustfmt::skip)"#,
+            false,
+        ),
+        ("cfg_attr(all(), rustfmt::skip, provider::trace)", true),
+        ("unknown", true),
+        ("provider::link", true),
+        ("crate::clippy::trace", true),
+        ("::rustfmt::trace", true),
+    ] {
+        let source = format!("#[{attribute}] struct Item;");
+        let file = SourceFile::parse(&source, Edition::CURRENT).ok().unwrap();
+        let meta = file
+            .syntax()
+            .descendants()
+            .find_map(ast::Attr::cast)
+            .unwrap()
+            .meta()
+            .unwrap();
+        assert_eq!(
+            ItemLowering::may_be_macro_attribute(meta),
+            candidate,
+            "{attribute}"
+        );
+    }
+}
 
 #[test]
 fn pattern_type_base_preserves_the_typed_path_location() {

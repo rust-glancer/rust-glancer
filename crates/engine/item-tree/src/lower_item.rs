@@ -48,46 +48,71 @@ impl ItemLowering<'_> {
         if let ast::Meta::CfgAttrMeta(attr) = meta {
             return attr.metas().any(Self::may_be_macro_attribute);
         }
-        meta.path().is_some()
-            && !meta.simple_name().is_some_and(|name| {
-                matches!(
-                    name.as_str(),
-                    "derive"
-                        | "cfg"
-                        | "doc"
-                        | "allow"
-                        | "warn"
-                        | "deny"
-                        | "forbid"
-                        | "expect"
-                        | "inline"
-                        | "cold"
-                        | "repr"
-                        | "test"
-                        | "bench"
-                        | "ignore"
-                        | "should_panic"
-                        | "must_use"
-                        | "deprecated"
-                        | "non_exhaustive"
-                        | "track_caller"
-                        | "path"
-                        | "macro_use"
-                        | "macro_export"
-                        | "proc_macro"
-                        | "proc_macro_attribute"
-                        | "proc_macro_derive"
-                        | "automatically_derived"
-                        | "rustc_builtin_macro"
-                )
-            })
+        Self::macro_attribute_syntax(&meta).is_some()
     }
 
     pub fn macro_attribute_path(meta: &ast::Meta, dollar_crate: Option<CrateRef>) -> Option<Path> {
-        if !Self::may_be_macro_attribute(meta.clone()) {
-            return None;
+        let path = Self::macro_attribute_syntax(meta)?;
+        Path::from_text(&normalized_syntax_text(&path), dollar_crate)
+    }
+
+    /// Only the bare name is a compiler attribute. For example, `#[provider::link]`
+    /// can name an attribute macro. Tool attributes instead use a relative path
+    /// starting with the tool name, as in `#[rustfmt::skip]`.
+    fn macro_attribute_syntax(meta: &ast::Meta) -> Option<ast::Path> {
+        let path = meta.path()?;
+        let first = path.first_segment()?;
+        if first.coloncolon_token().is_some() {
+            return Some(path);
         }
-        Path::from_text(&normalized_syntax_text(&meta.path()?), dollar_crate)
+        let Some(name) = first.name_ref() else {
+            return Some(path);
+        };
+        let name = name.text();
+        if path.qualifier().is_some() {
+            return (!matches!(name.as_str(), "clippy" | "rustfmt")).then_some(path);
+        }
+        let builtin = matches!(
+            name.as_str(),
+            "derive"
+                | "cfg"
+                | "doc"
+                | "allow"
+                | "warn"
+                | "deny"
+                | "forbid"
+                | "expect"
+                | "inline"
+                | "cold"
+                | "target_feature"
+                | "track_caller"
+                | "repr"
+                | "link"
+                | "link_name"
+                | "no_link"
+                | "link_ordinal"
+                | "link_section"
+                | "export_name"
+                | "no_mangle"
+                | "used"
+                | "test"
+                | "bench"
+                | "ignore"
+                | "should_panic"
+                | "must_use"
+                | "deprecated"
+                | "non_exhaustive"
+                | "path"
+                | "no_implicit_prelude"
+                | "macro_use"
+                | "macro_export"
+                | "proc_macro"
+                | "proc_macro_attribute"
+                | "proc_macro_derive"
+                | "automatically_derived"
+                | "rustc_builtin_macro"
+        );
+        (!builtin).then_some(path)
     }
 
     /// Visit child declarations before lowering the parent header. Each child gets its own

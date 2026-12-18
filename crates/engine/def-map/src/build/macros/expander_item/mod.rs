@@ -43,6 +43,9 @@ mod written;
 pub(crate) struct ExpanderItems {
     pub(super) may_have_expanders: bool,
     pending: Vec<ExpanderItem>,
+    // We retry the whole queue together after an import pass. Between passes, distinguish
+    // a queue of lookup misses from one that needs a turn before the next bang call.
+    needs_resolution: bool,
 }
 
 impl ExpanderItems {
@@ -50,6 +53,7 @@ impl ExpanderItems {
         Self {
             may_have_expanders,
             pending: Vec::new(),
+            needs_resolution: false,
         }
     }
 
@@ -70,20 +74,31 @@ impl ExpanderItems {
 
     pub(crate) fn push(&mut self, item: ExpanderItem) {
         self.pending.push(item);
+        self.needs_resolution = true;
+    }
+
+    /// A generated declaration can make a previously missing macro visible.
+    pub(crate) fn macro_scope_changed(&mut self) {
+        self.needs_resolution = !self.pending.is_empty();
     }
 
     /// Leave an empty list for any new items discovered while this batch is processed.
     pub(crate) fn take_pending(&mut self) -> Vec<ExpanderItem> {
+        self.needs_resolution = false;
         mem::take(&mut self.pending)
     }
 
-    /// Put waiting items behind any new items queued during the batch.
+    /// Put lookup misses behind any new items. Waiting alone does not require another pass.
     pub(crate) fn requeue(&mut self, waiting: Vec<ExpanderItem>) {
-        self.pending.extend(waiting);
+        if self.pending.is_empty() {
+            self.pending = waiting;
+        } else {
+            self.pending.extend(waiting);
+        }
     }
 
-    pub(crate) fn has_pending(&self) -> bool {
-        !self.pending.is_empty()
+    pub(crate) fn needs_resolution(&self) -> bool {
+        self.needs_resolution
     }
 }
 
