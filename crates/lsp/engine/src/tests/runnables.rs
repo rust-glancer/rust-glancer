@@ -51,6 +51,10 @@ async fn runnables_use_the_edited_module_tree_and_the_selected_cargo_target() {
 
         //- /app/examples/demo.rs
         #[cfg(not(test))] fn main() {}
+        #[cfg(test)] #[path = "cases/checks.rs"] mod checks;
+
+        //- /app/examples/cases/checks.rs
+        #[cfg(feature = "demo")] #[test] fn enabled() {}
 
         //- /app/tests/api.rs
         #[test] fn works() {}
@@ -148,6 +152,12 @@ async fn runnables_use_the_edited_module_tree_and_the_selected_cargo_target() {
     );
     assert!(example[0].location.is_some());
     assert!(example[0].args.executable_args.is_empty());
+    let demo = fixture.runnables("app/examples/demo.rs", None).await;
+    let checks = fixture
+        .runnables("app/examples/cases/checks.rs", None)
+        .await;
+    assert!(demo.iter().any(|entry| entry.label == "tests in checks"));
+    assert!(checks.iter().any(|entry| entry.label == "tests in checks"));
     let integration = fixture.runnables("app/tests/api.rs", None).await;
     assert_eq!(
         integration[0].args.cargo_args[..5],
@@ -156,6 +166,94 @@ async fn runnables_use_the_edited_module_tree_and_the_selected_cargo_target() {
     assert_eq!(
         integration[0].args.executable_args,
         ["works", "--exact", "--nocapture"]
+    );
+    fixture.shutdown().await;
+}
+
+#[tokio::test]
+async fn test_module_actions_agree_on_the_declaration_and_the_file() {
+    // Cargo test enables cfg(test) even when the editor excludes test-only code.
+    let fixture = LspEngineFixture::initialized_with_cfg_test(
+        r#"
+        //- /Cargo.toml
+        [package]
+        name = "app"
+        version = "0.1.0"
+        edition = "2024"
+
+        //- /src/lib.rs
+        #[cfg(test)]
+        mod tests;
+        mod empty;
+        mod disabled;
+        mod wrapper { mod only { #[test] fn works() {} } }
+
+        //- /src/tests/mod.rs
+        #[path = "alternate.rs"] mod parser;
+        mod lexer;
+
+        //- /src/tests/alternate.rs
+        fn helper() {}
+
+        //- /src/tests/lexer.rs
+        #[test] fn token() {}
+
+        //- /src/empty.rs
+        #[cfg(any())] #[test] fn disabled() {}
+        #[cfg_attr(any(), test)] fn helper() {}
+
+        //- /src/disabled.rs
+        #![cfg_attr(test, cfg(any()))]
+        #[test] fn excluded() {}
+    "#,
+        false,
+    )
+    .await;
+    let file = "src/tests/alternate.rs";
+    fixture
+        .did_open_dirty(
+            file,
+            2,
+            "#[cfg_attr(test, tokio::test)] async fn empty() {}",
+        )
+        .await;
+
+    // A dirty child can turn its parent into a group of two test modules.
+    let root = fixture.runnables("src/lib.rs", None).await;
+    let labels: Vec<_> = root.iter().map(|entry| entry.label.as_str()).collect();
+    assert_eq!(
+        labels,
+        [
+            "tests in tests",
+            "test wrapper::only::works",
+            "tests in wrapper::only",
+            "all tests in lib app"
+        ]
+    );
+
+    let parent = fixture.runnables("src/tests/mod.rs", None).await;
+    let child = fixture.runnables(file, None).await;
+    let disabled = fixture.runnables("src/disabled.rs", None).await;
+    assert!(disabled.iter().all(|entry| entry.location.is_none()));
+    for (entries, path) in [(&parent, "tests"), (&child, "tests::parser")] {
+        let label = format!("tests in {path}");
+        let group = entries.iter().find(|entry| entry.label == label).unwrap();
+        let location = group.location.as_ref().unwrap();
+        assert_eq!(location.target_selection_range.start, Position::new(0, 0));
+        assert_eq!(
+            group.args.executable_args,
+            [format!("{path}::"), "--nocapture".to_owned()]
+        );
+    }
+    let declaration = &parent[0];
+    assert_eq!(declaration.label, "tests in tests::parser");
+    assert_eq!(
+        declaration.args.executable_args,
+        child[1].args.executable_args
+    );
+    assert_eq!(
+        child[0].args.executable_args,
+        ["tests::parser::empty", "--exact", "--nocapture"]
     );
     fixture.shutdown().await;
 }

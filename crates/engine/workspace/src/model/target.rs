@@ -1,5 +1,6 @@
 use std::path::PathBuf;
 
+use rg_cfg_eval::CfgOptions;
 use rg_std::{MemorySize, Shrink};
 use wincode::{SchemaRead, SchemaWrite};
 
@@ -10,6 +11,19 @@ pub struct CargoTarget {
     pub kind: TargetKind,
     pub src_path: PathBuf,
     pub required_features: Vec<String>,
+}
+
+impl CargoTarget {
+    /// Cargo needs the target's required features even when they aren't enabled
+    /// for the whole package. The caller chooses cfg(test) for each invocation.
+    pub fn runnable_cfg(package: &CfgOptions, required_features: &[String]) -> CfgOptions {
+        let mut cfg = package.clone();
+        cfg.remove_atom("test");
+        for feature in required_features {
+            cfg.insert_key_value("feature", feature);
+        }
+        cfg
+    }
 }
 
 /// Analysis-relevant target kinds.

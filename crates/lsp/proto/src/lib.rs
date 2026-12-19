@@ -42,7 +42,9 @@ pub use self::{
     folding::FoldingClientCapabilities,
     notifications::{ServiceLogLevel, ServiceNotification},
     query::{QueryError, QueryScope, QueryValue},
-    runnables::{CargoRunnable, CargoRunnableArgs, RUNNABLES_METHOD, RunnablesParams},
+    runnables::{
+        CargoRunnable, CargoRunnableArgs, RUNNABLES_METHOD, RunnableAction, RunnablesParams,
+    },
     saved_source::{CapturedSourceInput, SaveProposal, SavedProjectChanges},
     semantic_tokens::{SEMANTIC_TOKEN_MODIFIERS, SEMANTIC_TOKEN_TYPES, semantic_tokens_legend},
     service::{

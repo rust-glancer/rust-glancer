@@ -1,21 +1,7 @@
 import { spawn } from "node:child_process";
 import { createInterface } from "node:readline";
-import type { LocationLink } from "vscode-languageclient/node";
 
-export interface CargoRunnable {
-  label: string;
-  kind: "cargo";
-  location?: LocationLink;
-  args: {
-    workspaceRoot: string;
-    cwd: string;
-    cargoArgs: string[];
-    executableArgs: string[];
-    packageId: string;
-    targetName: string;
-    targetKind: string;
-  };
-}
+import type { CargoRunnable } from "./runnables";
 
 /** Cargo may also produce binaries needed by an integration test. Only accept the requested
  * package, target and profile, even if there was just one executable in the output. */

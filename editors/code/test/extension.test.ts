@@ -9,6 +9,7 @@ import { waitFor, withTimeout } from "./async";
 import { completeInEditor } from "./completion-scenario";
 import { debugTest } from "./debug-scenario";
 import { inspectDocumentation } from "./documentation-scenario";
+import { runTargets } from "./run-scenario";
 import {
   assertDefinition,
   clientState,
@@ -102,6 +103,10 @@ suite("Rust Glancer extension", () => {
     );
     await waitForReadyWorkspace("moderate_crate");
     await assertDefinition(moderate, "impl Display for |Note", "pub struct |Note");
+  });
+
+  test("runs Rust targets, repeats after edits and cancels a running example", async () => {
+    await runTargets(projects);
   });
 
   test("offers Debug on Rust tests and their module", async () => {

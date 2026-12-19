@@ -70,7 +70,7 @@ impl CrateData {
                 name: config.name(db)?,
                 kind: config.kind(db)?,
                 src_path: manifest.root.path(&db.interner())?,
-                required_features: Vec::new(),
+                required_features: config.required_features(db)?,
             };
             let roots = CrateDependencies::at(krate).roots(db)?;
             let mut state = collect_crate(
@@ -208,7 +208,7 @@ impl TargetCrateSources<'_> {
                 )
             }
         };
-        let manifest = TargetSources::discover_file(self.db, self.package, file, &context)?;
+        let manifest = TargetSources::discover_file(self.db, self.package, file, &context, None)?;
         self.acquire(&manifest)?;
         Ok(answer)
     }

@@ -2,13 +2,14 @@
 //! harness needs a name like `parser::tests::empty` relative to the crate root.
 
 use rg_cfg_eval::CfgEvaluator;
-use rg_ir_model::{CrateRef, FileId, Span};
-use rg_ir_view::{display::syntax::SyntaxRenderer, item::path::PathView};
+use rg_ir_model::{CrateRef, FileId, Path, Span};
+use rg_ir_view::{display::syntax::SyntaxRenderer, source::TestModules};
 use rg_syntax::{
     AstNode as _,
     ast::{self, HasAttrs as _, HasModuleItem, HasName as _},
 };
-use rg_text::identifier_text;
+use rg_text::Name;
+use rg_workspace::CargoTarget;
 
 use crate::{Analysis, Runnable, RunnableKind};
 
@@ -21,47 +22,49 @@ impl Analysis<'_> {
                 return Ok(Vec::new());
             };
             let package = &self.workspace.packages()[krate.package.0];
-            let Some(module) = self.view_db().file_module(krate, file)? else {
+            let sources = self.view_db().target_sources(krate)?;
+            let path = sources.tests.path(file);
+            let binary = target.kind.supports_cargo_run() && file == sources.root;
+            if path.is_none() && !binary {
                 return Ok(Vec::new());
-            };
-            let Some(segments) =
-                PathView::new(self.view_db(), package.edition).module_path_segments(module)?
-            else {
-                return Ok(Vec::new());
-            };
-            // libtest omits the crate name. Keep raw prefixes for keywords like r#type.
-            let renderer = SyntaxRenderer::new(package.edition);
-            let path = segments
-                .iter()
-                .map(|name| renderer.identifier(name).to_string())
-                .collect();
-
-            // Test functions and main can have opposite cfg(test) gates in the same file.
-            // Normal analysis often enables test for the whole package.
-            let mut options = package.cfg_options.clone();
-            options.remove_atom("test");
-            for feature in &target.required_features {
-                options.insert_key_value("feature", feature);
             }
+
+            // A binary can have a main and tests under opposite cfg(test) gates.
+            let options =
+                CargoTarget::runnable_cfg(&package.cfg_options, &target.required_features);
+            let source = self.source_syntax(krate, file)?;
+            let binary_cfg = CfgEvaluator::new(&options, false);
             let mut collector = RunnableCollector {
-                renderer,
-                test_cfg: CfgEvaluator::new(&options, true),
-                binary_cfg: CfgEvaluator::new(&options, false),
-                path,
+                renderer: SyntaxRenderer::new(package.edition),
+                tests: &sources.tests,
+                test_cfg: path.map(|_| CfgEvaluator::new(&options, true)),
+                binary_cfg,
+                path: path.unwrap_or_default().to_vec(),
                 entries: Vec::new(),
             };
-            let binary = target.kind.supports_cargo_run();
-            collector.collect(&self.source_syntax(krate, file)?, binary);
+            collector.collect(&source, binary && binary_cfg.is_module_enabled(&source));
+            // The file itself represents a module such as `tests::code_actions`.
+            // At the crate root the picker already offers the whole test target.
+            if !collector.path.is_empty() && collector.tests.is_group(&collector.path) {
+                collector.entries.push(Runnable {
+                    span: Span::from_text_range(source.syntax().text_range()),
+                    selection_span: Span::full_file(0),
+                    kind: RunnableKind::TestModule {
+                        path: collector.test_path(),
+                    },
+                });
+            }
             Ok(collector.entries)
         })
     }
 }
 
 struct RunnableCollector<'a> {
+    tests: &'a TestModules,
     renderer: SyntaxRenderer,
-    test_cfg: CfgEvaluator<'a>,
+    test_cfg: Option<CfgEvaluator<'a>>,
     binary_cfg: CfgEvaluator<'a>,
-    path: Vec<String>,
+    path: Vec<Name>,
     entries: Vec<Runnable>,
 }
 
@@ -70,19 +73,19 @@ impl RunnableCollector<'_> {
     fn collect(&mut self, parent: &impl HasModuleItem, binary: bool) {
         for item in parent.items() {
             let (name, kind) = match &item {
-                ast::Item::Module(module) if self.test_cfg.is_syntax_enabled(module) => {
-                    let (Some(name), Some(items)) = (module.name(), module.item_list()) else {
+                ast::Item::Module(module)
+                    if self
+                        .test_cfg
+                        .is_some_and(|cfg| cfg.is_module_enabled(module)) =>
+                {
+                    let Some(name) = module.name() else {
                         continue;
                     };
-                    self.path.push(
-                        self.renderer
-                            .identifier(identifier_text(&name.text()))
-                            .to_string(),
-                    );
-                    let before = self.entries.len();
-                    self.collect(&items, false);
-                    let has_tests = self.entries.len() > before;
-                    let path = has_tests.then(|| self.path.join("::"));
+                    self.path.push(Name::new(name.text()));
+                    if let Some(items) = module.item_list() {
+                        self.collect(&items, false);
+                    }
+                    let path = self.tests.is_group(&self.path).then(|| self.test_path());
                     self.path.pop();
                     let Some(path) = path else { continue };
                     (name, RunnableKind::TestModule { path })
@@ -119,34 +122,28 @@ impl RunnableCollector<'_> {
         {
             return Some(RunnableKind::Main);
         }
-        if !self.test_cfg.is_syntax_enabled(function) {
+        let cfg = self.test_cfg?;
+        if !cfg.is_syntax_enabled(function) {
             return None;
         }
 
-        // Match both #[test] and attributes like #[tokio::test], including cfg_attr.
-        let mut attrs = Vec::new();
-        for meta in function.attrs().filter_map(|attr| attr.meta()) {
-            CfgEvaluator::collect_active_metas(Some(self.test_cfg), meta, &mut attrs);
-        }
-        let is_test = attrs.iter().any(|meta| {
-            meta.path()
-                .and_then(|path| path.segment())
-                .and_then(|segment| segment.name_ref())
-                .is_some_and(|name| name.text() == "test")
-        });
-        if !is_test {
+        let attrs = cfg.active_metas(function.attrs());
+        if !attrs.iter().any(rg_parse::is_test_attribute) {
             return None;
         }
-        self.path.push(
-            self.renderer
-                .identifier(identifier_text(&name.text()))
-                .to_string(),
-        );
-        let path = self.path.join("::");
+        self.path.push(Name::new(name.text()));
+        let path = self.test_path();
         self.path.pop();
         let ignored = attrs
             .iter()
             .any(|meta| meta.simple_name().as_deref() == Some("ignore"));
         Some(RunnableKind::Test { path, ignored })
+    }
+
+    /// libtest omits the crate name. Keep raw prefixes for keywords like r#type.
+    fn test_path(&self) -> String {
+        self.renderer
+            .path(&Path::relative(self.path.clone()))
+            .to_string()
     }
 }

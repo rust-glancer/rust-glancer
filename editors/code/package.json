@@ -92,6 +92,21 @@
         "title": "Rust Glancer: Open Logs"
       },
       {
+        "command": "rust-glancer.run",
+        "title": "Rust Glancer: Run Target...",
+        "enablement": "editorLangId == rust && isWorkspaceTrusted"
+      },
+      {
+        "command": "rust-glancer.runAtCursor",
+        "title": "Rust Glancer: Run at Cursor",
+        "enablement": "editorLangId == rust && isWorkspaceTrusted"
+      },
+      {
+        "command": "rust-glancer.rerunLast",
+        "title": "Rust Glancer: Rerun Last",
+        "enablement": "isWorkspaceTrusted"
+      },
+      {
         "command": "rust-glancer.debug",
         "title": "Rust Glancer: Debug Target...",
         "enablement": "editorLangId == rust && isWorkspaceTrusted"
@@ -100,6 +115,11 @@
         "command": "rust-glancer.debugAtCursor",
         "title": "Rust Glancer: Debug at Cursor",
         "enablement": "editorLangId == rust && isWorkspaceTrusted"
+      },
+      {
+        "command": "rust-glancer.debugLast",
+        "title": "Rust Glancer: Debug Last",
+        "enablement": "isWorkspaceTrusted"
       }
     ],
     "configuration": {
@@ -319,6 +339,39 @@
             "type": "string"
           },
           "description": "Additional environment variables for Cargo diagnostics. Use this for compiler flags such as { \"RUSTFLAGS\": \"--cfg tokio_unstable\" }."
+        },
+        "rust-glancer.run.codeLens": {
+          "scope": "resource",
+          "type": "boolean",
+          "default": true,
+          "description": "Show Run actions above Rust entry points, tests and test modules."
+        },
+        "rust-glancer.run.cargoArgs": {
+          "scope": "resource",
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Extra Cargo arguments for Run, such as --release.",
+          "default": []
+        },
+        "rust-glancer.run.args": {
+          "scope": "resource",
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Extra program or test harness arguments for Run.",
+          "default": []
+        },
+        "rust-glancer.run.env": {
+          "scope": "resource",
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "Environment variables for Cargo and the program when using Run.",
+          "default": {}
         },
         "rust-glancer.debug.codeLens": {
           "scope": "resource",

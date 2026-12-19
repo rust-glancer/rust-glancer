@@ -385,6 +385,30 @@ impl<'a> CfgEvaluator<'a> {
         self.is_enabled(&CfgExpr::from_attrs(syntax))
     }
 
+    /// A module can also disable its contents with an inner `#![cfg(...)]`.
+    /// For a separate module file, check both its declaration and the file itself.
+    pub fn is_module_enabled(&self, syntax: &impl HasAttrs) -> bool {
+        self.active_metas(ast::attrs_including_inner(syntax))
+            .into_iter()
+            .all(|meta| {
+                let ast::Meta::CfgMeta(meta) = meta else {
+                    return true;
+                };
+                meta.cfg_predicate().is_none_or(|predicate| {
+                    self.is_predicate_enabled(&CfgPredicate::from_ast(predicate))
+                })
+            })
+    }
+
+    /// Expand cfg_attr on a declaration, including attributes inside a module.
+    pub fn active_metas(&self, attributes: impl Iterator<Item = ast::Attr>) -> Vec<ast::Meta> {
+        let mut attrs = Vec::new();
+        for meta in attributes.filter_map(|attr| attr.meta()) {
+            Self::collect_active_metas(Some(*self), meta, &mut attrs);
+        }
+        attrs
+    }
+
     /// Keeps an attr-bearing syntax node only when it is active for this target.
     pub fn enabled_syntax<T: HasAttrs>(&self, syntax: T) -> Option<T> {
         self.is_syntax_enabled(&syntax).then_some(syntax)

@@ -2,25 +2,41 @@
 
 VS Code client for `rust-glancer lsp`.
 
-## Debugging Rust
+## Running and debugging Rust
 
-Open a Rust file in a trusted Cargo workspace. Set a breakpoint in the gutter, then
-click **Debug** above `main`, a test, or a module containing tests. You can also use
-**Rust Glancer: Debug at Cursor** or choose **Rust Glancer** when VS Code asks
-which debugger to use for F5.
+Open a Rust file in a trusted Cargo workspace. Click **Run** or **Debug** above
+`main`, a test, or a module containing tests. For a module in a separate file,
+look for **Run Tests** and **Debug** above its declaration and at the top of the
+file. You can also use **Rust Glancer: Run at Cursor** or **Debug at Cursor**.
 
-**Rust Glancer: Debug Target...** lists tests in the current file, the whole test
+**Run Target...** and **Debug Target...** list tests in the current file, the whole test
 target, and binaries and examples in the package. This lets you start a binary
-while editing a library function. Rust Glancer saves the selected source file
-before building. Cargo builds in the workspace root. Tests start in the package
-directory. Build errors appear in **Output → Rust Glancer Debug**.
+while editing a library function. Rust Glancer saves pending Rust edits in the
+selected workspace folder before building.
+
+**Rerun Last** and **Debug Last** remember separate targets in the current window.
+After editing the implementation, you can repeat the test without switching back
+to its file. Rust Glancer looks up the target again and uses the current settings.
+
+**Run** uses Cargo in a VS Code task. You can type in the terminal or use
+**Tasks: Terminate Task** to stop it. Set `rust-glancer.run.cargoArgs`,
+`rust-glancer.run.args` and `rust-glancer.run.env` for Cargo flags, program or test
+arguments and environment variables. Set `rust-glancer.run.codeLens` to `false`
+to hide inline Run actions.
+
+### Debugger setup
+
+Set a breakpoint in the gutter, then click **Debug** or choose **Rust Glancer**
+when VS Code asks which debugger to use for F5. Cargo builds in the workspace
+root. Tests start in the package directory. Build errors appear in
+**Output → Rust Glancer Debug**.
 
 - Install CodeLLDB, the LLVM lldb-dap extension, or Microsoft's C/C++ extension.
   Alternatively, use a local `lldb-dap` on PATH or the one shipped with Xcode.
 - Set `rust-glancer.debug.adapter` to choose an adapter. With `auto`, a configured
   `rust-glancer.debug.lldbDapPath` takes priority, followed by the extensions in
   the order above and finally a local executable.
-- Set `rust-glancer.debug.codeLens` to `false` to hide inline actions.
+- Set `rust-glancer.debug.codeLens` to `false` to hide inline Debug actions.
 - Set `rust-glancer.debug.cargoArgs`, `rust-glancer.debug.args` and
   `rust-glancer.debug.env` for extra build flags, program arguments and environment
   variables. Each array entry is one argument, including spaces.

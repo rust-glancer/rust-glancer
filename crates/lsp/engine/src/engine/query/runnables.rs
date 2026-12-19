@@ -6,7 +6,8 @@ use std::path::Path;
 use gen_lsp_types::{LocationLink, Position};
 use rg_analysis::RunnableKind;
 use rg_lsp_proto::{
-    CargoRunnable, CargoRunnableArgs, DocumentSnapshot, path_for_editor, path_to_file_uri,
+    CargoRunnable, CargoRunnableArgs, DocumentSnapshot, RunnableAction, path_for_editor,
+    path_to_file_uri,
 };
 use rg_std::UniqueVec;
 use rg_workspace::{CargoMetadataConfig, CargoMetadataTarget, CargoTarget, Package, TargetKind};
@@ -152,27 +153,34 @@ impl CargoCommands<'_> {
         }
 
         let mut executable_args = Vec::new();
-        let label = match kind {
-            Some(RunnableKind::Main) => format!("run {} {}", target.kind, target.name),
+        let (action, label) = match kind {
+            Some(RunnableKind::Main) => (
+                RunnableAction::Binary,
+                format!("run {} {}", target.kind, target.name),
+            ),
             Some(RunnableKind::Test { path, ignored }) => {
                 let label = format!("test {path}");
                 executable_args.extend([path, "--exact".to_string()]);
                 if ignored {
                     executable_args.push("--ignored".to_string());
                 }
-                label
+                (RunnableAction::Test, label)
             }
             Some(RunnableKind::TestModule { path }) => {
                 executable_args.push(format!("{path}::"));
-                format!("tests in {path}")
+                (RunnableAction::TestModule, format!("tests in {path}"))
             }
-            None => format!("all tests in {} {}", target.kind, target.name),
+            None => (
+                RunnableAction::AllTests,
+                format!("all tests in {} {}", target.kind, target.name),
+            ),
         };
         if !run {
             executable_args.push("--nocapture".to_string());
         }
         Ok(CargoRunnable {
             label,
+            action,
             location,
             args: CargoRunnableArgs {
                 workspace_root: path_for_editor(self.workspace_root)?,

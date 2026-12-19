@@ -19,6 +19,8 @@ export async function debugTest(document: vscode.TextDocument): Promise<void> {
   const lenses = all.filter((lens) => lens.command?.command === EXTENSION_COMMANDS.debug);
   const names = lenses.map((lens) => document.getText(lens.range));
   assert.deepEqual(names.sort(), ["adds_numbers", "appends_character", "tests"]);
+  const runs = all.filter((lens) => lens.command?.command === EXTENSION_COMMANDS.run);
+  assert.deepEqual(runs.map((lens) => document.getText(lens.range)).sort(), names);
   const action = lenses.find((lens) => document.getText(lens.range) === "adds_numbers")?.command;
   assert.ok(action);
 
@@ -72,6 +74,15 @@ async function checkLaunchConfigurations(document: vscode.TextDocument, action: 
   // should receive the user's launch options and the newly built binary.
   const folder = vscode.workspace.getWorkspaceFolder(document.uri);
   assert.ok(folder);
+  const main = vscode.Uri.joinPath(folder.uri, "moderate_crate", "src", "main.rs");
+  await vscode.window.showTextDocument(main);
+  const repeated = await resolve(() =>
+    vscode.commands.executeCommand(EXTENSION_COMMANDS.debugLast),
+  );
+  assert.equal(repeated.program, test.program);
+  assert.deepEqual(repeated.args, test.args);
+
+  await vscode.window.showTextDocument(document);
   const target = vscode.Uri.joinPath(folder.uri, "moderate_crate", "target", "debug launch");
   const cli = await resolve(() =>
     vscode.debug.startDebugging(folder, {

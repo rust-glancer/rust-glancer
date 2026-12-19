@@ -7,6 +7,7 @@
 import { setTimeout as delay } from "node:timers/promises";
 import * as vscode from "vscode";
 import {
+  CancellationToken,
   ExecuteCommandRequest,
   LanguageClient,
   LSPErrorCodes,
@@ -17,8 +18,7 @@ import {
 
 import { RUNNABLES_REQUEST, SERVER_COMMANDS, SERVER_NOTIFICATIONS } from "../commands";
 import { ExtensionConfig } from "../config";
-import type { CargoRunnable } from "../features/debug-cargo";
-import { registerDebugLenses } from "../features/debug-target";
+import { type CargoRunnable, registerRunnableLenses } from "../features/runnables";
 import { hoverMiddleware } from "../features/hover-actions";
 import {
   ClientStatus,
@@ -106,7 +106,7 @@ export class LanguageClientSession implements vscode.Disposable {
     const refreshLenses = new vscode.EventEmitter<void>();
     this.clientState = vscode.Disposable.from(
       refreshLenses,
-      registerDebugLenses(this, refreshLenses, this.extensionLog),
+      registerRunnableLenses(this, refreshLenses, this.extensionLog),
       client.onDidChangeState((event) => {
         switch (event.newState) {
           case State.Starting:
@@ -151,7 +151,7 @@ export class LanguageClientSession implements vscode.Disposable {
 
   public async runnables(
     document: vscode.TextDocument,
-    token?: vscode.CancellationToken,
+    token: vscode.CancellationToken = CancellationToken.None,
   ): Promise<CargoRunnable[]> {
     const client = this.client;
     if (!client?.isRunning()) throw new Error("Rust Glancer is not running.");
@@ -163,7 +163,7 @@ export class LanguageClientSession implements vscode.Disposable {
     // announce itself again for every change, so VS Code may only ask once.
     const deadline = Date.now() + 10_000;
     let retryMs = 100;
-    while (client === this.client && client.isRunning() && !token?.isCancellationRequested) {
+    while (client === this.client && client.isRunning() && !token.isCancellationRequested) {
       try {
         return await client.sendRequest<CargoRunnable[]>(RUNNABLES_REQUEST, params, token);
       } catch (error) {
@@ -172,7 +172,7 @@ export class LanguageClientSession implements vscode.Disposable {
         }
         if (Date.now() >= deadline) {
           throw new Error(
-            "Rust Glancer is still indexing. Try debugging again when the workspace is ready.",
+            "Rust Glancer is still indexing. Try again when the workspace is ready.",
             { cause: error },
           );
         }

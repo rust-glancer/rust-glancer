@@ -10,7 +10,6 @@ import { EXTENSION_COMMANDS } from "../commands";
 import { DebugConfig, ExtensionConfig } from "../config";
 import type { LanguageClientSlot } from "../language-client/language-client-slot";
 import { buildEnv } from "../language-client/server";
-import { isRustFile } from "../utils/lsp-utils";
 import {
   DEBUG_TYPE,
   adapterOptions,
@@ -18,8 +17,14 @@ import {
   nativeAdapter,
   nativeEnvironment,
 } from "./debug-adapter";
-import { DebugBuild, type CargoRunnable } from "./debug-cargo";
-import { selectDebugTarget } from "./debug-target";
+import { DebugBuild } from "./debug-cargo";
+import {
+  type CargoRunnable,
+  type RunnableRequest,
+  checkWorkspaceTrust,
+  runnableId,
+  selectRunnable,
+} from "./runnables";
 
 const DEFAULT_NAME = "Debug Rust";
 
@@ -27,12 +32,19 @@ export function registerDebugging(slot: LanguageClientSlot): vscode.Disposable {
   const provider = new DebugConfigurationProvider(slot);
   return vscode.Disposable.from(
     provider,
-    vscode.commands.registerCommand(EXTENSION_COMMANDS.debug, (uri?: vscode.Uri, label?: string) =>
-      startDebugging({ uri, label }),
+    vscode.commands.registerCommand(
+      EXTENSION_COMMANDS.debug,
+      (uri?: vscode.Uri, runnable?: RunnableRequest["runnable"]) =>
+        startDebugging({ uri, runnable }),
     ),
     vscode.commands.registerCommand(EXTENSION_COMMANDS.debugAtCursor, () =>
       startDebugging({ atCursor: true }),
     ),
+    vscode.commands.registerCommand(EXTENSION_COMMANDS.debugLast, () => {
+      if (provider.last) return startDebugging(provider.last);
+      void vscode.window.showInformationMessage("No Rust target has been debugged yet.");
+      return false;
+    }),
     vscode.debug.registerDebugConfigurationProvider(DEBUG_TYPE, provider),
     vscode.debug.registerDebugAdapterDescriptorFactory(DEBUG_TYPE, {
       createDebugAdapterDescriptor: nativeAdapter,
@@ -40,7 +52,7 @@ export function registerDebugging(slot: LanguageClientSlot): vscode.Disposable {
   );
 }
 
-function startDebugging(options: { uri?: vscode.Uri; label?: string; atCursor?: boolean }) {
+function startDebugging(options: RunnableRequest) {
   const resource = options.uri ?? vscode.window.activeTextEditor?.document.uri;
   if (!resource || resource.scheme !== "file") {
     void vscode.window.showWarningMessage("Open a Rust file to choose a debug target.");
@@ -49,14 +61,15 @@ function startDebugging(options: { uri?: vscode.Uri; label?: string; atCursor?: 
   return vscode.debug.startDebugging(vscode.workspace.getWorkspaceFolder(resource), {
     type: DEBUG_TYPE,
     request: "launch",
-    name: options.label ?? DEFAULT_NAME,
+    name: DEFAULT_NAME,
     sourceFile: resource.fsPath,
-    runnable: options.label,
+    runnable: options.runnable,
     atCursor: options.atCursor ?? false,
   });
 }
 
 class DebugConfigurationProvider implements vscode.DebugConfigurationProvider, vscode.Disposable {
+  public last?: RunnableRequest;
   private readonly output = vscode.window.createOutputChannel("Rust Glancer Debug");
   private readonly launches = new Set<AbortController>();
 
@@ -72,18 +85,6 @@ class DebugConfigurationProvider implements vscode.DebugConfigurationProvider, v
     config: vscode.DebugConfiguration,
     token?: vscode.CancellationToken,
   ): Promise<vscode.DebugConfiguration | undefined> {
-    if (!vscode.workspace.isTrusted) {
-      void vscode.window.showErrorMessage("Trust this workspace before debugging Rust.");
-      return undefined;
-    }
-
-    // An explicit executable or PID already identifies the program. Keep our
-    // debug type so VS Code starts the local lldb-dap without consulting Cargo.
-    if (config.request === "attach" || config.program) {
-      const { env } = config;
-      return { ...config, env: env && !Array.isArray(env) ? nativeEnvironment(env) : env };
-    }
-
     // Each launch can be cancelled independently, either by VS Code here
     // or by the user cancelling the Cargo progress notification below.
     if (token?.isCancellationRequested) return undefined;
@@ -91,6 +92,14 @@ class DebugConfigurationProvider implements vscode.DebugConfigurationProvider, v
     this.launches.add(controller);
     const cancel = token?.onCancellationRequested(() => controller.abort());
     try {
+      checkWorkspaceTrust();
+      // An explicit executable or PID already identifies the program. Keep our
+      // debug type so VS Code starts the local lldb-dap without consulting Cargo.
+      if (config.request === "attach" || config.program) {
+        const { env } = config;
+        return { ...config, env: env && !Array.isArray(env) ? nativeEnvironment(env) : env };
+      }
+
       return await this.resolveLaunch(folder, config, controller, token);
     } catch (error) {
       if (controller.signal.aborted || error instanceof vscode.CancellationError) return undefined;
@@ -118,21 +127,12 @@ class DebugConfigurationProvider implements vscode.DebugConfigurationProvider, v
 
     const editor = vscode.window.activeTextEditor;
     const expand = (value: string) => expandBuildValue(value, folder, editor);
-    let document = editor?.document;
-    if (sourceFile) {
-      const file = path.resolve(folder?.uri.fsPath ?? "", expand(sourceFile));
-      document = await vscode.workspace.openTextDocument(file);
-    }
-    if (!document || !isRustFile(document)) throw new Error("Open a Rust file to debug.");
-
-    const session = this.slot.current();
-    if (!session?.isRunning()) throw new Error("Start the Rust Glancer server before debugging.");
-    if (document.isDirty && !(await document.save())) return undefined;
-
-    // A saved configuration can point at a different file than the active editor.
-    const cursor = atCursor && editor?.document === document ? editor.selection.active : undefined;
-    const target = await selectDebugTarget(session, document, runnable, cursor, token);
-    if (!target || controller.signal.aborted) return undefined;
+    const uri = sourceFile
+      ? vscode.Uri.file(path.resolve(folder?.uri.fsPath ?? "", expand(sourceFile)))
+      : undefined;
+    const selection = await selectRunnable(this.slot, "Debug", { uri, runnable, atCursor }, token);
+    if (!selection || controller.signal.aborted) return undefined;
+    const { document, target } = selection;
 
     const settings = DebugConfig.read(document, { cargoArgs, args, env });
     const type = adapterType(settings);
@@ -143,6 +143,8 @@ class DebugConfigurationProvider implements vscode.DebugConfigurationProvider, v
     const program = await this.build(target, settings.cargoArgs.map(expand), cargoEnv, controller);
     const options = await adapterOptions(type, environment, target.args.workspaceRoot, cargoEnv);
     if (controller.signal.aborted) return undefined;
+
+    this.last = { uri: document.uri, runnable: runnableId(target) };
 
     // A user can override adapter defaults, but the selected Cargo executable
     // and its test filter always belong to this launch.

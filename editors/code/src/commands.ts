@@ -5,8 +5,12 @@
  * links, tests, and LSP execute-command calls from drifting apart.
  */
 export const EXTENSION_COMMANDS = {
+  run: "rust-glancer.run",
+  runAtCursor: "rust-glancer.runAtCursor",
+  rerunLast: "rust-glancer.rerunLast",
   debug: "rust-glancer.debug",
   debugAtCursor: "rust-glancer.debugAtCursor",
+  debugLast: "rust-glancer.debugLast",
   showServerActions: "rust-glancer.showServerActions",
   startServer: "rust-glancer.startServer",
   restartServer: "rust-glancer.restartServer",

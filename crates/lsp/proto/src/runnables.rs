@@ -19,9 +19,20 @@ pub struct RunnablesParams {
 #[serde(tag = "kind", rename = "cargo")]
 pub struct CargoRunnable {
     pub label: String,
+    pub action: RunnableAction,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub location: Option<LocationLink>,
     pub args: CargoRunnableArgs,
+}
+
+/// The action to present in an editor, independent of the Cargo target kind (lib, bin, etc.).
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum RunnableAction {
+    Binary,
+    Test,
+    TestModule,
+    AllTests,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

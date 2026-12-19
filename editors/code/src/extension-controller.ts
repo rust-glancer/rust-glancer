@@ -8,6 +8,7 @@ import * as vscode from "vscode";
 
 import { EXTENSION_COMMANDS } from "./commands";
 import { registerDebugging } from "./features/debug";
+import { registerRunning } from "./features/run";
 import { LanguageClientSlot } from "./language-client/language-client-slot";
 import type { LanguageClientSessionSnapshot } from "./language-client/language-client-session";
 import { isRustFile } from "./utils/lsp-utils";
@@ -33,6 +34,7 @@ export class ExtensionController implements vscode.Disposable {
     this.clientSlot = new LanguageClientSlot(extensionLog, serverOutput, status, extensionUri);
     this.workspaceListeners = vscode.Disposable.from(
       registerDebugging(this.clientSlot),
+      registerRunning(this.clientSlot),
       vscode.window.onDidChangeActiveTextEditor((editor) => {
         void this.activateForEditor(editor);
       }),

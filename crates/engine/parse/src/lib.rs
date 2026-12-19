@@ -13,7 +13,10 @@ mod source_reader;
 mod text_range_map;
 
 pub use self::{
-    file::{is_documentation_token, lexical_token_kind_at, parse_source_file, syntax_edition},
+    file::{
+        is_documentation_token, is_test_attribute, lexical_token_kind_at, parse_source_file,
+        syntax_edition,
+    },
     fs::resolve_path_literal,
     line_index::{LineColumnSpan, LineEndings, LineIndex, Position},
     module::{
