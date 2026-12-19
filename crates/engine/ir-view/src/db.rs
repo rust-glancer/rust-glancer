@@ -183,17 +183,6 @@ impl<'db> IndexedViewDb<'db> {
             .context("assemble visible semantic item indexes")
     }
 
-    /// A target root or out-of-line module owns the file containing its definition.
-    pub fn file_module(
-        &self,
-        crate_ref: CrateRef,
-        file: FileId,
-    ) -> anyhow::Result<Option<ModuleRef>> {
-        self.def_map
-            .module_for_inline_path(crate_ref, file, &[] as &[String])
-            .context("read module for file")
-    }
-
     /// Returns the edition whose syntax rules apply at a crate_ref use site.
     pub fn crate_edition(&self, crate_ref: CrateRef) -> anyhow::Result<RustEdition> {
         Ok(PackageInput::at(crate_ref.package).edition(self.queries)?)

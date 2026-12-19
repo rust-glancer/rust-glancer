@@ -342,9 +342,7 @@ impl<'a, 'db> SourceDocumentationQuery<'a, 'db> {
             // File-level inner docs use the file's module directly. Item docs use the declaration
             // at the documented header's range to choose the scope for links.
             let owner = if is_file {
-                self.0
-                    .view_db()
-                    .file_module(crate_ref, file)
+                view.file_module(crate_ref, file)
                     .context("find documented file module")?
                     .map(DeclarationRef::Module)
             } else {

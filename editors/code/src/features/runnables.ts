@@ -29,7 +29,7 @@ export interface CargoRunnable {
 
 // The same source file can belong to several Cargo targets. Remember which
 // one was chosen, but always ask the server for fresh arguments before launch.
-interface RunnableId {
+export interface RunnableId {
   label: string;
   packageId: string;
   targetKind: string;
@@ -146,6 +146,21 @@ export async function selectRunnable(
   const session = slot.current();
   if (!session?.isRunning()) throw new Error("Start the Rust Glancer server first.");
 
+  // Browse unsaved code first. Cancelling the picker must leave every editor untouched.
+  let selected = request.runnable;
+  if (selected === undefined) {
+    const cursor =
+      request.atCursor && editor?.document === document ? editor.selection.active : undefined;
+    const entries = await session.runnables(document, token);
+    if (token?.isCancellationRequested) return undefined;
+    if (entries.length === 0) throw new Error("No Cargo targets found for this file.");
+
+    const atCursor = cursor && targetAtCursor(entries, cursor);
+    const choice = atCursor ?? (await pickRunnable(entries, action, token));
+    if (!choice || token?.isCancellationRequested) return undefined;
+    selected = runnableId(choice);
+  }
+
   // A test can live in a different file from the implementation just edited.
   const folder = vscode.workspace.getWorkspaceFolder(document.uri);
   for (const file of vscode.workspace.textDocuments) {
@@ -156,36 +171,32 @@ export async function selectRunnable(
     if (token?.isCancellationRequested || !(await file.save())) return undefined;
   }
 
+  // A save can change test attributes or module membership. Resolve the same
+  // target again, even if the cursor now points at a different test.
   const entries = await session.runnables(document, token);
   if (token?.isCancellationRequested) return undefined;
 
   // launch.json uses a label. Inline actions and repeats also identify the Cargo target.
-  // Never fall back to the cursor when the original test has disappeared.
-  const saved = request.runnable;
-  if (saved !== undefined) {
-    const label = typeof saved === "string" ? saved : saved.label;
-    const target = entries.find((entry) => {
-      if (entry.label !== label) return false;
-      if (typeof saved === "string") return true;
-      const { packageId, targetKind, targetName } = entry.args;
-      return (
-        packageId === saved.packageId &&
-        targetName === saved.targetName &&
-        targetKind === saved.targetKind
-      );
-    });
-    if (!target) throw new Error(`Cargo target "${label}" is no longer available in this file.`);
-    return { document, target };
-  }
+  const label = typeof selected === "string" ? selected : selected.label;
+  const target = entries.find((entry) => {
+    if (entry.label !== label) return false;
+    if (typeof selected === "string") return true;
+    const { packageId, targetKind, targetName } = entry.args;
+    return (
+      packageId === selected.packageId &&
+      targetName === selected.targetName &&
+      targetKind === selected.targetKind
+    );
+  });
+  if (!target) throw new Error(`Cargo target "${label}" is no longer available in this file.`);
+  return { document, target };
+}
 
-  if (entries.length === 0) throw new Error("No Cargo targets found for this file.");
-
-  // Inside a test, the file and several nested modules can also contain the cursor.
-  if (request.atCursor && editor?.document === document) {
-    const target = targetAtCursor(entries, editor.selection.active);
-    if (target) return { document, target };
-  }
-
+async function pickRunnable(
+  entries: CargoRunnable[],
+  action: "Run" | "Debug",
+  token?: vscode.CancellationToken,
+): Promise<CargoRunnable | undefined> {
   const items = entries.map((entry) => ({
     label: entry.label,
     description: `cargo ${entry.args.cargoArgs.join(" ")}`,
@@ -200,9 +211,10 @@ export async function selectRunnable(
     },
     token,
   );
-  return choice && { document, target: choice.entry };
+  return choice?.entry;
 }
 
+// Inside a test, the file and several nested modules can also contain the cursor.
 function targetAtCursor(
   entries: CargoRunnable[],
   cursor: vscode.Position,

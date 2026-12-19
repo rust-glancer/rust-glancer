@@ -13,7 +13,7 @@ use rg_ir_model::{
     StaticRef, TraitDefRef, TypeAliasRef, TypeDefRef,
 };
 use rg_semantic_ir::{EnumVariantData, ItemStoreQuery};
-use rg_text::{Name, RustEdition};
+use rg_text::RustEdition;
 
 use crate::{IndexedViewDb, display::syntax::SyntaxRenderer};
 
@@ -44,27 +44,6 @@ impl<'a, 'db> PathView<'a, 'db> {
             .def_map
             .crate_metadata(crate_ref)
             .context("load crate data for module path")?;
-        let Some(names) = self.module_path_segments(module_ref)? else {
-            return Ok(None);
-        };
-        let package_name;
-        let root_name = match crate_data {
-            Some(crate_data) => crate_data.name(),
-            None => {
-                package_name = self.db.package_name(crate_ref.package)?;
-                &package_name
-            }
-        };
-        let mut path = self.syntax.identifier(root_name).to_string();
-        for name in &names {
-            write!(path, "::{}", self.syntax.identifier(name))
-                .expect("string writes should not fail");
-        }
-        Ok(Some(path))
-    }
-
-    /// Names from the crate root to this module, excluding the crate name.
-    pub fn module_path_segments(&self, module_ref: ModuleRef) -> anyhow::Result<Option<Vec<Name>>> {
         let mut names = Vec::new();
         let mut current = module_ref.module;
 
@@ -88,8 +67,20 @@ impl<'a, 'db> PathView<'a, 'db> {
             current = parent;
         }
 
-        names.reverse();
-        Ok(Some(names))
+        let package_name;
+        let root_name = match crate_data {
+            Some(crate_data) => crate_data.name(),
+            None => {
+                package_name = self.db.package_name(crate_ref.package)?;
+                &package_name
+            }
+        };
+        let mut path = self.syntax.identifier(root_name).to_string();
+        for name in names.iter().rev() {
+            write!(path, "::{}", self.syntax.identifier(name))
+                .expect("string writes should not fail");
+        }
+        Ok(Some(path))
     }
 
     /// Return the full path for a type definition.

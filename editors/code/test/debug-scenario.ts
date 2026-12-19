@@ -26,15 +26,14 @@ export async function debugTest(document: vscode.TextDocument): Promise<void> {
 
   if (process.env.RUST_GLANCER_TEST_DEBUG) {
     await checkDebugSession(document, action);
-  } else {
-    await checkLaunchConfigurations(document, action);
   }
+  await checkLaunchConfigurations(document, action);
 }
 
 // CI usually cannot trace child processes. Stop just before VS Code starts the
 // adapter and run the exact executable it would have launched.
 async function checkLaunchConfigurations(document: vscode.TextDocument, action: vscode.Command) {
-  async function resolve(start: () => Thenable<unknown>): Promise<vscode.DebugConfiguration> {
+  async function interceptLaunch(start: () => Thenable<unknown>) {
     let launch: vscode.DebugConfiguration | undefined;
     const intercept = vscode.debug.registerDebugConfigurationProvider("rust-glancer", {
       resolveDebugConfigurationWithSubstitutedVariables(_, config) {
@@ -44,16 +43,16 @@ async function checkLaunchConfigurations(document: vscode.TextDocument, action: 
     });
     try {
       await withTimeout(start(), "resolve debug configuration", 20_000);
-      assert.ok(launch, "VS Code should receive a resolved launch");
       return launch;
     } finally {
       intercept.dispose();
     }
   }
 
-  const test = await resolve(() =>
+  const test = await interceptLaunch(() =>
     vscode.commands.executeCommand(action.command, ...(action.arguments ?? [])),
   );
+  assert.ok(test);
   const { stdout } = await promisify(execFile)(test.program, test.args, {
     cwd: test.cwd,
     timeout: 10_000,
@@ -65,26 +64,18 @@ async function checkLaunchConfigurations(document: vscode.TextDocument, action: 
   const editor = await vscode.window.showTextDocument(document);
   const cursor = document.positionAt(document.getText().indexOf("fn adds_numbers"));
   editor.selection = new vscode.Selection(cursor, cursor);
-  const atCursor = await resolve(() =>
+  const atCursor = await interceptLaunch(() =>
     vscode.commands.executeCommand(EXTENSION_COMMANDS.debugAtCursor),
   );
+  assert.ok(atCursor);
   assert.deepEqual(atCursor.args, test.args);
 
   // A saved configuration may point into another Cargo workspace. VS Code
   // should receive the user's launch options and the newly built binary.
   const folder = vscode.workspace.getWorkspaceFolder(document.uri);
   assert.ok(folder);
-  const main = vscode.Uri.joinPath(folder.uri, "moderate_crate", "src", "main.rs");
-  await vscode.window.showTextDocument(main);
-  const repeated = await resolve(() =>
-    vscode.commands.executeCommand(EXTENSION_COMMANDS.debugLast),
-  );
-  assert.equal(repeated.program, test.program);
-  assert.deepEqual(repeated.args, test.args);
-
-  await vscode.window.showTextDocument(document);
   const target = vscode.Uri.joinPath(folder.uri, "moderate_crate", "target", "debug launch");
-  const cli = await resolve(() =>
+  const cli = await interceptLaunch(() =>
     vscode.debug.startDebugging(folder, {
       name: "Debug the CLI",
       type: "rust-glancer",
@@ -97,6 +88,7 @@ async function checkLaunchConfigurations(document: vscode.TextDocument, action: 
       cwd: "${workspaceFolder}",
     }),
   );
+  assert.ok(cli);
   assert.equal(cli.name, "Debug the CLI");
   assert.equal(cli.cwd, folder.uri.fsPath);
   assert.ok(cli.program.startsWith(target.fsPath), cli.program);
@@ -106,6 +98,21 @@ async function checkLaunchConfigurations(document: vscode.TextDocument, action: 
     timeout: 10_000,
   });
   assert.match(binary.stdout, /note=#1: one two/);
+
+  // All intercepted launches were cancelled, including the CLI in a different crate.
+  // Only the optional real debugger session should have set Debug Last.
+  const main = vscode.Uri.joinPath(folder.uri, "moderate_crate", "src", "main.rs");
+  await vscode.window.showTextDocument(main);
+  const repeated = await interceptLaunch(() =>
+    vscode.commands.executeCommand(EXTENSION_COMMANDS.debugLast),
+  );
+  if (process.env.RUST_GLANCER_TEST_DEBUG) {
+    assert.ok(repeated);
+    assert.equal(repeated.program, test.program);
+    assert.deepEqual(repeated.args, test.args);
+  } else {
+    assert.equal(repeated, undefined);
+  }
 }
 
 async function checkDebugSession(document: vscode.TextDocument, action: vscode.Command) {

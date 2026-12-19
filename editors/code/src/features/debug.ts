@@ -20,6 +20,7 @@ import {
 import { DebugBuild } from "./debug-cargo";
 import {
   type CargoRunnable,
+  type RunnableId,
   type RunnableRequest,
   checkWorkspaceTrust,
   runnableId,
@@ -28,10 +29,21 @@ import {
 
 const DEFAULT_NAME = "Debug Rust";
 
+interface DebugTarget {
+  sourceFile: string;
+  runnable: RunnableId;
+}
+
 export function registerDebugging(slot: LanguageClientSlot): vscode.Disposable {
   const provider = new DebugConfigurationProvider(slot);
+  let last: DebugTarget | undefined;
   return vscode.Disposable.from(
     provider,
+    // A later provider can still cancel a resolved launch. Only remember the
+    // target carried by the session VS Code actually started.
+    vscode.debug.onDidStartDebugSession(({ configuration }) => {
+      if (configuration.__rustGlancerTarget) last = configuration.__rustGlancerTarget;
+    }),
     vscode.commands.registerCommand(
       EXTENSION_COMMANDS.debug,
       (uri?: vscode.Uri, runnable?: RunnableRequest["runnable"]) =>
@@ -41,7 +53,8 @@ export function registerDebugging(slot: LanguageClientSlot): vscode.Disposable {
       startDebugging({ atCursor: true }),
     ),
     vscode.commands.registerCommand(EXTENSION_COMMANDS.debugLast, () => {
-      if (provider.last) return startDebugging(provider.last);
+      if (last)
+        return startDebugging({ uri: vscode.Uri.file(last.sourceFile), runnable: last.runnable });
       void vscode.window.showInformationMessage("No Rust target has been debugged yet.");
       return false;
     }),
@@ -58,18 +71,23 @@ function startDebugging(options: RunnableRequest) {
     void vscode.window.showWarningMessage("Open a Rust file to choose a debug target.");
     return false;
   }
-  return vscode.debug.startDebugging(vscode.workspace.getWorkspaceFolder(resource), {
-    type: DEBUG_TYPE,
-    request: "launch",
-    name: DEFAULT_NAME,
-    sourceFile: resource.fsPath,
-    runnable: options.runnable,
-    atCursor: options.atCursor ?? false,
-  });
+  // VS Code can save editors before it asks our provider to show the picker.
+  // We save the selected folder's Rust files once the user chooses a target.
+  return vscode.debug.startDebugging(
+    vscode.workspace.getWorkspaceFolder(resource),
+    {
+      type: DEBUG_TYPE,
+      request: "launch",
+      name: DEFAULT_NAME,
+      sourceFile: resource.fsPath,
+      runnable: options.runnable,
+      atCursor: options.atCursor ?? false,
+    },
+    { suppressSaveBeforeStart: true },
+  );
 }
 
 class DebugConfigurationProvider implements vscode.DebugConfigurationProvider, vscode.Disposable {
-  public last?: RunnableRequest;
   private readonly output = vscode.window.createOutputChannel("Rust Glancer Debug");
   private readonly launches = new Set<AbortController>();
 
@@ -144,8 +162,6 @@ class DebugConfigurationProvider implements vscode.DebugConfigurationProvider, v
     const options = await adapterOptions(type, environment, target.args.workspaceRoot, cargoEnv);
     if (controller.signal.aborted) return undefined;
 
-    this.last = { uri: document.uri, runnable: runnableId(target) };
-
     // A user can override adapter defaults, but the selected Cargo executable
     // and its test filter always belong to this launch.
     return {
@@ -157,6 +173,10 @@ class DebugConfigurationProvider implements vscode.DebugConfigurationProvider, v
       request: "launch",
       program,
       args: [...target.args.executableArgs, ...settings.args],
+      __rustGlancerTarget: {
+        sourceFile: document.fileName,
+        runnable: runnableId(target),
+      } satisfies DebugTarget,
     };
   }
 

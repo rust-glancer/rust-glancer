@@ -7,6 +7,7 @@ import * as vscode from "vscode";
 import { EXTENSION_COMMANDS } from "../src/commands";
 import { withTimeout, waitFor } from "./async";
 import { waitForReadyWorkspace } from "./extension-harness";
+import { RendererEditor } from "./renderer-editor";
 
 // The files written by the program tell us exactly which tests ran and which
 // version of the implementation Cargo used. Keep all edits in a throwaway crate.
@@ -61,8 +62,25 @@ fn sibling() { write("sibling", super::value()).unwrap(); }
     const editor = await vscode.window.showTextDocument(vscode.Uri.file(tests));
     await waitForReadyWorkspace(path.basename(root));
     const test = editor.document.positionAt(editor.document.getText().indexOf("fn selected"));
+    // A save participant can change how the test must be run. Only a refreshed
+    // command includes --ignored and writes the file we check below.
+    assert.ok(
+      await editor.edit((edit) => edit.insert(editor.document.lineAt(0).range.end, " // edited")),
+    );
     editor.selection = new vscode.Selection(test, test);
-    await runTask({ command: EXTENSION_COMMANDS.runAtCursor, title: "Run at Cursor" });
+    const onSave = vscode.workspace.onWillSaveTextDocument((event) => {
+      if (event.document === editor.document) {
+        event.waitUntil(
+          Promise.resolve([vscode.TextEdit.insert(test.translate(-1), "#[ignore] ")]),
+        );
+      }
+    });
+    try {
+      await runTask({ command: EXTENSION_COMMANDS.runAtCursor, title: "Run at Cursor" });
+    } finally {
+      onSave.dispose();
+    }
+    assert.match(await readFile(tests, "utf8"), /#\[ignore\]/);
     assert.equal(await readFile(path.join(root, "selected"), "utf8"), "first");
     assert.ok(!existsSync(path.join(root, "sibling")));
 
@@ -73,6 +91,21 @@ fn sibling() { write("sibling", super::value()).unwrap(); }
       implementation.document.positionAt(offset + 5),
     );
     assert.ok(await implementation.edit((edit) => edit.replace(range, "edited")));
+    // Browsing targets in tests.rs must not save the implementation in main.rs.
+    const renderer = await RendererEditor.connect();
+    try {
+      for (const command of [EXTENSION_COMMANDS.run, EXTENSION_COMMANDS.debug]) {
+        const pending = vscode.commands.executeCommand(command, vscode.Uri.file(tests));
+        await renderer.waitForQuickPick("test tests::selected");
+        await vscode.commands.executeCommand("workbench.action.closeQuickOpen");
+        assert.equal(await withTimeout(pending, command), false);
+        assert.ok(implementation.document.isDirty, command);
+        assert.match(await readFile(main, "utf8"), /"first"/);
+      }
+    } finally {
+      renderer.dispose();
+    }
+
     await runTask({ command: EXTENSION_COMMANDS.rerunLast, title: "Rerun Last" });
     assert.equal(await readFile(path.join(root, "selected"), "utf8"), "edited");
 
