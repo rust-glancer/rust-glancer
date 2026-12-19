@@ -70,6 +70,7 @@ impl CrateData {
                 name: config.name(db)?,
                 kind: config.kind(db)?,
                 src_path: manifest.root.path(&db.interner())?,
+                required_features: Vec::new(),
             };
             let roots = CrateDependencies::at(krate).roots(db)?;
             let mut state = collect_crate(

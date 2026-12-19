@@ -2,8 +2,8 @@
  * Reads and normalizes user-facing VS Code settings into runtime configuration.
  *
  * The rest of the extension should consume these typed values instead of repeatedly touching
- * `workspace.getConfiguration`. The values are window-level because one LSP server initializes all
- * project engines in the current VS Code window.
+ * `workspace.getConfiguration`. One LSP server initializes all projects in the window, while
+ * debug settings can be specific to the folder where the user starts a session.
  */
 import * as vscode from "vscode";
 
@@ -56,6 +56,46 @@ export interface DiagnosticsConfig {
   readonly command: string;
   readonly cargoArguments: string[];
   readonly extraEnv: Record<string, string>;
+}
+
+export interface DebugConfig {
+  readonly codeLens: boolean;
+  readonly adapter: string;
+  readonly lldbDapPath: string | undefined;
+  readonly cargoArgs: string[];
+  readonly args: string[];
+  readonly env: Record<string, string>;
+}
+
+// launch.json is editable JSON. Validate these fields just like workspace settings.
+interface DebugOverrides {
+  cargoArgs?: unknown;
+  args?: unknown;
+  env?: unknown;
+}
+
+export namespace DebugConfig {
+  /** Launch arguments replace the folder defaults. Environment entries override individual keys. */
+  export function read(
+    scope?: vscode.ConfigurationScope,
+    launch: DebugOverrides = {},
+  ): DebugConfig {
+    const config = vscode.workspace.getConfiguration("rust-glancer.debug", scope);
+    const cargoArgs = Array.isArray(launch.cargoArgs)
+      ? launch.cargoArgs
+      : readUnknownArray(config, "cargoArgs");
+    const args = Array.isArray(launch.args) ? launch.args : readUnknownArray(config, "args");
+    const env = isRecord(launch.env) ? normalizeStringRecord(launch.env) : {};
+
+    return {
+      codeLens: readBoolean(config, "codeLens", true),
+      adapter: readString(config, "adapter", "auto"),
+      lldbDapPath: normalizeOptionalString(readStringOrNull(config, "lldbDapPath", null)),
+      cargoArgs: normalizeStringArray(cargoArgs),
+      args: normalizeStringArray(args),
+      env: { ...normalizeStringRecord(readUnknownRecord(config, "env")), ...env },
+    };
+  }
 }
 
 export namespace ExtensionConfig {

@@ -13,12 +13,14 @@
     "vscode": "^1.119.0"
   },
   "categories": [
-    "Programming Languages"
+    "Programming Languages",
+    "Debuggers"
   ],
   "icon": "images/icon.png",
   "main": "./dist/extension.js",
   "activationEvents": [
-    "workspaceContains:Cargo.toml"
+    "workspaceContains:Cargo.toml",
+    "onDebugResolve:rust-glancer"
   ],
   "contributes": {
     "semanticTokenTypes": [
@@ -88,6 +90,16 @@
       {
         "command": "rust-glancer.openLogs",
         "title": "Rust Glancer: Open Logs"
+      },
+      {
+        "command": "rust-glancer.debug",
+        "title": "Rust Glancer: Debug Target...",
+        "enablement": "editorLangId == rust && isWorkspaceTrusted"
+      },
+      {
+        "command": "rust-glancer.debugAtCursor",
+        "title": "Rust Glancer: Debug at Cursor",
+        "enablement": "editorLangId == rust && isWorkspaceTrusted"
       }
     ],
     "configuration": {
@@ -307,9 +319,146 @@
             "type": "string"
           },
           "description": "Additional environment variables for Cargo diagnostics. Use this for compiler flags such as { \"RUSTFLAGS\": \"--cfg tokio_unstable\" }."
+        },
+        "rust-glancer.debug.codeLens": {
+          "scope": "resource",
+          "type": "boolean",
+          "default": true,
+          "description": "Show Debug actions above Rust entry points, tests and test modules."
+        },
+        "rust-glancer.debug.adapter": {
+          "scope": "resource",
+          "type": "string",
+          "enum": [
+            "auto",
+            "lldb",
+            "lldb-dap",
+            "cppdbg",
+            "native"
+          ],
+          "default": "auto",
+          "description": "Choose CodeLLDB, the LLVM lldb-dap extension, C/C++, or a local lldb-dap executable (native). Auto prefers a configured executable, then installed extensions, then local LLDB."
+        },
+        "rust-glancer.debug.lldbDapPath": {
+          "scope": "resource",
+          "type": "string",
+          "default": "",
+          "description": "Path to the local lldb-dap executable. Leave empty to search PATH and Xcode."
+        },
+        "rust-glancer.debug.cargoArgs": {
+          "scope": "resource",
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Extra Cargo build arguments, such as --release.",
+          "default": []
+        },
+        "rust-glancer.debug.args": {
+          "scope": "resource",
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Extra program or test harness arguments.",
+          "default": []
+        },
+        "rust-glancer.debug.env": {
+          "scope": "resource",
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "Environment variables for Cargo and the program.",
+          "default": {}
         }
       }
-    }
+    },
+    "breakpoints": [
+      {
+        "language": "rust"
+      }
+    ],
+    "debuggers": [
+      {
+        "type": "rust-glancer",
+        "label": "Rust Glancer",
+        "languages": [
+          "rust"
+        ],
+        "configurationAttributes": {
+          "launch": {
+            "properties": {
+              "sourceFile": {
+                "type": "string",
+                "description": "Rust source path relative to the workspace folder or absolute. Defaults to the active editor."
+              },
+              "runnable": {
+                "type": "string",
+                "description": "Exact label from Debug Target, e.g. test tests::adds_numbers or run bin example."
+              },
+              "atCursor": {
+                "type": "boolean",
+                "default": true,
+                "description": "Prefer the test or main function at the cursor when no label is given."
+              },
+              "cargoArgs": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "Extra Cargo build arguments, such as --release."
+              },
+              "args": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "Extra program or test harness arguments."
+              },
+              "env": {
+                "type": "object",
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "description": "Environment variables for Cargo and the program."
+              },
+              "cwd": {
+                "type": "string",
+                "description": "Working directory for the program."
+              },
+              "program": {
+                "type": "string",
+                "description": "Launch an existing executable with local lldb-dap. Skips Cargo."
+              }
+            }
+          },
+          "attach": {
+            "required": [
+              "pid"
+            ],
+            "properties": {
+              "pid": {
+                "type": "integer",
+                "minimum": 1,
+                "description": "Process ID to attach to with local lldb-dap."
+              },
+              "program": {
+                "type": "string",
+                "description": "Launch an existing executable with local lldb-dap. Skips Cargo."
+              }
+            }
+          }
+        },
+        "initialConfigurations": [
+          {
+            "type": "rust-glancer",
+            "request": "launch",
+            "name": "Debug Rust"
+          }
+        ]
+      }
+    ]
   },
   "scripts": {
     "check": "tsc --noEmit -p .",

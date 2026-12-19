@@ -6,6 +6,7 @@
 mod lifecycle;
 mod navigation;
 mod references;
+mod runnables;
 mod semantic_tokens;
 mod source;
 

@@ -304,6 +304,7 @@ impl CargoMetadataLowerer {
         Ok(Some(CargoTarget {
             name: target.name.to_string(),
             kind: self.target_kind(target),
+            required_features: target.required_features.clone(),
             src_path,
         }))
     }

@@ -4,11 +4,11 @@ use std::path::PathBuf;
 
 use gen_lsp_types::{
     CodeAction, DocumentHighlight, DocumentSymbol, FoldingRange, Hover, InlayHint, Location,
-    PrepareRenameResult, Range, SemanticTokens, SignatureHelp, TextEdit, WorkspaceEdit,
+    Position, PrepareRenameResult, Range, SemanticTokens, SignatureHelp, TextEdit, WorkspaceEdit,
     WorkspaceSymbol,
 };
 use rg_lsp_proto::{
-    CodeActionRequestContext, CompletionClientCapabilities, CompletionImport,
+    CargoRunnable, CodeActionRequestContext, CompletionClientCapabilities, CompletionImport,
     CompletionImportCandidate, CompletionResult, DocumentPositionSnapshot, DocumentRangeSnapshot,
     DocumentSnapshot, EditorDocumentSnapshot, EditorSnapshot, FoldingClientCapabilities,
     InlayHintsConfig, OpenDocumentsRevision, ProjectInitialization, QueryError, QueryValue,
@@ -108,6 +108,11 @@ pub(crate) enum EngineCommand {
     Formatting {
         snapshot: EditorDocumentSnapshot,
         respond_to: QueryResponder<Option<Vec<TextEdit>>>,
+    },
+    Runnables {
+        snapshot: DocumentSnapshot,
+        position: Option<Position>,
+        respond_to: QueryResponder<Vec<CargoRunnable>>,
     },
     DocumentSymbol {
         snapshot: DocumentSnapshot,

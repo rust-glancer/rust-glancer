@@ -5,6 +5,8 @@
  * links, tests, and LSP execute-command calls from drifting apart.
  */
 export const EXTENSION_COMMANDS = {
+  debug: "rust-glancer.debug",
+  debugAtCursor: "rust-glancer.debugAtCursor",
   showServerActions: "rust-glancer.showServerActions",
   startServer: "rust-glancer.startServer",
   restartServer: "rust-glancer.restartServer",
@@ -20,6 +22,8 @@ export const EXTENSION_COMMANDS = {
 export const SERVER_COMMANDS = {
   reindexWorkspace: "rust-glancer.internal.reindexWorkspace",
 } as const;
+
+export const RUNNABLES_REQUEST = "experimental/runnables";
 
 export const SERVER_NOTIFICATIONS = {
   activeWorkspaceChanged: "rust-glancer/activeWorkspaceChanged",

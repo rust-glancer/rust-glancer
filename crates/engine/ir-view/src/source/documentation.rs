@@ -110,18 +110,6 @@ impl<'a, 'db> DocumentationSourceView<'a, 'db> {
         Ok(DocumentationDeclarationIndex::new(declarations))
     }
 
-    /// File-level `//!` comments belong to the module whose definition uses that file.
-    pub fn file_module(
-        &self,
-        crate_ref: CrateRef,
-        file: FileId,
-    ) -> anyhow::Result<Option<ModuleRef>> {
-        self.db
-            .def_map
-            .module_for_inline_path(crate_ref, file, &[] as &[String])
-            .context("read documented file module")
-    }
-
     /// Locate the syntax that can contribute this module's outer and inner docs.
     /// Synthetic modules have no authored module syntax to inspect, so they return no source.
     pub fn module_source(

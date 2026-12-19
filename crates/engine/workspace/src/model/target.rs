@@ -9,6 +9,7 @@ pub struct CargoTarget {
     pub name: String,
     pub kind: TargetKind,
     pub src_path: PathBuf,
+    pub required_features: Vec<String>,
 }
 
 /// Analysis-relevant target kinds.
@@ -58,6 +59,10 @@ impl TargetKind {
 
     pub fn is_lib(&self) -> bool {
         matches!(self, Self::Lib | Self::ProcMacro)
+    }
+
+    pub fn supports_cargo_run(&self) -> bool {
+        matches!(self, Self::Bin | Self::Example)
     }
 
     pub fn is_custom_build(&self) -> bool {

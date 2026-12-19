@@ -276,6 +276,7 @@ impl<S> EditorIngress<S> {
                 | "textDocument/completion"
                 | "textDocument/formatting"
                 | "textDocument/documentSymbol"
+                | rg_lsp_proto::RUNNABLES_METHOD
                 | "textDocument/foldingRange"
                 | "textDocument/semanticTokens/full"
                 | "textDocument/semanticTokens/range"

@@ -7,6 +7,7 @@ import * as vscode from "vscode";
 import { EXTENSION_COMMANDS } from "../src/commands";
 import { waitFor, withTimeout } from "./async";
 import { completeInEditor } from "./completion-scenario";
+import { debugTest } from "./debug-scenario";
 import { inspectDocumentation } from "./documentation-scenario";
 import {
   assertDefinition,
@@ -101,6 +102,14 @@ suite("Rust Glancer extension", () => {
     );
     await waitForReadyWorkspace("moderate_crate");
     await assertDefinition(moderate, "impl Display for |Note", "pub struct |Note");
+  });
+
+  test("offers Debug on Rust tests and their module", async () => {
+    const document = await vscode.workspace.openTextDocument(
+      vscode.Uri.joinPath(projects, "simple_crate", "src", "lib.rs"),
+    );
+    await vscode.window.showTextDocument(document);
+    await debugTest(document);
   });
 
   test("colors documentation examples and resolves source links", async () => {

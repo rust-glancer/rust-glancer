@@ -80,6 +80,10 @@ impl CfgOptions {
         }
     }
 
+    pub fn remove_atom(&mut self, atom: &str) {
+        self.atoms.retain(|known| known != atom);
+    }
+
     pub fn insert_key_value(&mut self, key: impl Into<String>, value: impl Into<String>) {
         let key_value = CfgKeyValue {
             key: key.into(),

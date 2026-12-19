@@ -297,6 +297,7 @@ impl WorkspaceMetadata {
                 name: krate.name().to_string(),
                 kind: TargetKind::Lib,
                 src_path: sources.crate_root(krate),
+                required_features: Vec::new(),
             }],
             dependencies,
         }

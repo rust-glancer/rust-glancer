@@ -106,7 +106,7 @@ function executableServer(
   };
 }
 
-function buildEnv(config: ExtensionConfig): NodeJS.ProcessEnv {
+export function buildEnv(config: ExtensionConfig): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = { ...process.env };
 
   for (const [key, value] of Object.entries(config.extraEnv)) {

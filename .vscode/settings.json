@@ -1,0 +1,4 @@
+{
+  "rust-glancer.debug.adapter": "lldb",
+  "rust-glancer.debug.cargoArgs": ["--profile", "debugging"]
+}

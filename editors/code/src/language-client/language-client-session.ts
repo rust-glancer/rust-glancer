@@ -4,16 +4,21 @@
  * A session has immutable startup details: server command, cwd, initialization options, and
  * workspace folder list. Restarting creates a new session rather than mutating this one.
  */
+import { setTimeout as delay } from "node:timers/promises";
 import * as vscode from "vscode";
 import {
   ExecuteCommandRequest,
   LanguageClient,
+  LSPErrorCodes,
+  ResponseError,
   State,
   type LanguageClientOptions,
 } from "vscode-languageclient/node";
 
-import { SERVER_COMMANDS, SERVER_NOTIFICATIONS } from "../commands";
+import { RUNNABLES_REQUEST, SERVER_COMMANDS, SERVER_NOTIFICATIONS } from "../commands";
 import { ExtensionConfig } from "../config";
+import type { CargoRunnable } from "../features/debug-cargo";
+import { registerDebugLenses } from "../features/debug-target";
 import { hoverMiddleware } from "../features/hover-actions";
 import {
   ClientStatus,
@@ -96,7 +101,12 @@ export class LanguageClientSession implements vscode.Disposable {
     );
 
     this.client = client;
+    // VS Code can ask for the Debug actions before indexing finishes. Request
+    // them again on readiness and drop the provider when this client stops.
+    const refreshLenses = new vscode.EventEmitter<void>();
     this.clientState = vscode.Disposable.from(
+      refreshLenses,
+      registerDebugLenses(this, refreshLenses, this.extensionLog),
       client.onDidChangeState((event) => {
         switch (event.newState) {
           case State.Starting:
@@ -104,6 +114,7 @@ export class LanguageClientSession implements vscode.Disposable {
             break;
           case State.Running:
             this.clientStatus.ready(statusDetails);
+            refreshLenses.fire();
             break;
           case State.Stopped:
             if (this.client === client) {
@@ -115,6 +126,7 @@ export class LanguageClientSession implements vscode.Disposable {
       client.onNotification(SERVER_NOTIFICATIONS.activeWorkspaceChanged, (params) => {
         const status = params as ActiveWorkspaceChangedParams;
         this.clientStatus.activeWorkspace(status.root, status.state, status.message);
+        if (status.state === "ready") refreshLenses.fire();
       }),
     );
 
@@ -135,6 +147,40 @@ export class LanguageClientSession implements vscode.Disposable {
     }
 
     return true;
+  }
+
+  public async runnables(
+    document: vscode.TextDocument,
+    token?: vscode.CancellationToken,
+  ): Promise<CargoRunnable[]> {
+    const client = this.client;
+    if (!client?.isRunning()) throw new Error("Rust Glancer is not running.");
+    const params = {
+      textDocument: client.code2ProtocolConverter.asTextDocumentIdentifier(document),
+    };
+
+    // Opening a file can race with indexing or an edit. A ready workspace won't
+    // announce itself again for every change, so VS Code may only ask once.
+    const deadline = Date.now() + 10_000;
+    let retryMs = 100;
+    while (client === this.client && client.isRunning() && !token?.isCancellationRequested) {
+      try {
+        return await client.sendRequest<CargoRunnable[]>(RUNNABLES_REQUEST, params, token);
+      } catch (error) {
+        if (!(error instanceof ResponseError && error.code === LSPErrorCodes.ContentModified)) {
+          throw error;
+        }
+        if (Date.now() >= deadline) {
+          throw new Error(
+            "Rust Glancer is still indexing. Try debugging again when the workspace is ready.",
+            { cause: error },
+          );
+        }
+        await delay(retryMs);
+        retryMs = Math.min(1000, retryMs * 2);
+      }
+    }
+    throw new vscode.CancellationError();
   }
 
   public async reindexWorkspace(): Promise<void> {
