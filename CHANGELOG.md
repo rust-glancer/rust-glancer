@@ -1,5 +1,23 @@
 # Changelog
 
+## [0.6.0](https://github.com/rust-glancer/rust-glancer/compare/v0.5.3...v0.6.0) (2026-12-19)
+
+
+### ⚠ BREAKING CHANGES
+
+* Proc macros ([#338](https://github.com/rust-glancer/rust-glancer/issues/338))
+
+### Features
+
+* Add release for ARM windows ([#341](https://github.com/rust-glancer/rust-glancer/issues/341)) ([9cef84d](https://github.com/rust-glancer/rust-glancer/commit/9cef84da41a82e02ab275efb20c846c4dba7cbca))
+* **nix:** Init flake with package and devshell ([#337](https://github.com/rust-glancer/rust-glancer/issues/337)) ([5389d3e](https://github.com/rust-glancer/rust-glancer/commit/5389d3e9fc79ae98534a34baef5238b4a8be1a0d))
+* Proc macros ([#338](https://github.com/rust-glancer/rust-glancer/issues/338)) ([83b695d](https://github.com/rust-glancer/rust-glancer/commit/83b695da9434d5772217e81a0c01afa74e820460))
+
+
+### Bug Fixes
+
+* Fix cargo locate-workspace on windows ([#340](https://github.com/rust-glancer/rust-glancer/issues/340)) ([42a249e](https://github.com/rust-glancer/rust-glancer/commit/42a249e98b4ef660ec0c73a41ef5520a89c1553d))
+
 ## [0.5.3](https://github.com/rust-glancer/rust-glancer/compare/v0.5.2...v0.5.3) (2026-12-04)
 
 
