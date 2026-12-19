@@ -14,6 +14,7 @@ from typing import BinaryIO, Dict, Optional, Tuple
 WORKSPACE_ROOT = Path(__file__).resolve().parents[2]
 TARGET_EXECUTABLES = {
     "aarch64-apple-darwin": "rust-glancer",
+    "aarch64-pc-windows-msvc": "rust-glancer.exe",
     "aarch64-unknown-linux-gnu": "rust-glancer",
     "x86_64-apple-darwin": "rust-glancer",
     "x86_64-pc-windows-msvc": "rust-glancer.exe",
