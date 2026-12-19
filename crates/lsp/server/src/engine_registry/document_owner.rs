@@ -128,7 +128,9 @@ impl DocumentOwner {
         else {
             return Ok(None);
         };
-        let Some(manifest_path) = Self::nearest_manifest(&document_dir) else {
+        let Some(manifest_path) =
+            Self::nearest_manifest(&document_dir, discovery_workspace.as_path())
+        else {
             return Ok(None);
         };
 
@@ -155,7 +157,7 @@ impl DocumentOwner {
                 return Err(error).with_context(|| {
                     format!(
                         "while attempting to locate Cargo workspace from {}",
-                        manifest_path.display()
+                        discovery_workspace.as_path().join(&manifest_path).display()
                     )
                 });
             }
@@ -169,17 +171,28 @@ impl DocumentOwner {
         Ok(Some(workspace_root))
     }
 
-    fn nearest_manifest(document_dir: &Path) -> Option<PathBuf> {
-        // Editors may open a package's src directory, so the manifest search must also reach
-        // ancestors of the editor folder, just as Cargo does from that directory.
-        for current in document_dir.ancestors() {
-            let manifest_path = current.join("Cargo.toml");
-            if manifest_path.is_file() {
-                return Some(manifest_path);
-            }
-        }
+    /// Find the nearest manifest and give Cargo a path relative to its working directory.
+    /// On Windows the working directory can lose the `\\?\` prefix during process startup.
+    /// With an absolute manifest path, Cargo can then see two different paths for the same
+    /// package and fail to recognize it as a workspace member.
+    fn nearest_manifest(document_dir: &Path, cwd: &Path) -> Option<PathBuf> {
+        let manifest_dir = document_dir
+            .ancestors()
+            .find(|dir| dir.join("Cargo.toml").is_file())?;
 
-        None
+        // Both directories are ancestors of the document. If the editor opened a folder
+        // inside the package, e.g. `app/src`, we need `../Cargo.toml`.
+        let mut relative: PathBuf = match manifest_dir.strip_prefix(cwd) {
+            Ok(dir) => dir.to_path_buf(),
+            Err(_) => cwd
+                .strip_prefix(manifest_dir)
+                .ok()?
+                .components()
+                .map(|_| "..")
+                .collect(),
+        };
+        relative.push("Cargo.toml");
+        Some(relative)
     }
 }
 
@@ -193,13 +206,15 @@ pub(super) enum DocumentOwnerSource {
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
+
     use rg_std::NormalizedPathBuf;
     use test_fixture::fixture_crate;
 
     use super::DocumentOwner;
 
     #[test]
-    fn nearest_manifest_walks_up_from_document_directory() {
+    fn nearest_manifest_is_relative_to_cargos_working_directory() {
         let fixture = fixture_crate(
             r#"
 //- /workspace/Cargo.toml
@@ -222,12 +237,17 @@ pub struct App;
                 .expect("fixture path should normalize")
         };
         let document_dir = normalized("workspace/crates/app/src/nested");
-        let manifest = DocumentOwner::nearest_manifest(document_dir.as_path())
+        for (folder, expected) in [
+            ("workspace", "crates/app/Cargo.toml"),
+            ("workspace/crates/app", "Cargo.toml"),
+            ("workspace/crates/app/src/nested", "../../Cargo.toml"),
+        ] {
+            let manifest = DocumentOwner::nearest_manifest(
+                document_dir.as_path(),
+                normalized(folder).as_path(),
+            )
             .expect("nested source directory should resolve its package manifest");
-
-        assert_eq!(
-            manifest,
-            normalized("workspace/crates/app/Cargo.toml").into_path_buf()
-        );
+            assert_eq!(manifest, Path::new(expected), "opened {folder}");
+        }
     }
 }

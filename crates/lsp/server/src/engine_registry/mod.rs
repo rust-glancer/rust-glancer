@@ -706,19 +706,34 @@ name = "project_a"
 version = "0.1.0"
 edition = "2024"
 
+[dependencies]
+project_b = { path = "../libs/project_b" }
+
 //- /workspace/project_a/src/lib.rs
 pub struct ProjectA;
+
+//- /workspace/libs/project_b/Cargo.toml
+[package]
+name = "project_b"
+version = "0.1.0"
+edition = "2024"
+
+//- /workspace/libs/project_b/src/lib.rs
+pub struct ProjectB;
 "#;
 
     #[test]
     fn member_and_source_folders_route_to_the_enclosing_cargo_workspace() {
         let fixture = fixture_crate(WORKSPACE_FIXTURE);
         let workspace = normalized(fixture.path("workspace"));
-        let document = normalized(fixture.path("workspace/project_a/src/lib.rs"));
+        // Cargo only knows project_b is a member through project_a's path dependency.
+        // Opening it first must still start the engine for the whole workspace.
+        let document = normalized(fixture.path("workspace/libs/project_b/src/lib.rs"));
         let folders = [
             "workspace",
             "workspace/project_a",
             "workspace/project_a/src",
+            "workspace/libs/project_b/src",
         ]
         .map(|path| normalized(fixture.path(path)));
         let roots = EngineRegistry::resolve_workspace_folders(&folders)
