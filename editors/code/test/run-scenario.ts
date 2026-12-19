@@ -1,6 +1,6 @@
 import * as assert from "node:assert/strict";
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import * as path from "node:path";
 import * as vscode from "vscode";
 
@@ -11,8 +11,7 @@ import { RendererEditor } from "./renderer-editor";
 
 // The files written by the program tell us exactly which tests ran and which
 // version of the implementation Cargo used. Keep all edits in a throwaway crate.
-export async function runTargets(projects: vscode.Uri) {
-  const root = await mkdtemp(path.join(projects.fsPath, "run example "));
+export async function runTargets(root: string) {
   const config = vscode.workspace.getConfiguration("rust-glancer.run");
   const previousArgs = config.inspect("args")?.globalValue;
   const previousEnv = config.inspect("env")?.globalValue;
@@ -132,7 +131,6 @@ fn sibling() { write("sibling", super::value()).unwrap(); }
   } finally {
     await config.update("args", previousArgs, vscode.ConfigurationTarget.Global);
     await config.update("env", previousEnv, vscode.ConfigurationTarget.Global);
-    await rm(root, { recursive: true, force: true });
   }
 }
 

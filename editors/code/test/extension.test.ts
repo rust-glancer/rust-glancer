@@ -1,6 +1,7 @@
 // Keep E2E coverage about working user flows. Detailed completion and cancellation contracts
 // belong in the engine and transport tests, where their inputs and ordering can be controlled.
 import * as assert from "node:assert/strict";
+import { mkdtemp, rm } from "node:fs/promises";
 import * as path from "node:path";
 import * as vscode from "vscode";
 
@@ -19,6 +20,7 @@ import {
 
 suite("Rust Glancer extension", () => {
   let projects: vscode.Uri;
+  let runRoot: string | undefined;
 
   suiteSetup(async () => {
     const extension = vscode.extensions.getExtension("rust-glancer.rust-glancer");
@@ -41,6 +43,9 @@ suite("Rust Glancer extension", () => {
       vscode.commands.executeCommand(EXTENSION_COMMANDS.stopServer),
       "stop test server",
     );
+    // Each engine uses its Cargo workspace as its working directory. Windows
+    // keeps that directory locked until the child process has exited.
+    if (runRoot) await rm(runRoot, { recursive: true, force: true, maxRetries: 5 });
   });
 
   test("serves both Rust projects through one server and survives reindex and restart", async () => {
@@ -106,7 +111,8 @@ suite("Rust Glancer extension", () => {
   });
 
   test("runs Rust targets, repeats after edits and cancels a running example", async () => {
-    await runTargets(projects);
+    runRoot = await mkdtemp(path.join(projects.fsPath, "run example "));
+    await runTargets(runRoot);
   });
 
   test("offers Debug on Rust tests and their module", async () => {

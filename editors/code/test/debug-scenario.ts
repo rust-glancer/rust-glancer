@@ -1,5 +1,6 @@
 import * as assert from "node:assert/strict";
 import { execFile } from "node:child_process";
+import * as path from "node:path";
 import { promisify } from "node:util";
 import * as vscode from "vscode";
 
@@ -90,9 +91,13 @@ async function checkLaunchConfigurations(document: vscode.TextDocument, action: 
   );
   assert.ok(cli);
   assert.equal(cli.name, "Debug the CLI");
-  assert.equal(cli.cwd, folder.uri.fsPath);
-  assert.ok(cli.program.startsWith(target.fsPath), cli.program);
-  assert.ok(cli.env.includes(`FIXTURE_ROOT=${folder.uri.fsPath}`));
+  // VS Code and Cargo can disagree on drive letter casing on Windows.
+  assert.equal(path.relative(folder.uri.fsPath, cli.cwd), "");
+  const program = path.relative(target.fsPath, cli.program);
+  assert.ok(!path.isAbsolute(program) && !program.startsWith(`..${path.sep}`), cli.program);
+  const root = cli.env.find((value: string) => value.startsWith("FIXTURE_ROOT="));
+  assert.ok(root);
+  assert.equal(path.relative(folder.uri.fsPath, root.slice("FIXTURE_ROOT=".length)), "");
   const binary = await promisify(execFile)(cli.program, cli.args, {
     cwd: cli.cwd,
     timeout: 10_000,
