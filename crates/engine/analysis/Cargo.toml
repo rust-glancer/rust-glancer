@@ -13,7 +13,9 @@ anyhow.workspace = true
 prettyplease.workspace = true
 pulldown-cmark.workspace = true
 derive_more = { workspace = true, features = ["display", "from"] }
+rg_cfg_eval.workspace = true
 rg_syntax.workspace = true
+rg_text.workspace = true
 rg_ir_model.workspace = true
 rg_ir_view.workspace = true
 rg_parse.workspace = true

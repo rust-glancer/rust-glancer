@@ -70,6 +70,7 @@ pub struct TargetInput {
     root_path: NativeOsString,
     name: String,
     kind: TargetKind,
+    runnable_features: Vec<String>,
 }
 
 fn generated_sources_stamp(sources: &Option<CargoGeneratedSources>) -> ajika::Result<ajika::Stamp> {

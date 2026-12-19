@@ -842,10 +842,7 @@ async fn completion_recovers_an_open_source_removed_on_disk() {
         //- /src/lib.rs
         mod entry;
         mod removed;
-
-        pub struct User {
-            pub field: usize,
-        }
+        pub use removed::User;
 
         //- /src/entry.rs
         use crate::User;
@@ -855,7 +852,9 @@ async fn completion_recovers_an_open_source_removed_on_disk() {
         }
 
         //- /src/removed.rs
-        pub struct Removed;
+        pub struct User {
+            pub field: usize,
+        }
         "#,
     )
     .await;
@@ -875,10 +874,10 @@ pub fn inspect(user: User) {
         )
         .await;
     fixture.remove_file_without_notification("src/removed.rs");
-    // Equal saved bytes keep their reloadable source policy. A disk race first triggers ordinary
-    // source recovery; the next capture can retain this now-unsaved open document.
+    // Query the removed file to notice the disk race. After recovery, completion in
+    // entry.rs needs the still-open editor contents of removed.rs to find User's field.
     fixture
-        .check_dirty_completion_error(&entry, QueryError::SavedSourceChanged)
+        .check_completion_error("src/removed.rs", QueryError::SavedSourceChanged)
         .await;
 
     fixture

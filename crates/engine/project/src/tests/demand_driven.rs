@@ -1,6 +1,6 @@
 use std::{fmt::Write as _, fs};
 
-use rg_analysis::{ReferenceLocation, ReferenceQuery, ReferenceSearchFile};
+use rg_analysis::{ReferenceLocation, ReferenceQuery, ReferenceSearchFile, RunnableKind};
 use rg_ir_model::{DefMapRef, PrimitiveTy, Span, UnsignedIntTy};
 use rg_item_tree::{target_sources, testonly::fixture_database};
 use rg_profile::test_support::ProfileTest;
@@ -9,6 +9,79 @@ use rg_source::{CapturedSource, QueryDatabase, SourceInput};
 use rg_std::CancellationToken;
 
 use crate::{Project, SavedFileChange, profile_descriptors, testonly::ProjectSourceFixture};
+
+#[test]
+fn marking_a_function_as_a_test_reuses_target_declarations() -> anyhow::Result<()> {
+    let fixture = ProjectSourceFixture::build(
+        r#"
+//- /src/lib.rs crate:app
+mod cases;
+//- /src/cases.rs
+fn works() {}
+"#,
+    );
+    let project = fixture.build_project();
+    let path = fixture.path("src/cases.rs");
+    let edit = CapturedSource::new(&path, "#[test] fn works() {}")?;
+
+    let profile = ProfileTest::start(profile_descriptors(), "def_map.construction");
+    let entries = project.with_editor_snapshot(&[edit], CancellationToken::new(), |snapshot| {
+        let context = snapshot
+            .file_context_for_path(&path)?
+            .expect("cases module");
+        snapshot
+            .analysis()
+            .runnables(context.crate_ref, context.file)
+    })?;
+    let report = profile.finish();
+    assert!(entries.iter().any(|entry| matches!(
+        &entry.kind, RunnableKind::Test { path, .. } if path == "cases::works"
+    )));
+    assert_eq!(
+        report
+            .inner()
+            .counter("def_map.construction.import_resolution.runs")
+            .unwrap_or_default(),
+        0
+    );
+    Ok(())
+}
+
+#[test]
+fn module_discovery_reuses_siblings_after_a_body_edit() -> anyhow::Result<()> {
+    // Compare the same edit in two targets of different sizes. The number of queries needed
+    // for the edited file can change, but it shouldn't grow with the number of other files.
+    let work_after_edit = |siblings: &str, file_count: usize| -> anyhow::Result<u64> {
+        let fixture = ProjectSourceFixture::build(&format!(
+            r#"
+//- /src/lib.rs crate:app
+mod cases;
+{siblings}
+//- /src/cases.rs
+#[test] fn works() {{}}
+//- /src/first.rs
+//- /src/second.rs
+"#
+        ));
+        let workspace = fixture.workspace_metadata();
+        let (krate, _) = workspace.targets().next().expect("fixture target");
+        let mut db = fixture_database(&workspace);
+        let before = db.run(|db| target_sources(db, krate))?;
+        assert_eq!(before.files.len(), file_count);
+
+        let edit = CapturedSource::new(fixture.path("src/cases.rs"), "#[test] fn works() { 1; }")?;
+        let inputs = SourceInput::editor_view(db.inputs(), &db.interner(), &[edit])?;
+        db.replace_inputs(inputs);
+        let after = db.run(|db| target_sources(db, krate))?;
+        assert_eq!(before, after);
+        Ok(db.statistics().executed)
+    };
+    assert_eq!(
+        work_after_edit("", 2)?,
+        work_after_edit("mod first; mod second;", 4)?
+    );
+    Ok(())
+}
 
 #[test]
 fn workspace_save_reuses_sysroot_module_discovery() -> anyhow::Result<()> {

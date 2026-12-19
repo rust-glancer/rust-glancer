@@ -1,5 +1,6 @@
 use std::path::PathBuf;
 
+use rg_cfg_eval::CfgOptions;
 use rg_std::{MemorySize, Shrink};
 use wincode::{SchemaRead, SchemaWrite};
 
@@ -9,6 +10,23 @@ pub struct CargoTarget {
     pub name: String,
     pub kind: TargetKind,
     pub src_path: PathBuf,
+    /// Pass the manifest's `required-features` to Cargo unchanged.
+    pub required_features: Vec<String>,
+    /// Package features enabled by those requirements, including transitive ones.
+    pub runnable_features: Vec<String>,
+}
+
+impl CargoTarget {
+    /// Cargo needs the target's required features even when they aren't enabled
+    /// for the whole package. The caller chooses cfg(test) for each invocation.
+    pub fn runnable_cfg(package: &CfgOptions, runnable_features: &[String]) -> CfgOptions {
+        let mut cfg = package.clone();
+        cfg.remove_atom("test");
+        for feature in runnable_features {
+            cfg.insert_key_value("feature", feature);
+        }
+        cfg
+    }
 }
 
 /// Analysis-relevant target kinds.
@@ -58,6 +76,10 @@ impl TargetKind {
 
     pub fn is_lib(&self) -> bool {
         matches!(self, Self::Lib | Self::ProcMacro)
+    }
+
+    pub fn supports_cargo_run(&self) -> bool {
+        matches!(self, Self::Bin | Self::Example)
     }
 
     pub fn is_custom_build(&self) -> bool {

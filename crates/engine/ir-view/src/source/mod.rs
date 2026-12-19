@@ -7,6 +7,7 @@
 //! span to the nearest indexed scope.
 
 pub use rg_def_map::SourceOccurrenceLocation;
+pub use rg_item_tree::TestModules;
 
 pub use self::{
     completion::{

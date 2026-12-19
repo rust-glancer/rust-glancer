@@ -174,6 +174,8 @@ impl WorkspaceMetadata {
                         name: target_name,
                         kind,
                         src_path: source_path.clone(),
+                        required_features: Vec::new(),
+                        runnable_features: Vec::new(),
                     }
                 })
                 .collect::<Vec<_>>();

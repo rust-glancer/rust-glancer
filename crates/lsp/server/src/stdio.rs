@@ -34,7 +34,7 @@ pub fn serve_stdio() -> BoxFuture<'static, anyhow::Result<()>> {
         let completion_scheduler = CompletionScheduler::default();
 
         // First build the normal LSP handler service around the shared boundary owners.
-        let (service, socket) = LspService::new({
+        let (service, socket) = LspService::build({
             let recent_editor_saves = recent_editor_saves.clone();
             let editor = editor.clone();
             let inlay_refresher = inlay_refresher.clone();
@@ -42,7 +42,9 @@ pub fn serve_stdio() -> BoxFuture<'static, anyhow::Result<()>> {
                 inlay_refresher.bind(client.clone());
                 Backend::new(client, recent_editor_saves, editor, inlay_refresher)
             }
-        });
+        })
+        .custom_method(rg_lsp_proto::RUNNABLES_METHOD, Backend::runnables)
+        .finish();
 
         // Keep ordered ingress outside `LspService`: its `Service::call` must run before the server
         // places the handler future into its concurrently-polled request set.

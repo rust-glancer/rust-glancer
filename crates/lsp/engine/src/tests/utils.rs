@@ -19,13 +19,14 @@ use gen_lsp_types::{
     Location, Position, Range, SignatureHelp, TextEdit, Tooltip, Uri, WorkspaceEdit,
 };
 use rg_lsp_proto::{
-    AnalysisConfig, CapturedSourceInput, CodeActionRequestContext, CompletionClientCapabilities,
-    CompletionImport, CompletionImportCandidate, CompletionImportSite, DocumentPositionSnapshot,
-    DocumentRevision, DocumentSnapshot, EditorDocumentSnapshot, EditorSnapshot, EngineConfig,
-    EngineResult, EngineService, FoldingClientCapabilities, OpenDocumentSession,
-    OpenDocumentsRevision, QueryError, QueryScope, QueryValue, SaveProposal, SavedProjectChanges,
-    ServiceNotification, SignatureHelpClientCapabilities, SysrootDiscovery, file_uri_to_path,
-    path_to_file_uri, semantic_tokens_legend,
+    AnalysisConfig, CapturedSourceInput, CargoRunnable, CodeActionRequestContext,
+    CompletionClientCapabilities, CompletionImport, CompletionImportCandidate,
+    CompletionImportSite, DocumentPositionSnapshot, DocumentRevision, DocumentSnapshot,
+    EditorDocumentSnapshot, EditorSnapshot, EngineConfig, EngineResult, EngineService,
+    FoldingClientCapabilities, OpenDocumentSession, OpenDocumentsRevision, QueryError, QueryScope,
+    QueryValue, SaveProposal, SavedProjectChanges, ServiceNotification,
+    SignatureHelpClientCapabilities, SysrootDiscovery, file_uri_to_path, path_to_file_uri,
+    semantic_tokens_legend,
 };
 use rg_parse::LineIndex;
 use rg_workspace::SysrootSources;
@@ -303,6 +304,20 @@ impl LspEngineFixture {
         editor
             .select(&target)
             .expect("fixture capture contains its target")
+    }
+
+    pub(super) async fn runnables(
+        &self,
+        path: &str,
+        cursor: Option<Position>,
+    ) -> Vec<CargoRunnable> {
+        let snapshot = self.document_snapshot(self.fixture.path(path));
+        self.service
+            .clone()
+            .runnables(context::current(), snapshot, cursor)
+            .await
+            .expect("runnables query")
+            .into_value()
     }
 
     pub(super) async fn check_workspace_symbols(&self, query: &str, expected: &[&str]) {
@@ -783,13 +798,9 @@ impl LspEngineFixture {
         self.record_document(path, Some(version), text);
     }
 
-    pub(super) async fn check_dirty_completion_error(
-        &self,
-        document: &DirtyDocument,
-        expected: QueryError,
-    ) {
+    pub(super) async fn check_completion_error(&self, path: &str, expected: QueryError) {
         let input = self
-            .document_snapshot(self.fixture.path(document.path))
+            .document_snapshot(self.fixture.path(path))
             .with_position(Position::new(0, 0));
         let outcome = self
             .service

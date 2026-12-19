@@ -379,6 +379,19 @@ impl EngineDispatcher {
                         |runner, _| runner.formatting(snapshot),
                     );
                 }
+                EngineCommand::Runnables {
+                    snapshot,
+                    position,
+                    respond_to,
+                } => {
+                    let context = QueryContext::document("runnables", queue_elapsed, &snapshot);
+                    self.query_runner().respond_to_query(
+                        context,
+                        respond_to,
+                        cancellation,
+                        |runner, cancellation| runner.runnables(snapshot, position, cancellation),
+                    );
+                }
                 EngineCommand::DocumentSymbol {
                     snapshot,
                     respond_to,

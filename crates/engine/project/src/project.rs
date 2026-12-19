@@ -130,6 +130,10 @@ impl Project {
         self.state.generation_id
     }
 
+    pub fn cargo_metadata_config(&self) -> &CargoMetadataConfig {
+        &self.cargo_metadata_config
+    }
+
     pub fn workspace(&self) -> &WorkspaceMetadata {
         self.state.workspace()
     }

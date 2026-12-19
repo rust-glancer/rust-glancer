@@ -29,8 +29,8 @@ pub use self::{
         CompletionItem, CompletionKind, CompletionResult, CompletionTarget, DocumentSymbol,
         DocumentationLink, Fold, FoldKind, Highlight, HighlightKind, HoverBlock, HoverInfo,
         InlayHint, InlayHintKind, InlayHintPosition, KeywordCompletion, NavigationTarget,
-        NavigationTargetKind, ReferenceLocation, RenameEdit, RenameResult, RenameTarget,
-        SignatureHelp, SymbolAt, SyntheticCompletionTarget, WorkspaceSymbol,
+        NavigationTargetKind, ReferenceLocation, RenameEdit, RenameResult, RenameTarget, Runnable,
+        RunnableKind, SignatureHelp, SymbolAt, SyntheticCompletionTarget, WorkspaceSymbol,
     },
     query::{
         code_action::{CodeActionKinds, CodeActionQuery, CodeActionTrigger},

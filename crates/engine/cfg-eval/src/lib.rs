@@ -80,6 +80,10 @@ impl CfgOptions {
         }
     }
 
+    pub fn remove_atom(&mut self, atom: &str) {
+        self.atoms.retain(|known| known != atom);
+    }
+
     pub fn insert_key_value(&mut self, key: impl Into<String>, value: impl Into<String>) {
         let key_value = CfgKeyValue {
             key: key.into(),
@@ -145,6 +149,18 @@ pub enum UnsafeAttrHandling {
 pub fn visit_guarded_outer_metas(
     syntax: &(impl HasAttrs + ?Sized),
     unsafe_attrs: UnsafeAttrHandling,
+    visit: impl FnMut(ast::Meta, Option<CfgPredicate>),
+) {
+    visit_guarded_metas(
+        syntax.attrs().filter(|attr| attr.kind().is_outer()),
+        unsafe_attrs,
+        visit,
+    );
+}
+
+fn visit_guarded_metas(
+    attrs: impl Iterator<Item = ast::Attr>,
+    unsafe_attrs: UnsafeAttrHandling,
     mut visit: impl FnMut(ast::Meta, Option<CfgPredicate>),
 ) {
     fn visit_meta(
@@ -176,14 +192,14 @@ pub fn visit_guarded_outer_metas(
         }
     }
 
-    for attr in syntax.attrs().filter(|attr| attr.kind().is_outer()) {
+    for attr in attrs {
         if let Some(meta) = attr.meta() {
             visit_meta(meta, None, unsafe_attrs, &mut visit);
         }
     }
 }
 
-/// Outer cfg gates that target-specific phases evaluate for attr-bearing syntax.
+/// Cfg gates that target-specific phases evaluate for attr-bearing syntax.
 #[derive(Debug, Clone, PartialEq, Eq, Default, SchemaRead, SchemaWrite, Shrink)]
 pub struct CfgExpr {
     pub gates: Vec<CfgGate>,
@@ -192,9 +208,19 @@ pub struct CfgExpr {
 impl CfgExpr {
     /// Extracts only the outer cfg attributes that decide whether syntax is active.
     pub fn from_attrs(syntax: &impl HasAttrs) -> Self {
+        Self::from_attr_iter(syntax.attrs().filter(|attr| attr.kind().is_outer()))
+    }
+
+    /// A module can disable its contents with an inner `#![cfg(...)]` as well.
+    /// For a separate module file, check both its declaration and the file itself.
+    pub fn from_module_attrs(syntax: &impl HasAttrs) -> Self {
+        Self::from_attr_iter(ast::attrs_including_inner(syntax))
+    }
+
+    fn from_attr_iter(attrs: impl Iterator<Item = ast::Attr>) -> Self {
         let mut expr = Self::default();
 
-        visit_guarded_outer_metas(syntax, UnsafeAttrHandling::Keep, |meta, guard| {
+        visit_guarded_metas(attrs, UnsafeAttrHandling::Keep, |meta, guard| {
             let ast::Meta::CfgMeta(meta) = meta else {
                 return;
             };
@@ -215,7 +241,7 @@ impl CfgExpr {
 /// One top-level gate that can make attr-bearing syntax inactive.
 #[derive(Debug, Clone, PartialEq, Eq, SchemaRead, SchemaWrite, Shrink)]
 pub enum CfgGate {
-    /// A direct outer `#[cfg(...)]` attribute.
+    /// A condition that must hold, such as an item's `#[cfg(...)]` or a module's `#![cfg(...)]`.
     Direct(CfgPredicate),
     /// A `cfg` attribute enabled only when its enclosing `cfg_attr` conditions all hold.
     CfgAttr {
@@ -379,6 +405,19 @@ impl<'a> CfgEvaluator<'a> {
     /// Returns whether outer cfg attributes admit this syntax node for this target.
     pub fn is_syntax_enabled(&self, syntax: &impl HasAttrs) -> bool {
         self.is_enabled(&CfgExpr::from_attrs(syntax))
+    }
+
+    pub fn is_module_enabled(&self, syntax: &impl HasAttrs) -> bool {
+        self.is_enabled(&CfgExpr::from_module_attrs(syntax))
+    }
+
+    /// Expand cfg_attr on a declaration, including attributes inside a module.
+    pub fn active_metas(&self, attributes: impl Iterator<Item = ast::Attr>) -> Vec<ast::Meta> {
+        let mut attrs = Vec::new();
+        for meta in attributes.filter_map(|attr| attr.meta()) {
+            Self::collect_active_metas(Some(*self), meta, &mut attrs);
+        }
+        attrs
     }
 
     /// Keeps an attr-bearing syntax node only when it is active for this target.

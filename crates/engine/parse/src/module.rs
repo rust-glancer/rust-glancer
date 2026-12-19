@@ -179,33 +179,8 @@ impl ModuleFileContext {
             .is_some_and(|name| identifier_text(&name.text()) == candidate)
     }
 
-    /// Resolves one out-of-line module declaration according to the supported Rust file rules.
-    ///
-    /// The resolver intentionally handles only the module forms that lowering already supports.
-    /// More advanced attribute expansion belongs with a broader module-system implementation.
-    pub fn resolve_module_file<E>(
-        &self,
-        module: &ast::Module,
-        exists: impl FnMut(&Path) -> Result<bool, E>,
-    ) -> Result<Option<ModuleFileResolution>, E> {
-        let Some(module_name) = module.name().map(|name| {
-            let text = name.text();
-            identifier_text(&text).to_string()
-        }) else {
-            return Ok(None);
-        };
-        self.resolve_module_name(
-            &module_name,
-            module_path_override(module).as_deref(),
-            exists,
-        )
-    }
-
-    /// Resolves a module spelling retained after its source AST is no longer available.
-    ///
-    /// Declarative macro expansion happens after ItemTree lowering. Keeping this entry point next
-    /// to the ordinary AST resolver makes generated `mod child;` requests use exactly the same
-    /// conventional and direct-literal `#[path]` rules as source declarations.
+    /// Resolve written and macro-generated `mod child;` declarations with the same
+    /// directory and `#[path]` rules.
     pub fn resolve_module_name<E>(
         &self,
         module_name: &str,

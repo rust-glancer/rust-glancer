@@ -145,6 +145,7 @@ impl WorkspaceMetadata {
         update.forget_all(TargetInput::ROOT_PATH);
         update.forget_all(TargetInput::NAME);
         update.forget_all(TargetInput::KIND);
+        update.forget_all(TargetInput::RUNNABLE_FEATURES);
         for (slot, package) in self.packages().iter().enumerate() {
             let slot = PackageSlot(slot);
             let input = PackageInput::at(slot);
@@ -179,6 +180,7 @@ impl WorkspaceMetadata {
             )?;
             input.set_name(update, target.name.clone())?;
             input.set_kind(update, target.kind.clone())?;
+            input.set_runnable_features(update, target.runnable_features.clone())?;
         }
         let workspace = WorkspaceInput::at(());
         workspace.set_root_dir(
@@ -297,6 +299,8 @@ impl WorkspaceMetadata {
                 name: krate.name().to_string(),
                 kind: TargetKind::Lib,
                 src_path: sources.crate_root(krate),
+                required_features: Vec::new(),
+                runnable_features: Vec::new(),
             }],
             dependencies,
         }

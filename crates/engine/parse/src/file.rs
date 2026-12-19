@@ -3,6 +3,16 @@ use rg_syntax::{
 };
 use rg_text::RustEdition;
 
+/// Both `#[test]` and attributes such as `#[tokio::test]` introduce test functions.
+// TODO: This is a hacky approach for now, later we need to teach proc macro expanders to
+// identify test payloads; right now e.g. tokio::test uses `keep` for analysis.
+pub fn is_test_attribute(meta: &ast::Meta) -> bool {
+    meta.path()
+        .and_then(|path| path.segment())
+        .and_then(|segment| segment.name_ref())
+        .is_some_and(|name| name.text() == "test")
+}
+
 /// Parse source text with the Rust edition of its owning package.
 ///
 /// This entry point does not assign a project file id or retain the syntax tree. It is intended for

@@ -7,12 +7,13 @@ use std::{path::PathBuf, sync::Arc, time::Duration};
 
 use futures::StreamExt as _;
 use rg_lsp_proto::{
-    CodeActionRequestContext, CompletionCandidate, CompletionClientCapabilities, CompletionImport,
-    CompletionImportCandidate, CompletionImportData, CompletionResult, DocumentPositionSnapshot,
-    DocumentRangeSnapshot, DocumentSnapshot, EditorDocumentSnapshot, EditorSnapshot, EngineConfig,
-    EngineResult, EngineService, EngineServiceClient, FoldingClientCapabilities,
-    OpenDocumentsRevision, ProjectInitialization, QueryError, QueryScope, QueryValue, SaveProposal,
-    SavedProjectChanges, SignatureHelpClientCapabilities, path_to_file_uri,
+    CargoRunnable, CodeActionRequestContext, CompletionCandidate, CompletionClientCapabilities,
+    CompletionImport, CompletionImportCandidate, CompletionImportData, CompletionResult,
+    DocumentPositionSnapshot, DocumentRangeSnapshot, DocumentSnapshot, EditorDocumentSnapshot,
+    EditorSnapshot, EngineConfig, EngineResult, EngineService, EngineServiceClient,
+    FoldingClientCapabilities, OpenDocumentsRevision, ProjectInitialization, QueryError,
+    QueryScope, QueryValue, SaveProposal, SavedProjectChanges, SignatureHelpClientCapabilities,
+    path_to_file_uri,
 };
 use rg_std::NormalizedPathBuf;
 use tarpc::{
@@ -936,6 +937,15 @@ impl EngineService for GatedEditorEngine {
         _: context::Context,
         _: EditorDocumentSnapshot,
     ) -> Result<QueryValue<Option<Vec<TextEdit>>>, QueryError> {
+        panic!("test engine only supports editor query scenarios")
+    }
+
+    async fn runnables(
+        self,
+        _: context::Context,
+        _: DocumentSnapshot,
+        _: Option<Position>,
+    ) -> Result<QueryValue<Vec<CargoRunnable>>, QueryError> {
         panic!("test engine only supports editor query scenarios")
     }
 

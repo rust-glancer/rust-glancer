@@ -2,8 +2,8 @@
  * Reads and normalizes user-facing VS Code settings into runtime configuration.
  *
  * The rest of the extension should consume these typed values instead of repeatedly touching
- * `workspace.getConfiguration`. The values are window-level because one LSP server initializes all
- * project engines in the current VS Code window.
+ * `workspace.getConfiguration`. One LSP server initializes all projects in the window, while
+ * Run and Debug settings can be specific to the folder where the user starts a session.
  */
 import * as vscode from "vscode";
 
@@ -56,6 +56,63 @@ export interface DiagnosticsConfig {
   readonly command: string;
   readonly cargoArguments: string[];
   readonly extraEnv: Record<string, string>;
+}
+
+export interface RunConfig {
+  readonly codeLens: boolean;
+  readonly cargoArgs: string[];
+  readonly args: string[];
+  readonly env: Record<string, string>;
+}
+
+export namespace RunConfig {
+  export function read(scope: vscode.ConfigurationScope): RunConfig {
+    return readLaunchSettings(vscode.workspace.getConfiguration("rust-glancer.run", scope));
+  }
+}
+
+export interface DebugConfig extends RunConfig {
+  readonly adapter: string;
+  readonly lldbDapPath: string | undefined;
+}
+
+// launch.json is editable JSON. Validate these fields just like workspace settings.
+interface DebugOverrides {
+  cargoArgs?: unknown;
+  args?: unknown;
+  env?: unknown;
+}
+
+/** Launch arguments replace the folder defaults. Environment entries override individual keys. */
+function readLaunchSettings(
+  config: vscode.WorkspaceConfiguration,
+  launch: DebugOverrides = {},
+): RunConfig {
+  const cargoArgs = Array.isArray(launch.cargoArgs)
+    ? launch.cargoArgs
+    : readUnknownArray(config, "cargoArgs");
+  const args = Array.isArray(launch.args) ? launch.args : readUnknownArray(config, "args");
+  const env = isRecord(launch.env) ? normalizeStringRecord(launch.env) : {};
+  return {
+    codeLens: readBoolean(config, "codeLens", true),
+    cargoArgs: normalizeStringArray(cargoArgs),
+    args: normalizeStringArray(args),
+    env: { ...normalizeStringRecord(readUnknownRecord(config, "env")), ...env },
+  };
+}
+
+export namespace DebugConfig {
+  export function read(
+    scope?: vscode.ConfigurationScope,
+    launch: DebugOverrides = {},
+  ): DebugConfig {
+    const config = vscode.workspace.getConfiguration("rust-glancer.debug", scope);
+    return {
+      ...readLaunchSettings(config, launch),
+      adapter: readString(config, "adapter", "auto"),
+      lldbDapPath: normalizeOptionalString(readStringOrNull(config, "lldbDapPath", null)),
+    };
+  }
 }
 
 export namespace ExtensionConfig {

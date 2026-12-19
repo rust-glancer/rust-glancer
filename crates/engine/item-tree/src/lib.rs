@@ -10,7 +10,7 @@ pub use rg_ir_model::{FieldKey, Mutability};
 pub use rg_text::Name;
 
 pub use self::{
-    discovery::{TargetSources, target_sources},
+    discovery::{TargetSources, TestModules, target_sources, test_modules},
     file_tree::{FileTree, ItemTrees},
     item::{
         BuiltinDeriveKind, BuiltinMacroItem, BuiltinMacroKind, CfgAttrMacroUse, CfgSelectArmItem,

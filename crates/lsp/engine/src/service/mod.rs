@@ -12,11 +12,11 @@ use std::{ffi::OsStr, path::PathBuf, sync::Arc};
 use anyhow::Context as _;
 use gen_lsp_types::{
     CodeAction, DocumentHighlight, DocumentSymbol, FoldingRange, Hover, InlayHint, Location,
-    PrepareRenameResult, Range, SemanticTokens, SignatureHelp, TextEdit, WorkspaceEdit,
+    Position, PrepareRenameResult, Range, SemanticTokens, SignatureHelp, TextEdit, WorkspaceEdit,
     WorkspaceSymbol,
 };
 use rg_lsp_proto::{
-    CodeActionRequestContext, CompletionClientCapabilities, CompletionImport,
+    CargoRunnable, CodeActionRequestContext, CompletionClientCapabilities, CompletionImport,
     CompletionImportCandidate, CompletionResult, DocumentPositionSnapshot, DocumentRangeSnapshot,
     DocumentSnapshot, EditorDocumentSnapshot, EditorSnapshot, EngineConfig, EngineError,
     EngineResult, EngineService, FoldingClientCapabilities, OpenDocumentsRevision,
@@ -354,6 +354,21 @@ impl EngineService for Service {
         self.engine
             .query(|respond_to| EngineCommand::Formatting {
                 snapshot,
+                respond_to,
+            })
+            .await
+    }
+
+    async fn runnables(
+        self,
+        _: context::Context,
+        snapshot: DocumentSnapshot,
+        position: Option<Position>,
+    ) -> Result<QueryValue<Vec<CargoRunnable>>, QueryError> {
+        self.engine
+            .query(|respond_to| EngineCommand::Runnables {
+                snapshot,
+                position,
                 respond_to,
             })
             .await

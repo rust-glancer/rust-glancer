@@ -10,13 +10,13 @@ use std::path::PathBuf;
 
 use gen_lsp_types::{
     CodeAction, DocumentHighlight, DocumentSymbol, FoldingRange, Hover, InlayHint, Location,
-    PrepareRenameResult, Range, SemanticTokens, SignatureHelp, TextEdit, WorkspaceEdit,
+    Position, PrepareRenameResult, Range, SemanticTokens, SignatureHelp, TextEdit, WorkspaceEdit,
     WorkspaceSymbol,
 };
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    CodeActionRequestContext, CompletionClientCapabilities, CompletionImport,
+    CargoRunnable, CodeActionRequestContext, CompletionClientCapabilities, CompletionImport,
     CompletionImportCandidate, CompletionResult, DocumentPositionSnapshot, DocumentRangeSnapshot,
     DocumentSnapshot, EditorDocumentSnapshot, EditorSnapshot, EngineConfig, EngineError,
     FoldingClientCapabilities, OpenDocumentsRevision, QueryError, QueryValue, SaveProposal,
@@ -114,6 +114,11 @@ pub trait EngineService {
     async fn formatting(
         snapshot: EditorDocumentSnapshot,
     ) -> Result<QueryValue<Option<Vec<TextEdit>>>, QueryError>;
+
+    async fn runnables(
+        snapshot: DocumentSnapshot,
+        position: Option<Position>,
+    ) -> Result<QueryValue<Vec<CargoRunnable>>, QueryError>;
 
     async fn document_symbol(
         snapshot: DocumentSnapshot,

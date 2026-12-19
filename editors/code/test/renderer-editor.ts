@@ -87,6 +87,19 @@ export class RendererEditor {
     );
   }
 
+  public async waitForQuickPick(label: string): Promise<void> {
+    await waitFor(
+      `picker with ${label}`,
+      () =>
+        this.evaluate<
+          string[]
+        >(`Array.from(document.querySelectorAll('.quick-input-widget .monaco-list-row'))
+        .filter(row => row.getClientRects().length > 0)
+        .map(row => row.textContent ?? '')`),
+      (rows) => rows.some((row) => row.includes(label)),
+    );
+  }
+
   public async acceptSuggestion(label: string): Promise<void> {
     await waitFor(
       `selected suggestion ${label}`,

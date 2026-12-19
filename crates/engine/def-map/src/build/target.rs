@@ -4,10 +4,11 @@ use std::{collections::BTreeMap, sync::Arc};
 
 use rg_ir_model::{CrateRef, FileId, ModuleRef, PackageSlot};
 use rg_item_tree::{ItemTrees, TargetSources, file_declarations, target_sources};
+use rg_parse::ModuleFileContext;
 use rg_source::{QueryContext, SourceInput};
 use rg_std::NativeOsString;
 use rg_text::Name;
-use rg_workspace::{CargoTarget, PackageInput, TargetInput, WorkspaceMetadata};
+use rg_workspace::{PackageInput, TargetInput, WorkspaceMetadata};
 
 use super::{
     CrateBuildOutput, MacroSourceFileRequest, MacroSourceFileResolution,
@@ -66,16 +67,14 @@ impl CrateData {
                 module_paths: BTreeMap::new(),
             };
             sources.acquire(&manifest)?;
-            let target = CargoTarget {
-                name: config.name(db)?,
-                kind: config.kind(db)?,
-                src_path: manifest.root.path(&db.interner())?,
-            };
+            let root_path = manifest.root.path(&db.interner())?;
             let roots = CrateDependencies::at(krate).roots(db)?;
             let mut state = collect_crate(
                 krate,
-                &target,
+                config.name(db)?,
+                config.kind(db)?,
                 manifest.root,
+                ModuleFileContext::for_target_root(&root_path),
                 package.edition(db)?,
                 package.cfg(db)?.as_ref().clone(),
                 package.expanders_in_dependencies(db)?,

@@ -106,9 +106,13 @@ function executableServer(
   };
 }
 
-function buildEnv(config: ExtensionConfig): NodeJS.ProcessEnv {
-  const env: NodeJS.ProcessEnv = { ...process.env };
+export function buildEnv(config: ExtensionConfig): NodeJS.ProcessEnv {
+  return { ...process.env, ...extraEnv(config) };
+}
 
+/** A VS Code task already inherits its environment. Give it only the overrides. */
+export function extraEnv(config: ExtensionConfig): Record<string, string> {
+  const env: Record<string, string> = {};
   for (const [key, value] of Object.entries(config.extraEnv)) {
     env[key] = expandEnv(value, env);
   }
@@ -119,7 +123,7 @@ function buildEnv(config: ExtensionConfig): NodeJS.ProcessEnv {
 function expandEnv(value: string, env: NodeJS.ProcessEnv): string {
   return value.replace(/\$([A-Za-z_][A-Za-z0-9_]*)|\$\{([^}]+)\}/g, (_, plain, braced) => {
     const key = plain ?? braced;
-    return env[key] ?? "";
+    return env[key] ?? process.env[key] ?? "";
   });
 }
 

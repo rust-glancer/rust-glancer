@@ -15,7 +15,8 @@ use std::{
 
 use anyhow::Context as _;
 use rg_lsp_proto::{
-    ClientCapabilities as EngineClientCapabilities, CompletionImportData, file_uri_to_path,
+    CargoRunnable, ClientCapabilities as EngineClientCapabilities, CompletionImportData,
+    RunnablesParams, file_uri_to_path,
 };
 use rg_std::NormalizedPathBuf;
 use tokio::sync::OnceCell;
@@ -134,6 +135,20 @@ impl Backend {
             request,
             client_capabilities,
         ))
+    }
+
+    /// Editors decide how to launch the returned programs. Discovery never starts a build.
+    #[tracing::instrument(skip_all, fields(rg.method = "runnables", rg.uri = %params.text_document.uri.as_str()))]
+    pub(crate) async fn runnables(&self, params: RunnablesParams) -> Result<Vec<CargoRunnable>> {
+        let ctx = self.document_context_for(&params.text_document.uri).await?;
+        let snapshot = ctx.semantic_document()?;
+        let result = ctx
+            .engine_client
+            .query("runnables", move |engine, request| async move {
+                engine.runnables(request, snapshot, params.position).await
+            })
+            .await;
+        ctx.finish_semantic_query(result)
     }
 
     async fn active_engine_client(&self) -> Result<Option<EngineClient>> {

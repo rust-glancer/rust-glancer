@@ -59,6 +59,7 @@ pub(crate) fn server_capabilities() -> ServerCapabilities {
             resolve_provider: Some(false),
             ..Default::default()
         })),
+        experimental: Some(serde_json::json!({ "runnables": { "kinds": ["cargo"] } })),
         workspace_symbol_provider: Some(true.into()),
         workspace: Some(WorkspaceOptions {
             workspace_folders: Some(WorkspaceFoldersServerCapabilities {
@@ -93,6 +94,10 @@ mod tests {
             .expect("workspace folder capability should stay explicit");
         assert_eq!(workspace_folders.supported, Some(true));
 
+        assert_eq!(
+            capabilities.experimental.as_ref().unwrap()["runnables"]["kinds"],
+            serde_json::json!(["cargo"])
+        );
         assert!(capabilities.inlay_hint_provider.is_some());
         assert!(capabilities.hover_provider.is_some());
         let signature_help = capabilities
