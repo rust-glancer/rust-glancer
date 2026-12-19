@@ -798,13 +798,9 @@ impl LspEngineFixture {
         self.record_document(path, Some(version), text);
     }
 
-    pub(super) async fn check_dirty_completion_error(
-        &self,
-        document: &DirtyDocument,
-        expected: QueryError,
-    ) {
+    pub(super) async fn check_completion_error(&self, path: &str, expected: QueryError) {
         let input = self
-            .document_snapshot(self.fixture.path(document.path))
+            .document_snapshot(self.fixture.path(path))
             .with_position(Position::new(0, 0));
         let outcome = self
             .service

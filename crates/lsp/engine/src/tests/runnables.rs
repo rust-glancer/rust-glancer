@@ -45,6 +45,7 @@ async fn runnables_use_the_edited_module_tree_and_the_selected_cargo_target() {
 
         //- /app/src/lib.rs
         mod other;
+        #[path = "../examples/cases/checks.rs"] mod checks;
 
         //- /app/src/other.rs
         fn helper() {}
@@ -54,7 +55,7 @@ async fn runnables_use_the_edited_module_tree_and_the_selected_cargo_target() {
         #[cfg(test)] #[path = "cases/checks.rs"] mod checks;
 
         //- /app/examples/cases/checks.rs
-        #[cfg(feature = "demo")] #[test] fn enabled() {}
+        #[cfg(feature = "demo")] #[cfg_attr(test, tokio::test)] async fn enabled() {}
 
         //- /app/tests/api.rs
         #[test] fn works() {}
@@ -62,6 +63,12 @@ async fn runnables_use_the_edited_module_tree_and_the_selected_cargo_target() {
         config,
     )
     .await;
+    // The library and the example share checks.rs. Only the example enables demo.
+    let library = fixture.runnables("app/src/lib.rs", None).await;
+    let example = fixture.runnables("app/examples/demo.rs", None).await;
+    assert!(!library.iter().any(|entry| entry.label == "tests in checks"));
+    assert!(example.iter().any(|entry| entry.label == "tests in checks"));
+
     fixture
         .did_open_dirty("app/src/lib.rs", 2, r#"#[path = "other.rs"] mod parser;"#)
         .await;
@@ -152,11 +159,9 @@ async fn runnables_use_the_edited_module_tree_and_the_selected_cargo_target() {
     );
     assert!(example[0].location.is_some());
     assert!(example[0].args.executable_args.is_empty());
-    let demo = fixture.runnables("app/examples/demo.rs", None).await;
     let checks = fixture
         .runnables("app/examples/cases/checks.rs", None)
         .await;
-    assert!(demo.iter().any(|entry| entry.label == "tests in checks"));
     assert!(checks.iter().any(|entry| entry.label == "tests in checks"));
     let integration = fixture.runnables("app/tests/api.rs", None).await;
     assert_eq!(
@@ -186,7 +191,10 @@ async fn test_module_actions_agree_on_the_declaration_and_the_file() {
         mod tests;
         mod empty;
         mod disabled;
-        mod wrapper { mod only { #[test] fn works() {} } }
+        mod wrapper {
+            mod only { #[test] fn works() {} }
+            mod hidden { #![cfg(any())] #[test] fn hidden() {} }
+        }
 
         //- /src/tests/mod.rs
         #[path = "alternate.rs"] mod parser;
@@ -200,7 +208,7 @@ async fn test_module_actions_agree_on_the_declaration_and_the_file() {
 
         //- /src/empty.rs
         #[cfg(any())] #[test] fn disabled() {}
-        #[cfg_attr(any(), test)] fn helper() {}
+        #[cfg_attr(test, cfg_attr(any(), test))] fn helper() {}
 
         //- /src/disabled.rs
         #![cfg_attr(test, cfg(any()))]
@@ -255,5 +263,23 @@ async fn test_module_actions_agree_on_the_declaration_and_the_file() {
         child[0].args.executable_args,
         ["tests::parser::empty", "--exact", "--nocapture"]
     );
+
+    // Keep the same module membership while changing the test's name and location.
+    fixture
+        .did_change_full(
+            file,
+            3,
+            "fn helper() {}\n#[cfg_attr(test, tokio::test)] async fn renamed() {}",
+        )
+        .await;
+    let renamed = fixture.runnables(file, None).await;
+    assert_eq!(renamed[0].label, "test tests::parser::renamed");
+    let location = renamed[0].location.as_ref().unwrap();
+    assert_eq!(location.target_selection_range.start.line, 1);
+
+    // Removing the last test leaves only the lexer, so the parent group disappears.
+    fixture.did_change_full(file, 4, "fn helper() {}").await;
+    let root = fixture.runnables("src/lib.rs", None).await;
+    assert!(!root.iter().any(|entry| entry.label == "tests in tests"));
     fixture.shutdown().await;
 }

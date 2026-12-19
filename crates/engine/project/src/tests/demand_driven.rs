@@ -11,6 +11,42 @@ use rg_std::CancellationToken;
 use crate::{Project, SavedFileChange, profile_descriptors, testonly::ProjectSourceFixture};
 
 #[test]
+fn module_discovery_reuses_siblings_after_a_body_edit() -> anyhow::Result<()> {
+    // Compare the same edit in two targets of different sizes. The number of queries needed
+    // for the edited file can change, but it shouldn't grow with the number of other files.
+    let work_after_edit = |siblings: &str, file_count: usize| -> anyhow::Result<u64> {
+        let fixture = ProjectSourceFixture::build(&format!(
+            r#"
+//- /src/lib.rs crate:app
+mod cases;
+{siblings}
+//- /src/cases.rs
+#[test] fn works() {{}}
+//- /src/first.rs
+//- /src/second.rs
+"#
+        ));
+        let workspace = fixture.workspace_metadata();
+        let (krate, _) = workspace.targets().next().expect("fixture target");
+        let mut db = fixture_database(&workspace);
+        let before = db.run(|db| target_sources(db, krate))?;
+        assert_eq!(before.files.len(), file_count);
+
+        let edit = CapturedSource::new(fixture.path("src/cases.rs"), "#[test] fn works() { 1; }")?;
+        let inputs = SourceInput::editor_view(db.inputs(), &db.interner(), &[edit])?;
+        db.replace_inputs(inputs);
+        let after = db.run(|db| target_sources(db, krate))?;
+        assert_eq!(before, after);
+        Ok(db.statistics().executed)
+    };
+    assert_eq!(
+        work_after_edit("", 2)?,
+        work_after_edit("mod first; mod second;", 4)?
+    );
+    Ok(())
+}
+
+#[test]
 fn workspace_save_reuses_sysroot_module_discovery() -> anyhow::Result<()> {
     // An editable package can live inside the toolchain checkout.
     let app = "sysroot/library/app/src/lib.rs";
