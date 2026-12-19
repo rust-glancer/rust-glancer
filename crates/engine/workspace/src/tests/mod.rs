@@ -563,6 +563,94 @@ pub struct App;
 }
 
 #[test]
+fn target_requirements_enable_the_same_local_features_as_cargo() {
+    let fixture = fixture_crate(
+        r#"
+//- /Cargo.toml
+[package]
+name = "app"
+version = "0.1.0"
+edition = "2024"
+
+[features]
+demo = ["middle"]
+middle = ["inner", "demo", "strong/extra", "weak?/extra", "dep:explicit", "regular/extra"]
+inner = []
+regular = []
+
+[dependencies]
+strong = { package = "renamed", path = "strong", optional = true }
+weak = { path = "weak", optional = true }
+explicit = { path = "explicit", optional = true }
+regular = { path = "regular" }
+
+[[example]]
+name = "demo"
+required-features = ["demo"]
+
+//- /src/lib.rs
+//- /examples/demo.rs
+fn main() {}
+//- /strong/Cargo.toml
+[package]
+name = "renamed"
+version = "0.1.0"
+[features]
+extra = []
+//- /strong/src/lib.rs
+//- /weak/Cargo.toml
+[package]
+name = "weak"
+version = "0.1.0"
+[features]
+extra = []
+//- /weak/src/lib.rs
+//- /explicit/Cargo.toml
+[package]
+name = "explicit"
+version = "0.1.0"
+//- /explicit/src/lib.rs
+//- /regular/Cargo.toml
+[package]
+name = "regular"
+version = "0.1.0"
+[features]
+extra = []
+//- /regular/src/lib.rs
+"#,
+    );
+    // Discover the example with the default features. Ask Cargo separately what
+    // it enables when we pass the example's requirements on the command line.
+    let workspace =
+        WorkspaceMetadata::for_tests(fixture.metadata(), WorkspaceLoweringConfig::default())
+            .unwrap();
+    let app = workspace
+        .packages()
+        .iter()
+        .find(|p| p.name == "app")
+        .unwrap();
+    let example = app
+        .targets
+        .iter()
+        .find(|t| t.kind == TargetKind::Example)
+        .unwrap();
+    let cargo = package_cfg_options_for_config(
+        &fixture,
+        CargoMetadataConfig::default().custom_features(["demo"]),
+        "app",
+    );
+    let features = |cfg: &rg_cfg_eval::CfgOptions| {
+        cfg.key_values()
+            .iter()
+            .filter(|kv| kv.key() == "feature")
+            .map(|kv| kv.value().to_owned())
+            .collect::<BTreeSet<_>>()
+    };
+    let runnable = crate::CargoTarget::runnable_cfg(&app.cfg_options, &example.runnable_features);
+    assert_eq!(features(&runnable), features(&cargo));
+}
+
+#[test]
 fn cargo_metadata_preserves_the_workspace_lockfile_from_a_member() {
     let fixture = fixture_crate(
         r#"

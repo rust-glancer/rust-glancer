@@ -3,6 +3,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet, HashSet},
     path::PathBuf,
+    sync::Arc,
 };
 
 use rg_cfg_eval::{
@@ -98,20 +99,9 @@ impl DirectTests {
         let Self::Conditional(tests) = self else {
             return;
         };
-        let mut markers = Vec::new();
-        visit_guarded_outer_metas(function, UnsafeAttrHandling::Keep, |meta, guard| {
-            if rg_parse::is_test_attribute(&meta) {
-                markers.push(guard.unwrap_or(CfgPredicate::True));
-            }
-        });
-        if markers.is_empty() {
+        let Some(cfg) = TestModules::test_cfg(function) else {
             return;
-        }
-        // For `#[cfg(a)] #[cfg_attr(b, test)]`, both a and b must be enabled.
-        let mut cfg = CfgExpr::from_attrs(function);
-        if !markers.contains(&CfgPredicate::True) {
-            cfg.gates.push(CfgGate::Direct(CfgPredicate::Any(markers)));
-        }
+        };
         if cfg.gates.is_empty() {
             *self = Self::Always;
         } else {
@@ -136,6 +126,26 @@ pub struct TestModules {
 }
 
 impl TestModules {
+    /// The module action and the action above a function must agree on what counts
+    /// as a test. Keep the conditions until the caller knows the Cargo target.
+    pub fn test_cfg(function: &ast::Fn) -> Option<CfgExpr> {
+        let mut markers = Vec::new();
+        visit_guarded_outer_metas(function, UnsafeAttrHandling::Keep, |meta, guard| {
+            if rg_parse::is_test_attribute(&meta) {
+                markers.push(guard.unwrap_or(CfgPredicate::True));
+            }
+        });
+        if markers.is_empty() {
+            return None;
+        }
+        // For `#[cfg(a)] #[cfg_attr(b, test)]`, both a and b must be enabled.
+        let mut cfg = CfgExpr::from_attrs(function);
+        if !markers.contains(&CfgPredicate::True) {
+            cfg.gates.push(CfgGate::Direct(CfgPredicate::Any(markers)));
+        }
+        Some(cfg)
+    }
+
     /// A file imported by two different modules has no single test prefix.
     pub fn path(&self, file: FileId) -> Option<&[Name]> {
         self.paths.get(&file)?.as_option().map(Vec::as_slice)
@@ -154,39 +164,45 @@ pub struct TargetSources {
     pub files: Vec<FileId>,
     /// Candidate spellings used by the module resolver, including `#[path]` and symlinks.
     pub module_paths: BTreeMap<NativeOsString, FileId>,
-    pub tests: TestModules,
 }
 
 impl TargetSources {
-    /// Follow source files starting at a target root or a module reached by expansion.
+    /// Expansion can reach more files after the written modules have been collected.
     pub fn discover_file(
         db: &QueryContext<'_>,
         package: PackageSlot,
         root: FileId,
         context: &ModuleFileContext,
-        test_cfg: Option<CfgEvaluator<'_>>,
     ) -> ajika::Result<Self> {
-        let mut discovery = SourceDiscovery {
-            db,
-            package,
-            files: BTreeSet::new(),
-            module_paths: BTreeMap::new(),
-            active: HashSet::new(),
-            path: Vec::new(),
-            tests: TestModules::default(),
-        };
-        discovery.visit_file(root, context, test_cfg)?;
-        Ok(Self {
-            root,
-            files: discovery.files.into_iter().collect(),
-            module_paths: discovery.module_paths,
-            tests: discovery.tests,
-        })
+        let (sources, _) = SourceDiscovery::discover(db, package, root, context, None)?;
+        Ok(sources)
     }
 }
 
-#[ajika::query]
-pub fn target_sources(db: &QueryContext<'_>, target: CrateRef) -> ajika::Result<TargetSources> {
+/// Adding the first `#[test]` in a module changes its test actions. The declaration
+/// builder only needs to know whether the set of source files or their paths changed.
+#[ajika::output]
+struct TargetDiscovery {
+    sources: TargetSources,
+    tests: TestModules,
+}
+
+pub fn target_sources(
+    db: &QueryContext<'_>,
+    target: CrateRef,
+) -> ajika::Result<Arc<TargetSources>> {
+    target_discovery(db, target)?.sources.value(db)
+}
+
+pub fn test_modules<'db>(
+    db: &'db QueryContext<'db>,
+    target: CrateRef,
+) -> ajika::Result<&'db TestModules> {
+    target_discovery(db, target)?.tests.value_ref(db)
+}
+
+#[ajika::query(returns(ref))]
+fn target_discovery(db: &QueryContext<'_>, target: CrateRef) -> ajika::Result<TargetDiscovery> {
     let root_path = native_path(TargetInput::at(target).root_path(db)?)?;
     let Some(root) = SourceInput::file_at(db, &root_path)? else {
         return Err(ajika::Error::application(SourceError::Io {
@@ -201,7 +217,7 @@ pub fn target_sources(db: &QueryContext<'_>, target: CrateRef) -> ajika::Result<
     let options = if package.origin(db)? == PackageOrigin::Workspace {
         Some(CargoTarget::runnable_cfg(
             package.cfg(db)?.as_ref(),
-            &TargetInput::at(target).required_features(db)?,
+            &TargetInput::at(target).runnable_features(db)?,
         ))
     } else {
         None
@@ -209,7 +225,8 @@ pub fn target_sources(db: &QueryContext<'_>, target: CrateRef) -> ajika::Result<
     let test_cfg = options
         .as_ref()
         .map(|options| CfgEvaluator::new(options, true));
-    TargetSources::discover_file(db, target.package, root, &context, test_cfg)
+    let (sources, tests) = SourceDiscovery::discover(db, target.package, root, &context, test_cfg)?;
+    TargetDiscovery::new(db, sources, tests)
 }
 
 struct SourceDiscovery<'db> {
@@ -222,7 +239,32 @@ struct SourceDiscovery<'db> {
     tests: TestModules,
 }
 
-impl SourceDiscovery<'_> {
+impl<'db> SourceDiscovery<'db> {
+    fn discover(
+        db: &'db QueryContext<'db>,
+        package: PackageSlot,
+        root: FileId,
+        context: &ModuleFileContext,
+        test_cfg: Option<CfgEvaluator<'_>>,
+    ) -> ajika::Result<(TargetSources, TestModules)> {
+        let mut discovery = Self {
+            db,
+            package,
+            files: BTreeSet::new(),
+            module_paths: BTreeMap::new(),
+            active: HashSet::new(),
+            path: Vec::new(),
+            tests: TestModules::default(),
+        };
+        discovery.visit_file(root, context, test_cfg)?;
+        let sources = TargetSources {
+            root,
+            files: discovery.files.into_iter().collect(),
+            module_paths: discovery.module_paths,
+        };
+        Ok((sources, discovery.tests))
+    }
+
     fn visit_file(
         &mut self,
         file: FileId,

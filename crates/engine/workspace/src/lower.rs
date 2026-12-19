@@ -1,5 +1,5 @@
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeSet, HashMap, HashSet},
     io,
     path::{Path, PathBuf},
 };
@@ -226,7 +226,15 @@ impl CargoMetadataLowerer {
         let targets: Vec<_> = package
             .targets
             .iter()
-            .map(|target| self.target(target, raw_package_root, package_root, is_workspace_member))
+            .map(|target| {
+                self.target(
+                    target,
+                    &package,
+                    raw_package_root,
+                    package_root,
+                    is_workspace_member,
+                )
+            })
             .collect::<WorkspaceMetadataResult<Vec<_>>>()?
             .into_iter()
             .flatten()
@@ -287,6 +295,7 @@ impl CargoMetadataLowerer {
     fn target(
         &self,
         target: &cargo_metadata::Target,
+        package: &cargo_metadata::Package,
         raw_package_root: &Path,
         package_root: &Path,
         is_workspace_member: bool,
@@ -305,8 +314,41 @@ impl CargoMetadataLowerer {
             name: target.name.to_string(),
             kind: self.target_kind(target),
             required_features: target.required_features.clone(),
+            runnable_features: Self::runnable_features(package, &target.required_features),
             src_path,
         }))
+    }
+
+    /// Cargo's resolved graph already includes the workspace feature selection. Launching
+    /// a target can add more, e.g. an example requires `demo` and `demo = ["inner"]`.
+    fn runnable_features(package: &cargo_metadata::Package, required: &[String]) -> Vec<String> {
+        let mut pending: Vec<_> = required.iter().map(String::as_str).collect();
+        let mut enabled = BTreeSet::new();
+        while let Some(feature) = pending.pop() {
+            // `dep:foo` and `foo?/bar` don't activate local features. A strong
+            // `foo/bar` can activate the optional dependency's implicit feature.
+            if feature.starts_with("dep:") {
+                continue;
+            }
+            let name = if let Some((dependency, _)) = feature.split_once('/') {
+                if dependency.ends_with('?')
+                    || !package.dependencies.iter().any(|dep| {
+                        dep.optional && dep.rename.as_deref().unwrap_or(&dep.name) == dependency
+                    })
+                {
+                    continue;
+                }
+                dependency
+            } else {
+                feature
+            };
+            if let Some(children) = package.features.get(name)
+                && enabled.insert(name)
+            {
+                pending.extend(children.iter().map(String::as_str));
+            }
+        }
+        enabled.into_iter().map(str::to_owned).collect()
     }
 
     fn normalize_target_src_path(

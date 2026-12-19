@@ -11,7 +11,7 @@ use rg_ir_model::{
     CrateRef, DefMapRef, FileId, ItemStoreRef, LocalDefRef, ModuleRef, PackageSlot,
     SemanticItemRef, SourceId, Span,
 };
-use rg_item_tree::{TargetSources, target_sources};
+use rg_item_tree::{TestModules, target_sources, test_modules};
 use rg_parse::SourceReader;
 use rg_semantic_ir::{
     AssociatedItemStore, ItemLookupQuery, ItemMacroCopyIndex, ItemReader, ItemSourceView,
@@ -132,9 +132,13 @@ impl<'db> IndexedViewDb<'db> {
         SourceReader::new(self.queries)
     }
 
+    pub fn target_root(&self, krate: CrateRef) -> anyhow::Result<FileId> {
+        Ok(target_sources(self.queries, krate)?.root)
+    }
+
     /// Written modules include test-only sources outside the active semantic configuration.
-    pub fn target_sources(&self, krate: CrateRef) -> anyhow::Result<Arc<TargetSources>> {
-        Ok(target_sources(self.queries, krate)?)
+    pub fn test_modules(&self, krate: CrateRef) -> anyhow::Result<&'db TestModules> {
+        Ok(test_modules(self.queries, krate)?)
     }
 
     pub(crate) fn crate_config(&self, krate: CrateRef) -> anyhow::Result<CrateConfig> {

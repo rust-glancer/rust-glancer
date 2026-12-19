@@ -12,7 +12,7 @@ use rg_ir_model::{CrateRef, DefMapRef, FileId, ModuleRef};
 use rg_item_tree::ItemTrees;
 use rg_parse::ModuleFileContext;
 use rg_text::{Name, RustEdition};
-use rg_workspace::CargoTarget;
+use rg_workspace::TargetKind;
 
 use super::{
     MacroSourceFileResolutions,
@@ -30,8 +30,10 @@ pub(crate) use self::declarations::DeclarationCollector;
 #[allow(clippy::too_many_arguments)]
 pub(super) fn collect_crate(
     crate_ref: CrateRef,
-    target: &CargoTarget,
+    crate_name: String,
+    target_kind: TargetKind,
     root_file_id: FileId,
+    context: ModuleFileContext,
     edition: RustEdition,
     cfg_options: CfgOptions,
     may_have_expanders: bool,
@@ -58,11 +60,11 @@ pub(super) fn collect_crate(
     let root_module = builder.alloc_module(root);
     let mut state = CrateBuilder {
         crate_ref,
-        crate_name: target.name.clone(),
+        crate_name,
         root_module,
         edition,
         cfg_options,
-        target_kind: target.kind.clone(),
+        target_kind,
         known_module_files,
         def_map_builder: builder,
         generated_items: GeneratedItemStore::new(GeneratedSourceStoreId::Target),
@@ -78,7 +80,6 @@ pub(super) fn collect_crate(
         pending_includes: Vec::new(),
         macro_expansion_limit: None,
     };
-    let context = Arc::new(ModuleFileContext::for_target_root(&target.src_path));
     DeclarationCollector::new(
         &mut state,
         item_tree_package,
@@ -86,7 +87,7 @@ pub(super) fn collect_crate(
         MacroCallOrigin::Source,
         None,
     )
-    .collect_module_file(root_module, root_file_id, context)
-    .with_context(|| format!("collect crate scope for {}", target.name))?;
+    .collect_module_file(root_module, root_file_id, Arc::new(context))
+    .with_context(|| format!("collect crate scope for {}", state.crate_name))?;
     Ok(state)
 }

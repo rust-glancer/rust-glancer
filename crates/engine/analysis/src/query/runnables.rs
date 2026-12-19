@@ -22,21 +22,22 @@ impl Analysis<'_> {
                 return Ok(Vec::new());
             };
             let package = &self.workspace.packages()[krate.package.0];
-            let sources = self.view_db().target_sources(krate)?;
-            let path = sources.tests.path(file);
-            let binary = target.kind.supports_cargo_run() && file == sources.root;
+            let tests = self.view_db().test_modules(krate)?;
+            let path = tests.path(file);
+            let binary =
+                target.kind.supports_cargo_run() && file == self.view_db().target_root(krate)?;
             if path.is_none() && !binary {
                 return Ok(Vec::new());
             }
 
             // A binary can have a main and tests under opposite cfg(test) gates.
             let options =
-                CargoTarget::runnable_cfg(&package.cfg_options, &target.required_features);
+                CargoTarget::runnable_cfg(&package.cfg_options, &target.runnable_features);
             let source = self.source_syntax(krate, file)?;
             let binary_cfg = CfgEvaluator::new(&options, false);
             let mut collector = RunnableCollector {
                 renderer: SyntaxRenderer::new(package.edition),
-                tests: &sources.tests,
+                tests,
                 test_cfg: path.map(|_| CfgEvaluator::new(&options, true)),
                 binary_cfg,
                 path: path.unwrap_or_default().to_vec(),
@@ -123,18 +124,14 @@ impl RunnableCollector<'_> {
             return Some(RunnableKind::Main);
         }
         let cfg = self.test_cfg?;
-        if !cfg.is_syntax_enabled(function) {
-            return None;
-        }
-
-        let attrs = cfg.active_metas(function.attrs());
-        if !attrs.iter().any(rg_parse::is_test_attribute) {
+        if !cfg.is_enabled(&TestModules::test_cfg(function)?) {
             return None;
         }
         self.path.push(Name::new(name.text()));
         let path = self.test_path();
         self.path.pop();
-        let ignored = attrs
+        let ignored = cfg
+            .active_metas(function.attrs())
             .iter()
             .any(|meta| meta.simple_name().as_deref() == Some("ignore"));
         Some(RunnableKind::Test { path, ignored })

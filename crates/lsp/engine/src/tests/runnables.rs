@@ -1,4 +1,5 @@
 use gen_lsp_types::Position;
+use rg_lsp_proto::RunnableAction;
 
 use super::utils::LspEngineFixture;
 
@@ -37,7 +38,9 @@ async fn runnables_use_the_edited_module_tree_and_the_selected_cargo_target() {
 
         [features]
         extra = []
-        demo = []
+        demo = ["middle"]
+        middle = ["inner"]
+        inner = []
 
         [[example]]
         name = "demo"
@@ -55,7 +58,8 @@ async fn runnables_use_the_edited_module_tree_and_the_selected_cargo_target() {
         #[cfg(test)] #[path = "cases/checks.rs"] mod checks;
 
         //- /app/examples/cases/checks.rs
-        #[cfg(feature = "demo")] #[cfg_attr(test, tokio::test)] async fn enabled() {}
+        #[cfg(feature = "inner")] #[cfg_attr(test, tokio::test)] async fn enabled() {}
+        mod fallback { #[cfg(not(feature = "inner"))] #[test] fn disabled() {} }
 
         //- /app/tests/api.rs
         #[test] fn works() {}
@@ -129,6 +133,11 @@ async fn runnables_use_the_edited_module_tree_and_the_selected_cargo_target() {
         entries[2].args.executable_args,
         ["parser::tests::", "--nocapture"]
     );
+    let all = &entries[3];
+    assert_eq!(all.action, RunnableAction::AllTests);
+    assert!(all.location.is_none());
+    assert_eq!(all.args.cargo_args, test.args.cargo_args);
+    assert_eq!(all.args.executable_args, ["--nocapture"]);
 
     let cursor = test.location.as_ref().unwrap().target_selection_range.start;
     let matches = fixture.runnables("app/src/other.rs", Some(cursor)).await;
@@ -158,11 +167,22 @@ async fn runnables_use_the_edited_module_tree_and_the_selected_cargo_target() {
         ]
     );
     assert!(example[0].location.is_some());
+    assert_eq!(example[0].args.cwd, example[0].args.workspace_root);
     assert!(example[0].args.executable_args.is_empty());
     let checks = fixture
         .runnables("app/examples/cases/checks.rs", None)
         .await;
     assert!(checks.iter().any(|entry| entry.label == "tests in checks"));
+    assert!(
+        checks
+            .iter()
+            .any(|entry| entry.label == "test checks::enabled")
+    );
+    assert!(
+        !checks
+            .iter()
+            .any(|entry| entry.label == "test checks::fallback::disabled")
+    );
     let integration = fixture.runnables("app/tests/api.rs", None).await;
     assert_eq!(
         integration[0].args.cargo_args[..5],

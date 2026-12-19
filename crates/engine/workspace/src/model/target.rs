@@ -10,16 +10,19 @@ pub struct CargoTarget {
     pub name: String,
     pub kind: TargetKind,
     pub src_path: PathBuf,
+    /// Pass the manifest's `required-features` to Cargo unchanged.
     pub required_features: Vec<String>,
+    /// Package features enabled by those requirements, including transitive ones.
+    pub runnable_features: Vec<String>,
 }
 
 impl CargoTarget {
     /// Cargo needs the target's required features even when they aren't enabled
     /// for the whole package. The caller chooses cfg(test) for each invocation.
-    pub fn runnable_cfg(package: &CfgOptions, required_features: &[String]) -> CfgOptions {
+    pub fn runnable_cfg(package: &CfgOptions, runnable_features: &[String]) -> CfgOptions {
         let mut cfg = package.clone();
         cfg.remove_atom("test");
-        for feature in required_features {
+        for feature in runnable_features {
             cfg.insert_key_value("feature", feature);
         }
         cfg
