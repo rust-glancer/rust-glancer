@@ -26,11 +26,12 @@ pub use self::{
     model::{
         CodeAction, CodeActionEdit, CodeActionKind, CompletionAdditionalEdit,
         CompletionApplicability, CompletionEdit, CompletionImport, CompletionInsertText,
-        CompletionItem, CompletionKind, CompletionResult, CompletionTarget, DocumentSymbol,
-        DocumentationLink, Fold, FoldKind, Highlight, HighlightKind, HoverBlock, HoverInfo,
-        InlayHint, InlayHintKind, InlayHintPosition, KeywordCompletion, NavigationTarget,
-        NavigationTargetKind, ReferenceLocation, RenameEdit, RenameResult, RenameTarget, Runnable,
-        RunnableKind, SignatureHelp, SymbolAt, SyntheticCompletionTarget, WorkspaceSymbol,
+        CompletionItem, CompletionKind, CompletionLabelDetails, CompletionResult, CompletionTarget,
+        DocumentSymbol, DocumentationLink, Fold, FoldKind, Highlight, HighlightKind, HoverBlock,
+        HoverInfo, InlayHint, InlayHintKind, InlayHintPosition, KeywordCompletion,
+        NavigationTarget, NavigationTargetKind, ReferenceLocation, RenameEdit, RenameResult,
+        RenameTarget, Runnable, RunnableKind, SignatureHelp, SymbolAt, SyntheticCompletionTarget,
+        WorkspaceSymbol,
     },
     query::{
         code_action::{CodeActionKinds, CodeActionQuery, CodeActionTrigger},

@@ -16,6 +16,8 @@ use crate::CompletionRelevance;
 pub struct CompletionItem {
     /// Name shown as the completion row's primary label.
     pub label: String,
+    /// Additional text for the completion list. This never participates in matching or insertion.
+    pub label_details: Option<CompletionLabelDetails>,
     /// Text used by the client to filter this row when the replacement span includes syntax
     /// beyond the partial name. For an edit replacing `fn re`, this must be `fn required` rather
     /// than only `required`, because the client matches the complete replaced source prefix.
@@ -26,7 +28,7 @@ pub struct CompletionItem {
     pub target: CompletionTarget,
     /// Whether semantic lookup proved that the candidate applies at this site.
     pub applicability: CompletionApplicability,
-    /// Compact signature or category text displayed beside the label.
+    /// Full signature or category text shown when the user selects this row.
     pub detail: Option<String>,
     /// Declaration documentation before client-specific markup conversion.
     pub documentation: Option<String>,
@@ -38,6 +40,15 @@ pub struct CompletionItem {
     pub edit: Option<CompletionEdit>,
     /// Import to plan when the editor resolves this item.
     pub import: Option<CompletionImport>,
+}
+
+/// For `Args::parse`, show `() (as Parser)` after the name and `fn() -> Self` on the right.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CompletionLabelDetails {
+    /// `()` or `(…)` when the edit inserts a call, empty otherwise.
+    pub call_suffix: &'static str,
+    pub trait_name: Option<String>,
+    pub description: String,
 }
 
 /// Candidates and whether typing more can reveal additional import candidates.

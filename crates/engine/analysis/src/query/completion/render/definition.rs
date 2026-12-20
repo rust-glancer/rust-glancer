@@ -70,6 +70,7 @@ impl<'a, 'db, 'source> DefinitionCompletionRenderer<'a, 'db, 'source> {
             };
             return Ok(Some(
                 FunctionCompletionRenderer::new(self.query, self.syntax).completion(
+                    &members,
                     FunctionCompletionRequest {
                         function,
                         label_override: Some(request.candidate.label()),
@@ -80,7 +81,7 @@ impl<'a, 'db, 'source> DefinitionCompletionRenderer<'a, 'db, 'source> {
                         sort_policy: request.sort_policy,
                         sort_priority: request.sort_priority,
                     },
-                ),
+                )?,
             ));
         }
 
@@ -92,6 +93,7 @@ impl<'a, 'db, 'source> DefinitionCompletionRenderer<'a, 'db, 'source> {
         let kind = request.candidate.kind();
         Ok(Some(CompletionItem {
             label: label.clone(),
+            label_details: None,
             filter_text: None,
             kind,
             target,

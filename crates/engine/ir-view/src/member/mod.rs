@@ -440,6 +440,17 @@ impl<'a, 'db> MemberView<'a, 'db> {
             .map(|data| MemberFunction { function, data }))
     }
 
+    /// An inherited method belongs to the trait that declares it, even when the
+    /// receiver was found through a bound on a child trait.
+    pub fn declaring_trait_name(&self, function: FunctionRef) -> anyhow::Result<Option<&str>> {
+        let Some(owner) = function.declaring_trait() else {
+            return Ok(None);
+        };
+        Ok(ItemStoreQuery::new(self.db)
+            .trait_data(owner)?
+            .map(|data| data.name.as_str()))
+    }
+
     /// Return borrowed data for one enum variant.
     #[rg_std::cancelable("enum variant projection", token = self.db)]
     pub fn enum_variant(

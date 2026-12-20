@@ -68,6 +68,7 @@ impl FieldCompletionRenderer {
         let label = self.syntax.field_key(key).to_string();
         Some(CompletionItem {
             label: label.clone(),
+            label_details: None,
             filter_text: None,
             kind: CompletionKind::Field,
             target,

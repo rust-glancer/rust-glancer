@@ -718,6 +718,7 @@ impl AnalysisQuerySnapshot<'_, '_> {
                 let mut completion_query = CompletionQuery::new(target, file_id, offset)
                     .with_client_capabilities(CompletionClientCapabilities {
                         snippet_support: true,
+                        label_details_support: true,
                         auto_import: query.auto_import,
                     });
                 // The snapshot checks which imports apply, even on a busy test runner.

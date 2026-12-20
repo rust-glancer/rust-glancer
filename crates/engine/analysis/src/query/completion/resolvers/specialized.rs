@@ -165,6 +165,7 @@ impl<'a, 'db, 'source> SpecializedCompletionResolver<'a, 'db, 'source> {
             let target = candidate.target();
             completions.push(CompletionItem {
                 label: label.clone(),
+                label_details: None,
                 filter_text: None,
                 kind,
                 target,
@@ -196,6 +197,7 @@ impl<'a, 'db, 'source> SpecializedCompletionResolver<'a, 'db, 'source> {
             let target = candidate.target();
             completions.push(CompletionItem {
                 label: label.clone(),
+                label_details: None,
                 filter_text: None,
                 kind: CompletionKind::Const,
                 target,

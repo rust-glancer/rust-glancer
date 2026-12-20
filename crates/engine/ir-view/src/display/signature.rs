@@ -15,8 +15,8 @@ use anyhow::Context as _;
 use rg_body_ir::BindingData;
 use rg_ir_model::Mutability;
 use rg_item_tree::{
-    EnumVariantItem, FieldItem, FieldList, GenericParams, ParamItem, TypeOrConstParamData, TypeRef,
-    VisibilityLevel, WherePredicate,
+    EnumVariantItem, FieldItem, FieldList, GenericParams, ParamItem, ParamKind,
+    TypeOrConstParamData, TypeRef, VisibilityLevel, WherePredicate,
 };
 use rg_semantic_ir::{
     ConstData, EnumData, FieldData, FunctionData, FunctionSignature, ItemStoreQuery, StaticData,
@@ -153,7 +153,7 @@ impl SignatureRenderer {
     ) -> anyhow::Result<String> {
         let mut signature = String::new();
         Self::write_function_prefix(&mut signature, &data.signature);
-        write!(signature, "{}", self.syntax.identifier(&data.name))
+        write!(signature, " {}", self.syntax.identifier(&data.name))
             .expect("string writes should not fail");
         self.write_trait_impl_generic_params(&mut signature, data.signature.generics());
         signature.push('(');
@@ -208,6 +208,32 @@ impl SignatureRenderer {
     /// Render a function reached through the editor-facing member projection.
     pub fn member_function_signature(&self, function: MemberFunction<'_>) -> String {
         self.function_signature(function.data())
+    }
+
+    /// The completion list already shows the name. Keep the receiver and argument types
+    /// so `fn read<T>(&self, buf: &mut T) -> usize` fits as `fn(&self, &mut T) -> usize`.
+    pub fn compact_function_signature(&self, function: MemberFunction<'_>) -> String {
+        let signature = &function.data().signature;
+        let mut output = String::new();
+        Self::write_function_prefix(&mut output, signature);
+        output.push('(');
+        for (index, param) in signature.params().iter().enumerate() {
+            if index > 0 {
+                output.push_str(", ");
+            }
+            match param.kind {
+                ParamKind::SelfParam(_) => output.push_str(&param.pat),
+                ParamKind::Variadic => output.push_str("..."),
+                ParamKind::Normal => match &param.ty {
+                    Some(ty) => write!(output, "{}", self.syntax.type_ref(ty))
+                        .expect("string writes should not fail"),
+                    None => output.push('_'),
+                },
+            }
+        }
+        output.push(')');
+        self.write_return_type(&mut output, signature);
+        output
     }
 
     /// Render the declaration and locate the parameters the caller writes as arguments.
@@ -439,7 +465,7 @@ impl SignatureRenderer {
             output.push_str(abi);
             output.push(' ');
         }
-        output.push_str("fn ");
+        output.push_str("fn");
     }
 
     fn render_function_signature(
@@ -449,7 +475,7 @@ impl SignatureRenderer {
     ) -> String {
         let mut signature = Self::visibility_prefix(&data.visibility);
         Self::write_function_prefix(&mut signature, &data.signature);
-        write!(signature, "{}", self.syntax.identifier(&data.name))
+        write!(signature, " {}", self.syntax.identifier(&data.name))
             .expect("string writes should not fail");
         let generics = data.signature.generics();
         signature.push_str(&self.generic_params_opt(generics));
@@ -463,16 +489,19 @@ impl SignatureRenderer {
             parameter_range(index, start..signature.len());
         }
         signature.push(')');
-        if let Some(ret_ty) = data.signature.ret_ty()
-            && !matches!(ret_ty, TypeRef::Unit)
-        {
-            signature.push_str(" -> ");
-            write!(signature, "{}", self.syntax.type_ref(ret_ty))
-                .expect("string writes should not fail");
-        }
+        self.write_return_type(&mut signature, &data.signature);
         signature.push_str(&self.where_clause_opt(generics));
 
         signature
+    }
+
+    fn write_return_type(&self, output: &mut String, signature: &FunctionSignature) {
+        if let Some(ret_ty) = signature.ret_ty()
+            && !matches!(ret_ty, TypeRef::Unit)
+        {
+            write!(output, " -> {}", self.syntax.type_ref(ret_ty))
+                .expect("string writes should not fail");
+        }
     }
 
     fn param_signature(&self, param: &ParamItem) -> String {

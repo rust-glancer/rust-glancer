@@ -122,6 +122,7 @@ impl<'a, 'db, 'source> TraitImplCompletionResolver<'a, 'db, 'source> {
             };
             completions.push(CompletionItem {
                 label: member.label().to_string(),
+                label_details: None,
                 filter_text: site.filter_text(member.label()),
                 kind,
                 target,

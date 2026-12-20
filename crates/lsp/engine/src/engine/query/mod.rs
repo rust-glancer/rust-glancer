@@ -143,6 +143,7 @@ impl<'a> QueryRunner<'a> {
                 let mut query = CompletionQuery::new(target.crate_ref, target.file, offset)
                     .with_client_capabilities(AnalysisCompletionClientCapabilities {
                         snippet_support: client_capabilities.snippet_support,
+                        label_details_support: client_capabilities.label_details_support,
                         auto_import: client_capabilities.resolve_additional_text_edits,
                     });
                 query = match completion_source.as_ref() {
