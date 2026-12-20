@@ -29,8 +29,7 @@ impl zed::Extension for RustGlancerExtension {
         let settings = LspSettings::for_worktree(language_server_id.as_ref(), worktree)?;
         let binary = settings.binary;
 
-        // User-controlled installations come first. This keeps local development and system
-        // packages predictable; the pinned managed release is only the zero-configuration path.
+        // Local installations take precedence even if the project pins a managed version.
         let installed_command = binary
             .as_ref()
             .and_then(|binary| binary.path.as_deref())
@@ -44,7 +43,11 @@ impl zed::Extension for RustGlancerExtension {
             );
             command
         } else {
-            server::ManagedServer::ensure_installed(language_server_id)?
+            let version = settings
+                .settings
+                .as_ref()
+                .and_then(|settings| settings.get("server_version"));
+            server::ManagedServer::ensure_installed(language_server_id, version)?
         };
         let args = binary
             .as_ref()
