@@ -559,6 +559,7 @@ impl KeywordCandidate {
         let target = CompletionTarget::Keyword(self.keyword);
         CompletionItem {
             label: self.label.to_string(),
+            label_details: None,
             filter_text: None,
             kind: CompletionKind::Keyword,
             target,

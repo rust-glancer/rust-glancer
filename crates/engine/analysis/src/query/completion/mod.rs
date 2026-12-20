@@ -99,6 +99,8 @@ impl<'source> CompletionSource<'source> {
 pub struct CompletionClientCapabilities {
     /// Whether insertion text may contain LSP snippet placeholders.
     pub snippet_support: bool,
+    /// Whether the editor can display a suffix and a separate description on each row.
+    pub label_details_support: bool,
     /// Whether the caller can ask for the import edit of a selected completion.
     pub auto_import: bool,
 }

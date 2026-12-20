@@ -646,20 +646,21 @@ impl LspEngineFixture {
         &self,
         document: &DirtyDocument,
         marker: &str,
+        capabilities: CompletionClientCapabilities,
     ) -> Vec<CompletionItem> {
         let position = self.marker_position(QueryMarkers::Dirty(document), marker);
         let input = self.position_snapshot(self.fixture.path(document.path), position);
-        self.completion_items(input).await
+        self.completion_items(input, capabilities).await
     }
 
-    async fn completion_items(&self, input: DocumentPositionSnapshot) -> Vec<CompletionItem> {
+    async fn completion_items(
+        &self,
+        input: DocumentPositionSnapshot,
+        capabilities: CompletionClientCapabilities,
+    ) -> Vec<CompletionItem> {
         self.service
             .clone()
-            .completion(
-                context::current(),
-                input,
-                CompletionClientCapabilities::default(),
-            )
+            .completion(context::current(), input, capabilities)
             .await
             .expect("completion query should succeed")
             .into_value()
@@ -995,7 +996,9 @@ impl LspEngineFixture {
                 let document = self.document_snapshot(path.clone());
                 let current_text = document.document().text().to_string();
                 let input = document.with_position(position);
-                let completions = self.completion_items(input).await;
+                let completions = self
+                    .completion_items(input, CompletionClientCapabilities::default())
+                    .await;
                 Self::assert_completion_edits_fit_source(&current_text, &completions);
 
                 self.render_completions(rendered, path.as_path(), &completions);

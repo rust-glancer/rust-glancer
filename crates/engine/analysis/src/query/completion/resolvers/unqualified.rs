@@ -501,6 +501,7 @@ impl<'a, 'db, 'source> UnqualifiedCompletionResolver<'a, 'db, 'source> {
             let insert = format!("{qualifier}::{label}");
             let mut completion = CompletionItem {
                 label: label.clone(),
+                label_details: None,
                 filter_text: None,
                 kind: CompletionKind::EnumVariant,
                 target,
@@ -560,6 +561,7 @@ impl<'a, 'db, 'source> UnqualifiedCompletionResolver<'a, 'db, 'source> {
         };
         completions.push(CompletionItem {
             label: label.clone(),
+            label_details: None,
             filter_text: None,
             kind,
             target,
@@ -600,6 +602,7 @@ impl<'a, 'db, 'source> UnqualifiedCompletionResolver<'a, 'db, 'source> {
                 return Ok(());
             };
             let completion = FunctionCompletionRenderer::new(self.query, syntax).completion(
+                &members,
                 FunctionCompletionRequest {
                     function,
                     label_override: Some(candidate.label()),
@@ -612,7 +615,7 @@ impl<'a, 'db, 'source> UnqualifiedCompletionResolver<'a, 'db, 'source> {
                         candidate.scope_distance(),
                     )),
                 },
-            );
+            )?;
             completions.push(completion);
             return Ok(());
         }
@@ -634,6 +637,7 @@ impl<'a, 'db, 'source> UnqualifiedCompletionResolver<'a, 'db, 'source> {
         let mut completion =
             CompletionItem {
                 label: label.clone(),
+                label_details: None,
                 filter_text: None,
                 kind,
                 target,

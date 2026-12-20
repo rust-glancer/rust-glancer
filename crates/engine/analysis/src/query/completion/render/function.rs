@@ -7,14 +7,14 @@
 
 use rg_ir_view::{
     display::{signature::SignatureRenderer, syntax::SyntaxRenderer},
-    member::MemberFunction,
+    member::{MemberFunction, MemberView},
 };
 
 use super::{CallCompletionKind, escape_lsp_snippet_text};
 use crate::{
     model::{
         CompletionApplicability, CompletionEdit, CompletionInsertText, CompletionItem,
-        CompletionKind, CompletionTarget,
+        CompletionKind, CompletionLabelDetails, CompletionTarget,
     },
     query::completion::{
         CompletionContext,
@@ -46,45 +46,67 @@ impl<'source> FunctionCompletionRenderer<'source> {
     }
 
     /// Builds display and snippet metadata for a resolved function declaration.
-    pub(crate) fn completion(&self, request: FunctionCompletionRequest<'_, '_>) -> CompletionItem {
+    pub(crate) fn completion(
+        &self,
+        members: &MemberView<'_, '_>,
+        request: FunctionCompletionRequest<'_, '_>,
+    ) -> anyhow::Result<CompletionItem> {
         let function = request.function;
         let label = request.label_override.unwrap_or_else(|| function.name());
         let label = self.syntax.identifier(label).to_string();
-        let inserts_call = self.query.inserts_call(request.call_completion);
-        let insert_text = if inserts_call {
+        let (insert_text, call_suffix) = if self.query.inserts_call(request.call_completion) {
             let skip_self = matches!(request.call_completion, CallCompletionKind::MethodCall);
-            CompletionInsertText::Snippet(Self::call_snippet(&label, function, skip_self))
+            Self::call_snippet(&label, function, skip_self)
         } else {
-            CompletionInsertText::Plain
+            (CompletionInsertText::Plain, "")
+        };
+
+        // Keep the name itself unchanged. The editor uses it to filter completions and
+        // we also need the original name when rechecking an import after an edit.
+        let signatures = SignatureRenderer::new(self.syntax.edition());
+        let label_details = if self.query.client_capabilities.label_details_support {
+            Some(CompletionLabelDetails {
+                call_suffix,
+                trait_name: members
+                    .declaring_trait_name(function.function_ref())?
+                    .map(|name| self.syntax.identifier(name).to_string()),
+                description: signatures.compact_function_signature(function),
+            })
+        } else {
+            None
         };
 
         let target = CompletionTarget::Function(function.function_ref());
-        CompletionItem {
+        Ok(CompletionItem {
             relevance: request.sort_policy.relevance(request.sort_priority),
             label,
+            label_details,
             filter_text: None,
             kind: request.kind,
             target,
             applicability: request.applicability,
-            detail: Some(
-                SignatureRenderer::new(self.syntax.edition()).member_function_signature(function),
-            ),
+            detail: Some(signatures.member_function_signature(function)),
             documentation: function.docs_text(),
             insert_text,
             edit: Some(request.edit),
             import: None,
-        }
+        })
     }
 
-    fn call_snippet(label: &str, function: MemberFunction<'_>, skip_self: bool) -> String {
+    /// Only show the ellipsis if the snippet actually inserts an argument. For instance,
+    /// `value.read()` and `Reader::read(&value)` have different labels for the same method.
+    fn call_snippet(
+        label: &str,
+        function: MemberFunction<'_>,
+        skip_self: bool,
+    ) -> (CompletionInsertText, &'static str) {
         let mut snippet = escape_lsp_snippet_text(label);
         snippet.push('(');
-
-        for (idx, param) in function
+        let arguments = function
             .parameters()
-            .filter(|param| !(skip_self && param.is_receiver()))
-            .enumerate()
-        {
+            .skip(usize::from(skip_self && function.has_self_receiver()));
+        let parens = if arguments.len() == 0 { "()" } else { "(…)" };
+        for (idx, param) in arguments.enumerate() {
             if idx > 0 {
                 snippet.push_str(", ");
             }
@@ -100,6 +122,6 @@ impl<'source> FunctionCompletionRenderer<'source> {
 
         snippet.push(')');
         snippet.push_str("$0");
-        snippet
+        (CompletionInsertText::Snippet(snippet), parens)
     }
 }

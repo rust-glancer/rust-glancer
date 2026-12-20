@@ -20,16 +20,12 @@ pub(crate) fn completion_candidate(
     label_details_support: bool,
 ) -> CompletionCandidate {
     let mut detail = completion_detail(item.detail, item.applicability);
-    let mut label_details = None;
-    if let Some(import) = &item.import {
+    let import_hint = item.import.as_ref().map(|import| {
         let alias = if import.anonymous { " as _" } else { "" };
-        let hint = format!("use {}{alias}", import.display_path);
-        if label_details_support {
-            label_details = Some(CompletionItemLabelDetails {
-                detail: Some(format!(" ({hint})")),
-                description: detail.clone(),
-            });
-        } else {
+        format!("use {}{alias}", import.display_path)
+    });
+    let label_details = if !label_details_support {
+        if let Some(hint) = import_hint {
             // Keep the hint visible for clients with a single detail field. Resolve uses
             // the primary label to find the completed name even after the client inserts it.
             detail = Some(match detail {
@@ -37,7 +33,26 @@ pub(crate) fn completion_candidate(
                 None => hint,
             });
         }
-    }
+        None
+    } else if let Some(details) = item.label_details {
+        // Show the path we will import in place of the trait name. Either hint follows
+        // the call preview, as in `read(…) (use std::io::Read as _)`.
+        let call = details.call_suffix;
+        let suffix = match (import_hint, details.trait_name) {
+            (Some(hint), _) => Some(format!("{call} ({hint})")),
+            (None, Some(name)) => Some(format!("{call} (as {name})")),
+            (None, None) => (!call.is_empty()).then(|| call.to_owned()),
+        };
+        Some(CompletionItemLabelDetails {
+            detail: suffix,
+            description: completion_detail(Some(details.description), item.applicability),
+        })
+    } else {
+        import_hint.map(|hint| CompletionItemLabelDetails {
+            detail: Some(format!(" ({hint})")),
+            description: detail.clone(),
+        })
+    };
     let insert_text_format = completion_insert_text_format(&item.insert_text);
     let text_edit = completion_text_edit(&item.label, item.insert_text, item.edit, line_index);
     CompletionCandidate {
@@ -177,6 +192,7 @@ mod tests {
         let completion = completion_candidate(
             CompletionItem {
                 label: "name".to_string(),
+                label_details: None,
                 filter_text: Some("na".to_string()),
                 kind: CompletionKind::InherentMethod,
                 target: CompletionTarget::Keyword(KeywordCompletion::Fn),
@@ -230,6 +246,7 @@ mod tests {
         let candidate = completion_candidate(
             CompletionItem {
                 label: "HashMap".to_string(),
+                label_details: None,
                 filter_text: None,
                 kind: CompletionKind::Keyword,
                 target: CompletionTarget::Keyword(KeywordCompletion::Use),

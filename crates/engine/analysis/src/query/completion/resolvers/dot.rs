@@ -155,16 +155,19 @@ impl<'a, 'db, 'source> DotCompletionResolver<'a, 'db, 'source> {
                     (CompletionKind::TraitMethod, applicability.into())
                 }
             };
-            let mut completion = function_renderer.completion(FunctionCompletionRequest {
-                function,
-                label_override: None,
-                kind,
-                applicability,
-                edit,
-                call_completion,
-                sort_policy: CompletionSortPolicy::General,
-                sort_priority: Some(CompletionSortPriority::Member),
-            });
+            let mut completion = function_renderer.completion(
+                &members,
+                FunctionCompletionRequest {
+                    function,
+                    label_override: None,
+                    kind,
+                    applicability,
+                    edit,
+                    call_completion,
+                    sort_policy: CompletionSortPolicy::General,
+                    sort_priority: Some(CompletionSortPriority::Member),
+                },
+            )?;
             if method.return_type_matches()
                 && let Some(ranking) = ranking
             {
@@ -201,18 +204,21 @@ impl<'a, 'db, 'source> DotCompletionResolver<'a, 'db, 'source> {
                 },
             )?;
             for (method, path) in extensions {
-                let mut item = function_renderer.completion(FunctionCompletionRequest {
-                    function: method.function(),
-                    label_override: None,
-                    kind: CompletionKind::TraitMethod,
-                    applicability: CompletionApplicability::Known,
-                    edit,
-                    call_completion,
-                    sort_policy: CompletionSortPolicy::General,
-                    sort_priority: Some(CompletionSortPriority::AutoImport {
-                        path_len: path.component_count(),
-                    }),
-                });
+                let mut item = function_renderer.completion(
+                    &members,
+                    FunctionCompletionRequest {
+                        function: method.function(),
+                        label_override: None,
+                        kind: CompletionKind::TraitMethod,
+                        applicability: CompletionApplicability::Known,
+                        edit,
+                        call_completion,
+                        sort_policy: CompletionSortPolicy::General,
+                        sort_priority: Some(CompletionSortPriority::AutoImport {
+                            path_len: path.component_count(),
+                        }),
+                    },
+                )?;
                 if method.return_type_matches()
                     && let Some(ranking) = ranking
                 {

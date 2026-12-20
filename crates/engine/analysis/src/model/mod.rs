@@ -18,8 +18,8 @@ pub use self::{
     code_action::{CodeAction, CodeActionEdit, CodeActionKind},
     completion::{
         CompletionAdditionalEdit, CompletionApplicability, CompletionEdit, CompletionImport,
-        CompletionInsertText, CompletionItem, CompletionKind, CompletionResult, CompletionTarget,
-        KeywordCompletion, SyntheticCompletionTarget,
+        CompletionInsertText, CompletionItem, CompletionKind, CompletionLabelDetails,
+        CompletionResult, CompletionTarget, KeywordCompletion, SyntheticCompletionTarget,
     },
     folding::{Fold, FoldKind},
     highlight::{Highlight, HighlightKind},

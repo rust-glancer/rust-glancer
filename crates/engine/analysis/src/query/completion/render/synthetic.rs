@@ -86,6 +86,7 @@ impl<'a> SyntheticCompletionRenderer<'a> {
             .map(|candidate| CompletionItem {
                 relevance: CompletionRelevance::new(CompletionSortPriority::Synthetic),
                 label: candidate.label,
+                label_details: None,
                 filter_text: None,
                 kind: candidate.kind,
                 target: candidate.target,

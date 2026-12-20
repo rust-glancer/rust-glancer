@@ -1,7 +1,102 @@
+use std::fmt::Write as _;
+
 use expect_test::expect;
-use rg_lsp_proto::QueryError;
+use gen_lsp_types::CompletionItemTextEdit;
+use rg_lsp_proto::{CompletionClientCapabilities, QueryError};
 
 use super::utils::{LspEngineFixture, LspQuery};
+
+#[tokio::test]
+async fn completion_shows_the_declaring_trait_and_compact_signature() {
+    let fixture = LspEngineFixture::initialized(
+        r#"
+        //- /Cargo.toml
+        [package]
+        name = "lsp_completion_labels"
+        version = "0.1.0"
+        edition = "2024"
+
+        //- /src/lib.rs
+        struct Args;
+        "#,
+    )
+    .await;
+    let dirty = fixture
+        .did_open_dirty(
+            "src/lib.rs",
+            1,
+            r#"
+struct Args;
+trait Parser: Sized {
+    fn parse() -> Self { loop {} }
+    fn parse_from<I>(input: I) -> Self where I: Copy { loop {} }
+    fn valid(&self) -> bool { true }
+}
+impl Parser for Args {}
+impl Args { pub fn clear(&mut self) {} }
+fn demo(mut args: Args) {
+    let _ = Args::pars$path$;
+    args.val$method$;
+    args.cl$existing$();
+}
+"#,
+        )
+        .await;
+    let capabilities = CompletionClientCapabilities {
+        snippet_support: true,
+        label_details_support: true,
+        ..Default::default()
+    };
+    let mut rows = String::new();
+    for (marker, labels) in [
+        ("path", &["parse", "parse_from"][..]),
+        ("method", &["valid"]),
+        ("existing", &["clear"]),
+    ] {
+        let items = fixture
+            .dirty_completion_items(&dirty, marker, capabilities)
+            .await;
+        for label in labels {
+            let item = items.iter().find(|item| item.label == *label).unwrap();
+            let details = item.label_details.as_ref().unwrap();
+            let Some(CompletionItemTextEdit::TextEdit(edit)) = &item.text_edit else {
+                panic!("missing edit for {label}");
+            };
+            writeln!(
+                rows,
+                "{label}{}  {}",
+                details.detail.as_deref().unwrap_or_default(),
+                details.description.as_deref().unwrap()
+            )
+            .unwrap();
+            writeln!(rows, "  detail: {}", item.detail.as_deref().unwrap()).unwrap();
+            writeln!(rows, "  insert: {}", edit.new_text).unwrap();
+        }
+    }
+    expect![[r#"
+        parse() (as Parser)  fn() -> Self
+          detail: fn parse() -> Self
+          insert: parse()$0
+        parse_from(…) (as Parser)  fn(I) -> Self
+          detail: fn parse_from<I>(input: I) -> Self where I: Copy
+          insert: parse_from(${1:input})$0
+        valid() (as Parser)  fn(&self) -> bool
+          detail: fn valid(&self) -> bool
+          insert: valid()$0
+        clear  fn(&mut self)
+          detail: pub fn clear(&mut self)
+          insert: clear
+    "#]]
+    .assert_eq(&rows);
+
+    let plain = fixture
+        .dirty_completion_items(&dirty, "path", CompletionClientCapabilities::default())
+        .await;
+    let parse = plain.iter().find(|item| item.label == "parse").unwrap();
+    assert!(parse.label_details.is_none());
+    assert_eq!(parse.detail.as_deref(), Some("fn parse() -> Self"));
+    fixture.shutdown().await;
+}
 
 #[tokio::test]
 async fn resolves_named_and_extension_trait_completion_imports() {
@@ -44,21 +139,23 @@ async fn resolves_named_and_extension_trait_completion_imports() {
         .check_auto_import("method", "render_widget", "use crate::WidgetRenderer as _;")
         .await;
 
-    for (item, declaration, import_hint) in [
+    for (item, declaration, description, import_hint) in [
         (
             &widget.item,
+            "struct Widget",
             "struct Widget",
             " (use crate::collections::Widget)",
         ),
         (
             &method.item,
             "fn render_widget(&self)",
-            " (use crate::WidgetRenderer as _)",
+            "fn(&self)",
+            "() (use crate::WidgetRenderer as _)",
         ),
     ] {
         let label_details = item.label_details.as_ref().expect("separate import hint");
         assert_eq!(item.detail.as_deref(), Some(declaration));
-        assert_eq!(label_details.description.as_deref(), Some(declaration));
+        assert_eq!(label_details.description.as_deref(), Some(description));
         assert_eq!(label_details.detail.as_deref(), Some(import_hint));
     }
 
@@ -981,7 +1078,9 @@ fn demo(choice_a_number: u8, choice_z_flag: bool) {
 "#,
         )
         .await;
-    let items = fixture.dirty_completion_items(&dirty, "argument").await;
+    let items = fixture
+        .dirty_completion_items(&dirty, "argument", CompletionClientCapabilities::default())
+        .await;
     let sort_text = |label| {
         items
             .iter()

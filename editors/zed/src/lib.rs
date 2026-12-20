@@ -78,7 +78,7 @@ impl zed::Extension for RustGlancerExtension {
         completion: Completion,
     ) -> Option<zed::CodeLabel> {
         let details = completion.label_details?;
-        let import = details.detail.as_deref()?.strip_prefix(" (use ")?;
+        let suffix = details.detail?;
         let name_highlight = match completion.kind {
             Some(CompletionKind::Function | CompletionKind::Method) => Some("function"),
             Some(CompletionKind::Constant | CompletionKind::EnumMember) => Some("constant"),
@@ -92,15 +92,22 @@ impl zed::Extension for RustGlancerExtension {
             _ => None,
         };
 
-        // Zed's generic renderer can drop the import hint when a description is present.
-        // Put the import next to the name so it remains visible when the row is truncated.
+        // Zed's generic renderer can drop the suffix when a description is present.
+        // Keep the call and trait or import hint next to the name, outside the filter range.
         let filter_range = (0..completion.label.len()).into();
-        let mut spans = vec![
-            zed::CodeLabelSpan::literal(completion.label, name_highlight.map(str::to_owned)),
-            zed::CodeLabelSpan::literal(" (", None),
-            zed::CodeLabelSpan::literal("use", Some("keyword".to_owned())),
-            zed::CodeLabelSpan::literal(format!(" {import}"), None),
-        ];
+        let mut spans = vec![zed::CodeLabelSpan::literal(
+            completion.label,
+            name_highlight.map(str::to_owned),
+        )];
+        if let Some((call, import)) = suffix.split_once(" (use ") {
+            spans.extend([
+                zed::CodeLabelSpan::literal(format!("{call} ("), None),
+                zed::CodeLabelSpan::literal("use", Some("keyword".to_owned())),
+                zed::CodeLabelSpan::literal(format!(" {import}"), None),
+            ]);
+        } else {
+            spans.push(zed::CodeLabelSpan::literal(suffix, None));
+        }
         if let Some(declaration) = details.description.or(completion.detail) {
             spans.push(zed::CodeLabelSpan::literal(
                 format!("  {declaration}"),

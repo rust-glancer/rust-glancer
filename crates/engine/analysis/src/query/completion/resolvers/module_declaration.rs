@@ -97,6 +97,7 @@ impl<'a, 'db> ModuleDeclarationCompletionResolver<'a, 'db> {
             let label = syntax.identifier(&candidate).to_string();
             completions.push(CompletionItem {
                 label: label.clone(),
+                label_details: None,
                 filter_text: None,
                 kind,
                 target,
