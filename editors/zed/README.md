@@ -2,8 +2,8 @@
 
 This extension connects Zed's built-in Rust language support to
 `rust-glancer lsp`. It uses an explicitly configured executable or one installed
-on `PATH` when available. Otherwise, the extension downloads its pinned Rust
-Glancer release and keeps it in Zed's extension work directory.
+on `PATH` when available. Otherwise, the extension downloads Rust Glancer from
+GitHub and keeps it in Zed's extension work directory.
 
 Managed installation is available for:
 
@@ -13,6 +13,37 @@ Managed installation is available for:
 
 Other platforms can still use the extension by configuring a compatible
 `rust-glancer` executable explicitly.
+
+## Server updates
+
+By default, the extension checks for the latest stable Rust Glancer release when
+the language server starts. It reuses a successful check for one hour. If the
+check or download fails, it starts the newest installed version it can find.
+Updates never restart a running server.
+
+To stay on a specific release or roll back, set `server_version` to a
+[release tag](https://github.com/rust-glancer/rust-glancer/releases) in your
+Zed settings.
+
+```json
+{
+  "lsp": {
+    "rust-glancer": {
+      "settings": {
+        "server_version": "v0.5.3"
+      }
+    }
+  }
+}
+```
+
+Use a stable tag of the form `vX.Y.Z`. A pinned server is downloaded once and
+reused without checking for updates. If the requested version is unavailable,
+Zed reports an error. Set `server_version` to `"latest"` or remove it to resume
+automatic updates. Run `editor: restart language server` to apply the change.
+
+The extension never updates a binary found via `binary.path` or `PATH`.
+These take precedence over `server_version`.
 
 ## Development
 
@@ -48,11 +79,6 @@ the binary path with the path to this checkout:
 
 The extension uses `["lsp"]` when `binary.arguments` is omitted. If arguments
 are configured, they replace that default and must retain the `lsp` subcommand.
-When `binary.path` is omitted, the extension looks for `rust-glancer` on the
-project's `PATH` and then falls back to its managed binary. Managed downloads
-are versioned, so restarting Zed can use an already installed server without
-network access. A new extension release pins a new server release instead of
-following the latest GitHub release automatically.
 
 Rust Glancer applies its server-side configuration defaults when no
 initialization options are provided. Overrides use Zed's standard
@@ -103,6 +129,9 @@ Use Zed's `dev: open language server logs`, `editor: restart language server`,
 and `editor: stop language server` actions while troubleshooting.
 
 ## Building the extension
+
+The Zed extension is versioned independently of the server. Bump `version` in
+`extension.toml` when publishing a change to the extension.
 
 Zed compiles development extensions automatically. To check the WebAssembly
 build directly:

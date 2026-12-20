@@ -12,7 +12,11 @@ publish = false
 crate-type = ["cdylib"]
 
 [dependencies]
+semver.workspace = true
 zed_extension_api.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
 
 [lints]
 workspace = true

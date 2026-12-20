@@ -2522,6 +2522,8 @@ dependencies = [
 name = "rust-glancer-zed"
 version = "0.0.0"
 dependencies = [
+ "semver",
+ "tempfile",
  "zed_extension_api",
 ]
 
