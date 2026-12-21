@@ -2,7 +2,7 @@
 
 # Intro
 
-- [Intro](intro/INTRO.md)
+- [Intro](index.md)
 - [Project scope](intro/SCOPE.md)
 - [Contributing](intro/CONTRIBUTING.md)
 
@@ -14,7 +14,6 @@
 - [Configuration](usage/CONFIGURE.md)
 - [Procedural macros](usage/PROC_MACROS.md)
 - [Troubleshooting](usage/TROUBLESHOOTING.md)
-- [Limitations](usage/LIMITATIONS.md)
 
 ---
 

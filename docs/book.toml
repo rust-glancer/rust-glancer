@@ -16,3 +16,7 @@ create-missing = false
 git-repository-url = "https://github.com/rust-glancer/rust-glancer"
 git-repository-icon = "fab-github"
 edit-url-template = "https://github.com/rust-glancer/rust-glancer/edit/main/docs/{path}"
+
+[output.html.redirect]
+"intro/INTRO.html" = "../index.html"
+"usage/LIMITATIONS.html" = "TROUBLESHOOTING.html"

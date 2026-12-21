@@ -1,59 +1,37 @@
 # Memory approach
 
-This project cares a lot about memory allocations. This document outlines
-how this is done, and what tooling and techniques are commonly used for
-that purpose.
-
 ## Offloading & purging
 
 The two biggest memory savers in this project are offloading and memory purging.
 
 Offloading lets us write computed analysis data to disk and only load
-the relevant bits for the duration of the query.
+the relevant bits when we need them.
 
-Purging is an allocator feature that lets us force the allocator to return
-memory to the system. System allocators are usually do not eagerly return
-the memory to the OS, but customized allocators give us a way to do it.
-This project supports two different allocators: `mimalloc` and `jemalloc`,
-both built with purging in mind. For `jemalloc`, purging is an on-demand action,
-which we make use of when the project is built with `jemalloc`; while `mimalloc`
-itself tries to return the memory to the system once it's not needed. I still
-refer to `mimalloc` built-in behavior as "purging", since it does basically the same
-thing automatically.
+Purging is an allocator feature that lets us ask the allocator to return
+memory to the system. Say, we've just dropped a bunch of syntax trees.
+As far as Rust is concerned, we've freed the memory. As far as the OS is
+concerned, our process might still be using exactly as much RAM as before.
+The allocator can keep the pages around in case we need them again.
 
-That said, while these techniques reduce idle memory usage, they are not a replacement
-for optimizing the phase itself. Purging can reduce RSS across phases, but it does
-not reduce peak RSS within a phase per se.
-
-One of the caveats, for example, is memory fragmentation: if memory is
-significantly fragmented, purging will not help much, since the allocator will not
-be able to give big enough chunks back to the OS.
-
-So, the rest of the document is focused on the particular memory optimization
-techniques we use _outside_ of purging and offloading.
+This is somewhat unfortunate for an LSP. We can do a lot of work in a couple
+of seconds, and then you go grab a coffee and we sit there doing absolutely
+nothing. We'd really like to give this memory back _before_ you go grab a coffee.
 
 ### Allocator choice
 
-Rust Glancer supports two main allocators:
-- `jemalloc`
-- `mimalloc`
-
-`mimalloc` is the default one, since benchmarks show that it provides _significantly_
-better performance in nearly all the cases, while being generally as memory efficient
-as jemalloc. We use it without arenas: with arenas enabled, RSS is actually noticeably
-higher and performance boost is very modest. We also force collection with `mi_collect(true)`
-at indexing checkpoints and before the engine waits for work. This collects the calling
-thread's heap, including deferred frees and retired pages that might otherwise stay around
-until more allocator activity. The setup and collection live in the
+We use `mimalloc` by default. We disable its arenas, since in our benchmarks they
+increased RSS quite a bit for a very modest performance boost. We also call
+`mi_collect(true)` after indexing, after updating the saved project and when the
+engine goes idle. This collects the calling thread's heap, including deferred frees
+and retired pages that might otherwise stay around until more allocator activity.
+The setup and collection live in the
 [`mimalloc` backend](https://github.com/rust-glancer/rust-glancer/blob/main/crates/rust-glancer/src/memory/mimalloc.rs).
-Additionally, unlike `jemalloc`, `mimalloc` supports more platforms, e.g. Windows and OpenBSD.
 
-`jemalloc` was used to build the application up until its first release, and for now it
-remains a supported option. It can offer lower peak RSS with `lower-peak-memory` configuration,
-but it's generally its only advantage right now. If `mimalloc` allocations are too high for
-you even with `lower-peak-memory`, you might consider building the app with `jemalloc` and try it.
-Otherwise, it's slower, and is mostly left "just in case"; there is a good chance that support
-will be removed in the future.
+`jemalloc` exposes more detailed allocation stats. To try it on a supported
+platform, build `rust-glancer` with
+`--no-default-features --features jemalloc-stats`. We flush the current thread's cache
+and ask all arenas to release unused pages in the
+[`jemalloc` backend](https://github.com/rust-glancer/rust-glancer/blob/main/crates/rust-glancer/src/memory/jemalloc.rs).
 
 #### Mimalloc address hints
 
@@ -82,254 +60,166 @@ Cargo keeps existing environment values for these variables. If you set custom `
 one of its subdirectories so Cargo discovers the configuration; from elsewhere, pass
 `--config /path/to/rust-glancer/.cargo/config.toml` to Cargo explicitly.
 
-### Startup cache loading
+### What stays in RAM?
 
-Honorary mention: we don't only offload cache while LSP is active; since the cache
-is already on the filesystem, we try to reuse it on relaunch. Cache is fingerprinted, so
-on startup we're evaluating whether the cache is compatible with the current state of
-the project, and if so, we can get indexed workspace at startup for free.
+Imagine that you open a project, ask for completions, type one more letter and
+ask for completions again. If we wrote everything to disk after the first request
+and immediately read it back for the second one, it would be a bit silly.
 
-This is intentionally opportunistic and per-package: the indexing remains reasonably
-fast anyway, so if package cache probing fails for any reason, we treat it as a miss and
-re-index the corresponding package from source.
+So there are several different lifetimes to keep in mind.
+
+- Some things, e.g. [syntax trees][syntax], are only shared within one operation.
+  If two queries need to parse the same file with the same edition, they can share
+  the result. Once the operation is over, we can drop the tree.
+- Results for saved code can wait in RAM until we have enough of them to write to
+  disk, or until the [engine goes idle][dispatcher]. In the meantime the next request
+  can reuse them.
+- Results that depend on unsaved changes go into a separate session cache. It has
+  limits on the number of entries, their estimated size and how long they can sit
+  there unused. Evicting a result doesn't lose your edits. We still have the source
+  text from the editor.
+- Some things we need for as long as the project is open. E.g. we keep the Cargo
+  workspace metadata, the mapping from files to targets and the information needed
+  to check which version of a file we've read.
+
+The storage setup lives in [`ProjectQueries`][queries]. The size limits there apply
+to _encoded_ data. The same objects can take up quite a bit more space in RAM.
+
+Say, we want to know which files belong to a crate. We've collected this information
+when we built the declarations for the crate. It would be rather unfortunate if to
+get a list of files we had to read and deserialize all the declarations as well.
+So [`TargetDeclarations`][declarations] has several independently readable outputs.
+On startup we can read the metadata with the list of files and leave the items
+themselves on disk.
 
 ## Memory optimizations
 
 ### Allocator stats & notation
 
-The core command for analyzing memory allocations is `just analyze`, and it prints
-plenty of stats. The "default fixture" for that is `rust-analyzer` on a specific
-commit, since it's a big enough, stable, and complex "real-world" project. It can
-be fetched by running [`test_targets/bench_fixtures/fetch-rust-analyzer.sh`][ra].
+Let's run [`analyze`](PROFILING.md) on the `small_app` fixture from the repository.
+Here's a part of the output with the default allocator.
 
-Note that alocator stats are bound to the allocator in use; `jemalloc` supports
-more metrics than `mimalloc`. This section primarily described `jemalloc` use case,
-since it supports more metrics, but remember that switching allocators might not
-transfer the behavior: what's optimal for `jemalloc` might not be optimal for `mimalloc`.
-
-One key part of the output is the `project.build.checkpoints` profile table:
-
-```bash
-$ just analyze path/to/rust-analyzer --profile --package-residency all-offloadable -m
+```text
+$ just agent-debug --measure --isolated-cache docs-profile analyze test_targets/bench_fixtures/small_app --profile -m
 # .. some parts omitted
-profile snapshot:
- phase     elapsed    rg_sampled      rg_total   a_allocated      a_backed    a_resident      a_mapped  checkpoint
-150 ms      150 ms      60.8 MiB      60.8 MiB      70.6 MiB      76.9 MiB      83.3 MiB      85.7 MiB  after parse
-  0 ms      151 ms       2.3 KiB      60.8 MiB      70.6 MiB      76.9 MiB      83.3 MiB      85.7 MiB  after cache probe
-1.21 s      1.36 s     227.2 MiB     285.0 MiB     282.7 MiB     500.7 MiB     602.9 MiB     628.0 MiB  after item-tree
- 58 ms      1.42 s      26.0 MiB     274.8 MiB     273.0 MiB     493.8 MiB     504.8 MiB     529.8 MiB  after item-tree syntax eviction
-157 ms      1.58 s      16.5 KiB     274.8 MiB     273.3 MiB     494.1 MiB     512.6 MiB     537.6 MiB  after cache source fingerprints
-3.80 s      5.38 s     126.8 MiB     402.4 MiB     396.9 MiB     641.8 MiB     660.4 MiB     683.8 MiB  after def-map
-253 ms      5.63 s     159.7 MiB     562.1 MiB     543.5 MiB     783.2 MiB     831.3 MiB     854.7 MiB  after semantic-ir
-145 ms      5.77 s             -     332.4 MiB     331.1 MiB     421.6 MiB     831.3 MiB     854.7 MiB  after item-tree drop
-1.92 s      7.70 s     278.1 MiB     613.4 MiB     610.0 MiB     691.7 MiB     711.0 MiB     733.7 MiB  after body-ir
-140 ms      7.84 s      26.0 MiB     600.5 MiB     593.1 MiB     663.1 MiB     714.5 MiB     737.2 MiB  after parse syntax eviction
- 91 ms      7.93 s     603.7 MiB     603.7 MiB     591.8 MiB     660.8 MiB     714.5 MiB     737.2 MiB  before package cache write
-1.34 s      9.27 s     603.7 MiB     603.7 MiB     599.1 MiB     675.0 MiB     911.6 MiB    1001.6 MiB  after package cache write
-214 ms      9.48 s      36.0 MiB      36.0 MiB      46.2 MiB     110.5 MiB     675.8 MiB     698.2 MiB  after package payload offload
- 17 ms      9.50 s       7.3 MiB       7.3 MiB      10.6 MiB      38.2 MiB     675.8 MiB     698.2 MiB  after package offload cleanup
- 23 ms      9.52 s       7.3 MiB       7.3 MiB       7.8 MiB      33.3 MiB      53.0 MiB      75.3 MiB  after project
+memory:
+  retained: 2.9 MiB
+  aggregate buckets: 108
+  by component:
+      bytes  label
+    1.8 MiB  project.queries
+    1.1 MiB  project.state
+    1.6 KiB  project
+# ..
+  Build checkpoints:
+     phase  elapsed  rg_retained  a_allocated  a_backed  a_resident  a_mapped  checkpoint
+    2.34 s   2.34 s      2.9 MiB            -  70.1 MiB    50.9 MiB         -  after project
+
+agent-debug: peak RSS MiB min/median/max: 1459.8 / 1459.8 / 1459.8
 ```
 
-The information should be interpreted as follows:
+So, how much memory did we use? 2.9 MiB, 50.9 MiB or almost 1.5 GiB?
 
-- `checkpoint` denotes the "logical checkpoint"
-- `phase` is the duration of this step _only_
-- `elapsed` is the duration since the start of the indexing
-- `rg_sampled` is memory measured for the checkpoint's main data structure
-- `rg_total` is memory measured for all known live build state
-- `a_allocated` is the allocator stat for memory the program is actually using
-- `a_backed` is the allocator stat for internal allocated pages that serve `a_allocated`.
-    It is normal for it to be somewhat higher, since memory is allocated in pages, and
-    `a_allocated` typically does not fully utilize each page.
-- `a_resident` is the allocator stat that includes allocator-internal state.
-- `a_mapped` is the mapped OS range, not necessarily fully allocated.
+- `rg_retained` is our own estimate of the size of the `Project` after indexing
+  and collection. This is the 2.9 MiB. We can also see _what_ we're keeping and
+  _where_. E.g. in this run a bit more than half of it is in `project.queries`.
+  We count the inputs and estimate the size of the interner there, but we can't
+  account for the entire heap of Ajika.
+- `a_resident` here is the RSS reported by mimalloc at the same point in time,
+  50.9 MiB. This includes a lot more than our `Project`. `a_backed` is the amount
+  of memory mimalloc reports as committed.
+- The last line is the peak RSS of the command, measured separately by the OS.
+  Quite a lot of allocations have come and gone by the time we print the
+  `after project` checkpoint.
 
-Note: `rg_total` is an _estimate_, since we can't count everything perfectly, but it should be
-_close enough_ to `a_allocated`. The reason why it's important is because our internal
-harness also records _what_ is allocated and _where_: as long as it's accurate, we can make
-educated guesses on where we can save on allocations themselves.
+The actual numbers will vary, of course. The important bit is that it's quite possible
+to improve one of them without affecting the other two much.
 
-Here are some heuristics that can be used to reason about this table:
+The dashes in the table mean that the allocator doesn't provide these counters.
+With `jemalloc-stats` you get a slightly different picture.
 
-1. `a_allocated << a_backed ~= a_resident` -- likely active memory fragmentation issue.
-  Rough explanation: there are few allocations, but they take a lot of allocated pages.
-2. `a_allocated < a_backed << a_resident` -- purging might help; should generally not be the
-  case with `mimalloc`.
-  Rough explanation: we have experimented with different jemalloc configurations, but the default
-  configuration appears to be a good fit for this project, so in most cases explicit purging is the
-  lever we care about.
-3. `a_resident << a_mapped` -- not necessarily bad, but might be worth investigation, might
-  signal excessive transient allocations in the past and _could_ signal unexpected peak RSS.
+- `a_allocated` is the memory the application is actually using.
+- `a_backed` is the size of the active pages serving these allocations. It is normal
+  for it to be somewhat higher, since we typically don't fully utilize each page.
+- `a_resident` is jemalloc's estimate of resident memory, including allocator metadata.
+- `a_mapped` is the size of the mappings reported by jemalloc.
 
-Important caveat: this table prints data _after the phase_, so it does not represent _peak_
-allocation, which can be much higher during the phase because of transient allocations.
-For peak RSS, extra profiling might be required.
+Here are a couple of heuristics I find useful with jemalloc.
 
-[ra]: https://github.com/rust-glancer/rust-glancer/blob/main/test_targets/bench_fixtures/fetch-rust-analyzer.sh
+1. `a_allocated << a_backed` -- likely a fragmentation issue. There are few allocations,
+   but they take up a lot of pages. Purging won't help much here.
+2. `a_backed << a_resident` -- we might have a lot of unused pages that the allocator
+   hasn't returned to the OS yet. Try purging and see if it helps.
 
-### Layered allocations
+[syntax]: https://github.com/rust-glancer/rust-glancer/blob/main/crates/engine/parse/src/query.rs
+[dispatcher]: https://github.com/rust-glancer/rust-glancer/blob/main/crates/lsp/engine/src/engine/dispatcher.rs
+[queries]: https://github.com/rust-glancer/rust-glancer/blob/main/crates/engine/project/src/project_queries.rs
+[declarations]: https://github.com/rust-glancer/rust-glancer/blob/main/crates/engine/semantic-ir/src/build/target.rs
 
-The core memory optimization we have is layered allocations. A typical expected
-flow for lowering would be per-package, e.g. do "item tree -> defmap -> semantic -> body"
-for each package. This is expected, but it has a flaw: interleaving allocation lifetimes.
+### Allocation lifetimes
 
-Some of the data during lowering/resolution is transient, and it will be removed after the
-phase. If we do all the phases for each package separately, it will leave a lot of
-"holes" in memory, which will be filled by allocations from the newly processed packages,
-which... Well, in the end we will end up with highly fragmented memory.
+One of the things worth thinking about when working on memory usage is how long
+different allocations live.
 
-What we do instead is optimize for _memory allocation lifetime_. We lower the same phase
-for all the packages first, and then we shrink and compact it.
+Imagine that during indexing we allocate a lot of temporary objects, and in between
+them we allocate a handful of things that have to live as long as the project does.
+At the end of indexing we drop all the temporary objects, and... Well, turns out
+there's a tiny allocation left on every other page, so we can't return these pages
+to the OS.
 
-During lowering, the most important bit to think about is whether the allocations from
-this phase will intersect with allocations from the next phase: it's bad if they will.
+One way to deal with this is to move the things we want to keep close together.
+E.g. during [collection][queries] we move the retained source data and let Ajika
+repack its interner. The order here matters. When we replace the saved project,
+we [drop the previous state][changes] first, so that it can't keep the old allocations
+alive.
 
-An example: during item tree lowering, we should not do parsing in parallel, since two
-phases have different lifetimes. We should _first_ parse files, and _then_ perform item
-tree lowering, since item tree lives longer than syntax, and parse syntax eviction should
-free up a continuous chunk of memory, not slots between item tree allocations.
-
-### Compacting
-
-Compacting is important: imagine that we have a `Vec` of interim `Builder` objects and
-we need to "freeze" it into a `Vec` of "built"/"frozen" objects. If we shrink
-the object and then allocate the "final" object right away, it will likely go to
-the just-freed memory space. And if we repeat it for every object, we will end up
-with a lot of holes between objects.
-
-Instead, we can shrink all the objects, and _while the old objects are alive_ allocate
-a vector of new objects: these will be compact in memory, since we will allocate the
-whole chunk right away with no gaps. After that, it will be safe to drop the "old"
-objects -- they will free up all the capacity. Given that this will happen at the end
-of the stage and will be followed by a purge, we'll end up with cleaner memory layout.
-
-Note: bump allocators _could_ help with transient storage, but they have their own costs;
-we've briefly experimented with these, and the result was that they yield similar results
-to manually optimized allocations, but have much worse ergonomics, and in some cases can
-worsen peak RSS due to arena allocation overhead.
+[changes]: https://github.com/rust-glancer/rust-glancer/blob/main/crates/engine/project/src/change/mod.rs
 
 ### Eager eviction
 
-It was already mentioned above, but eager eviction is also one of the major strategies:
-we keep data only while it's needed. For example, parse syntax _globally_ is only needed
-until we lower item tree. After that, we can lower semantic tree based on item tree only.
-For body layer, we will need syntax again, but on a per-file basis: we parse it for the
-file only, lower all the bodies, and then drop it.
+For example, after a query we can drop the text of the saved files we've read.
+If we need the text again, we can read it from disk. There's a catch, though.
+What if the file has changed in the meantime?
 
-### Parallelism tweaking
+We [check the revision][source] when we read it back. If it doesn't match, the
+engine has to [process the change][stale] before we can answer the query. Otherwise
+we could end up with declarations from one version of the file and function bodies
+from another.
 
-We use parallelism heavily for indexing, but while a higher thread count can make
-things faster, it can also increase the volume of transient allocations: more threads
-will consume more pages, while not keeping them fully utilized. This will be freed
-after the phase, of course, but it can increase the peak RSS quite heavily.
-
-The main current offender is declarative macro expansion: it allocates a lot of transient
-syntax trees, and on my current machine unconstrained macro expansion uses 16 threads and
-processes the defmap stage in ~3.2s with ~3.1GB peak RSS, while capping macro expansion to
-2 threads increases defmap time to ~3.9s, but lowers peak RSS to ~1.8GB.
-
-Here it's a trade-off, so we let users choose what they value more: peak
-RSS or indexing speed.
+[source]: https://github.com/rust-glancer/rust-glancer/blob/main/crates/engine/source/src/entry.rs
+[stale]: https://github.com/rust-glancer/rust-glancer/blob/main/crates/lsp/engine/src/engine/query/lifecycle.rs
 
 ## Memory tooling & techniques
 
-This section outlines the strategies you can use to analyze memory allocation
-patterns during development.
-
 ### `MemorySize` & `Shrink`
-
-These traits and derive macros are core workspace infrastructure for memory measurement
-and compaction.
 
 - `MemorySize` allows recording the size of the object, including not only the shallow
   size of the object itself, but also the size of its children and approximate overhead.
   It can distinguish certain and approximate allocations, and it can record what is being
   allocated and where (e.g. object type and object scope). These measurements are not
   automatic, but derive support makes them convenient to add in all the necessary
-  places. It is possible to forget it somewhere, but so far it's pretty consistent, and
-  through profiling it is possible to detect if counting becomes very inaccurate.
+  places.
 - `Shrink` allows recursively shrinking allocations, where possible. It is mainly relevant
   for stored `std`-backed containers with a `shrink_to_fit` method. During indexing, quite
   a lot of containers might have unpredictable size and end up with spare allocated capacity.
-  Based on experiments, so far it has proven to be a better solution ergonomically than bump
-  allocators.
 
 `MemorySize` and `Shrink` usually go hand in hand -- if you want to measure something, you
 probably also want to shrink it, and if you want to shrink something, it is certainly worth
 measuring.
 
-### `just analyze`
-
-This is the baseline command. For details, run `just analyze --help`.
-
-Useful flags:
-
-- `--profile [selectors]` collects dynamic profile data. Without a value, it uses
-  the `default` alias, which records build checkpoints. `--profile all` collects
-  every registered profile.
-- `-m` / `--memory` adds retained-memory and allocator stats to build checkpoints,
-  plus the final retained-memory breakdown.
-- `--profile memory:def-map` records a detailed memory breakdown for the def-map
-  checkpoint. Other available aliases and selectors are listed in `just analyze --help`.
-- `--package-residency <policy>` selects storage for developer diagnostics.
-  The default, `all-offloadable`, follows normal LSP storage behavior for routine performance and
-  memory measurements. Select `all-resident` when you need full phase counts or detailed macro-limit
-  reports, which offloading discards.
-- `-l` / `--load` enables startup cache loading, so matching offloadable package
-  artifacts can be reused instead of rebuilt.
-- `--indexing-preference <preference>` switches between `lower-peak-memory` and
-  `faster-builds`.
-- `--profile macros` prints defmap macro-expansion counters, timings, and by-name tables.
-- `--format json` is useful if you want to compare reports with a script.
-
-Note: this command works for _both_ performance and memory analysis, but memory
-analysis is not free -- it makes indexing slower. So for accurate data on performance,
-use this command without `-m`/`--memory`.
-
-Samples:
-
-"Default go-to command" -- analyze with full offloading
-```
-just analyze path/to/rust-analyzer --profile -m
-```
-
-Capture full phase counts and detailed macro-limit reports:
-```
-just analyze path/to/rust-analyzer --profile --package-residency all-resident -m
-```
-
-Check what a real startup with cache hits looks like:
-```
-just analyze path/to/rust-analyzer --profile --package-residency all-offloadable --load -m
-```
-
-Inspect one suspicious checkpoint in more detail:
-```
-just analyze path/to/rust-analyzer --profile memory:def-map --package-residency all-offloadable -m
-```
-
-Compare the speed/memory trade-off for macro expansion:
-```
-just analyze path/to/rust-analyzer --profile --package-residency all-offloadable --indexing-preference faster-builds -m
-just analyze path/to/rust-analyzer --profile --package-residency all-offloadable --indexing-preference lower-peak-memory -m
-```
-
-If defmap is suspicious, add macro stats:
-```
-just analyze path/to/rust-analyzer --profile default,macros --package-residency all-offloadable -m
-```
-
 ### Peak RSS
 
-The above commands will _not_ give you peak RSS. For peak RSS, a good idea is to use
-`time`.
+On macOS and Linux, `just agent-debug --measure` will measure peak RSS for you.
+E.g. to compare indexing from scratch with restarting the editor, run
 
-For `zsh`:
-
-```
-TIMEFMT='%J  %U user %S system %P cpu %*E total %M max_rss'
-time just analyze path/to/rust-analyzer --profile --package-residency all-offloadable -m
+```sh
+just agent-debug --measure --isolated-cache example analyze test_targets/bench_fixtures/small_app --profile
+just agent-debug --measure --isolated-cache example analyze test_targets/bench_fixtures/small_app --profile --load
 ```
 
-Note that depending on platform, `max_rss` might be in KiB or MiB.
+The first command populates the cache and the second one reuses it. Use the same
+name (`example` here) for both runs. This keeps the experiment in
+`target/agent-debug/cache`, away from the cache you use in the editor.
+
+The runner measures the executable separately from the Cargo build. You can also
+use `just agent-debug last` to see the measurements for the last run.

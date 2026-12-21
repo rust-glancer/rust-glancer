@@ -1,165 +1,215 @@
 # Architecture overview
 
-This project implements an LSP server and VS Code LSP client extension.
-The server supports multiple workspace folders per project, and at a high level
-it works as follows:
+This project implements an LSP server and extensions for VS Code and Zed.
+The server supports multiple workspace folders, and at a high level it works as follows.
 
-- The client talks to a single LSP server implementation.
-- The LSP server implementation acts as an orchestrator over different engines,
-  one engine per "real" workspace.
-- An engine owns the implementation of LSP "functionality", e.g. indexing a workspace
-  and answering queries.
+- The client talks to a single LSP server.
+- The LSP server figures out which engine to talk to. There is one engine per "real"
+  workspace, i.e. per Cargo workspace.
+- An engine takes care of indexing its workspace and answering queries about it.
 
-Whenever a Rust document is opened, the extension activates and asks the LSP server to
-initialize. Upon a document opening, the LSP server resolves the workspace root for it,
-checks that there is no active engine for this workspace, and starts a new engine.
+Say, you have a folder with 10 unrelated Rust projects in it, and you open this folder
+in VS Code. We don't want to start 10 engines right away. So when you open a Rust file,
+we [ask Cargo][owner] which workspace it belongs to. If we already have an engine for
+this workspace, we use it. Otherwise we start one. We remember this decision until
+you close the file.
 
-Then, when a new document is opened in the same LSP project, it will either be routed
-to an existing engine, or, if the document doesn't belong to any open workspace, a
-new engine will be spawned.
+It also works the other way around. If you open just the `src` directory of one of
+the packages, we still try to find the enclosing Cargo workspace and
+[watch it for changes][registry].
 
-For dependencies, we try not to spawn an engine, since engine analysis already covers
-them. Right now, we don't have any fancy logic there, and we assume that Rust files
-outside of the project folder should be handled by the last active engine; e.g.
-the expectation is that _typically_ one gets outside of the project folder in the editor
-when they're following `goto definition` or some similar query.
+If you open a file outside of the workspace folders, we try to use the last active
+engine. Typically you get there by following Go to Definition into a dependency
+that this engine already knows about.
 
-Each engine is spawned as a subprocess, and communication between engines and the LSP server
-is implemented using `tarpc`.
-The communication is quasi-bi-directional: each engine exposes a `tarpc` service that
-the LSP server can interact with; the service is not LSP, it's a domain-specific implementation,
-though obviously heavily LSP-shaped.
-Additionally, the LSP server itself exposes a service that all the engines can use to send
-_notifications_, e.g. diagnostics or progress reports.
-So, the LSP server can send _queries_ and _notifications_ to engines, while engines can only
-send _notifications_ to the LSP server.
+Each engine is spawned as a subprocess. Communication is implemented using `tarpc`.
+The server can send [queries and notifications][service] to an engine, and an engine
+can send notifications back, e.g. diagnostics or progress reports.
 
 ## Engine
 
-The engine is built to be used by the LSP server, but it is not tied to one; the implementation
-is protocol-agnostic, and there exists an integration layer that converts the engine
-data to LSP data.
+There are two things we call a query in this project.
 
-The engine normally starts by indexing the workspace. Indexing has the following phases:
-- Metadata inspection: call `cargo metadata` and extract dependency graph and other
-  useful things.
-- Parsing: going through every crate and converting raw text to AST.
-- Item tree building: converting raw AST nodes to the basics of our internal representation,
-  without any attempt to analyze them yet.
-- DefMap building: resolving modules, imports, and item "locations". At this stage, we know what
-  exists where. Additionally, at this stage we resolve declarative macros.
-- Semantic IR building: resolving information on the _item_ level, e.g. struct declarations, traits,
-  which structures implement which traits, etc. This includes the macro-generated items too.
-- Body IR building: resolving information on the _body_ level, e.g. within a function body, which
-  variable has which type. Body data is the heaviest across everything else, both in terms of size
-  and complexity, so by default we only analyze bodies in the workspace, assuming that you don't
-  need information about bodies in your dependencies. It is configurable, though.
+- Something the editor asks us, e.g. "what completions are available at this cursor?"
+- Something we ask ourselves in order to answer the first question, e.g. "what are
+  the types of the local variables in this function?"
 
-All of this information is collected into a `Project`, which represents a frozen snapshot of
-collected data.
+For the latter we use [Ajika](https://github.com/rust-glancer/ajika). It remembers
+the result of a query and what we had to read to compute it. So if you ask the same
+question again, we can check whether the answer is still valid. And since Ajika can
+store this information on the filesystem, "again" can be after you restart the editor.
 
-Additionally, for a `Project`, we can create an `Analysis`, which can be used for queries, e.g.
-to ask which traits this type implements or what completions are available at this cursor.
+### Indexing
 
-To support `Analysis`, we have a bunch of helper crates that provide abstract interfaces and
-query surface, such as `ir-storage` / `ty` / `ir-view`.
+When an engine starts, it [loads the workspace][initialize]. We call `cargo metadata`,
+figure out which packages depend on which, and look for the standard library sources
+and [build script outputs](../usage/TROUBLESHOOTING.md#build-scripts) left by Cargo.
 
-### Frozen workspaces
+Now we have enough information to build a [`Project`][builder]. What do we actually
+want to know about the code at this point?
 
-Probably the most important fact about the engine is that it is _frozen_, not _incremental_.
-This means that we index the workspace once, and then run the queries against the data we've
-managed to collect. If something changes, we have to reindex (at least partially); we cannot
-update the data in place.
+Consider this example.
 
-Open editor buffers are captured as exact text values. Routing keeps both the raw editor path and
-the source identity selected from the frozen `Project`; a later rename or removal does not make an
-open session rediscover that identity from the filesystem.
+```rust
+pub struct User {
+    pub email: String,
+}
 
-The important part here is that there is still only one global `Project`, and it is made from saved
-files. Saving a file (or seeing an external filesystem change) may replace it with a new project
-generation. Typing does not create a slightly different project after every key press.
+impl User {
+    pub fn email(&self) -> &str {
+        &self.email
+    }
+}
 
-This does not mean that everything in a dirty buffer is ignored. For queries about the current
-document, the server sends the text that is actually open in the editor. The engine can rebuild the
-current function, const, or static body and analyze it using declarations, traits, impls, and indexes
-from the saved project. So newly typed locals and expressions work without a save. The rebuilt body
-is thrown away after the request; it is not a tiny unsaved project or a long-lived document cache.
+fn send_email(user: &User) {
+    let address = user.email();
+}
+```
 
-The tradeoff is that new or significantly changed module-level things may need a save. Imagine that
-you add a new struct and immediately use it in the same dirty buffer: syntax-based features can see
-the struct, but global semantic features may still know only the previously saved project.
+We'd like to know that there is a struct called `User`, an `impl` for it, and a function
+called `send_email`. We can live quite happily without knowing what type `address` has
+until you actually open this file and ask us about it.
 
-Cross-file operations, such as references and rename, are stricter because they return saved source
-locations or edits. Before running one, the engine checks all relevant open Rust documents. If one
-of them differs from the saved project (or isn't part of it yet), it asks you to save instead of
-returning a location that may now point at something else. This rule is implemented in the
-server/engine boundary, so VS Code, Zed, Vim, and other clients get the same behavior.
+So [indexing][initial] asks for the [declarations][target] of each Cargo target we
+analyze. E.g. a package with a library and a binary can have two different sets of
+declarations. If we need to compute them, roughly the following happens.
 
-It is a limitation, but working with frozen workspaces enables really cool memory optimizations
-that we make heavy use of. These are described below.
+- We [parse][parse] Rust files and build an [item tree][items] for each file.
+  This gives us things like function signatures, without trying to resolve what
+  the names in these signatures refer to.
+- We build a [DefMap][defmap]. Here we figure out which modules exist, resolve imports
+  and expand macros. By the end of this step we know what names are available where.
+- We build semantic IR for module-level items. E.g. now we can look up the fields
+  of `User`. We also collect enough information about traits and impls to look up
+  their members later.
+
+These are dependencies between queries. Different targets can be processed in
+parallel, and if we have a valid cached result we can skip work altogether.
+
+There is a small trick with [associated items][members]. We can know that there's an
+`impl User` without having to expand all the macros inside it and build declarations
+for all its methods. That's a separate query per trait or impl. We do need some of
+them during indexing, e.g. to find Rust's language items. The rest can wait.
+
+Before we accept the result, we check that the [sources][source] we've read haven't
+changed under our feet. The project keeps the workspace metadata and information
+about which files belong to which targets. The declarations themselves can stay on
+disk until we need them.
+
+### Answering a query
+
+Now, say you hover over `address`. The [engine][runner] asks the project for a
+[`ProjectSnapshot`][snapshot]. This gives us a fixed set of inputs for the duration
+of the request. We pick the [crate this file belongs to][context], convert the cursor
+position to an offset in the file and use `snapshot.analysis()` to [ask about the code][hover].
+
+This is where we need body IR. The [body reader][reader] can find the function around
+the cursor without analyzing every other function in the crate. For `send_email`,
+there are [two main steps][body].
+
+1. `prepare_body` figures out what's in the body. E.g. there is a local called
+   `address`, initialized with a method call on `user`.
+2. `infer_body` figures out what it means. We know from the signature that `user`
+   is a `&User`. We can look up the method in the impl, see that it returns a
+   `&str` and conclude that `address` is a `&str`.
+
+Note that we needed the _signature_ of `User::email` here. We didn't have to analyze
+its body. And if you ask for inlay hints next, we can reuse the types we've just
+inferred for `send_email`.
+
+Functions, consts and statics can all have bodies. If you declare a function inside
+another function, we process the nested bodies together with the outer one.
+
+### What happens when you type?
+
+Imagine that you add a couple of blank lines above `send_email`. All the positions
+in the function have changed. Does it mean we have to infer the type of `address`
+again?
+
+This is why we keep the locations of things separate from the things themselves.
+`prepare_body` may have to run again to give us the new positions, but `infer_body`
+only reads the part of its result that didn't change. So we can show you the same
+type at the new position. There's a [test for this][movement].
+
+Now imagine you change the return type of `email` to `String`, possibly in a different
+file, and don't save it. This time we _do_ need to update the type of `address`, even
+though you haven't touched `send_email` at all.
+
+For this to work, the server sends a [snapshot of the open documents][editor] along
+with the request. [`Project::with_editor_snapshot`][project] uses the saved project
+with the text of these files taken from the editor. We do this even before picking
+the crate for a file, since you might have just typed a new `mod foo;`.
+
+For things like folding ranges, the text of the file itself is enough. In this case
+we can send just this one document.
+
+There's one more thing to take care of. What if you changed the return type of
+`email` while we were still working on the hover request? The [server checks][freshness]
+whether the answer is still applicable before sending it to the editor. For
+[completions][completion] we can even retry the request with the new text.
+
+### What happens when you save?
+
+Say you've edited `a.rs` and `b.rs`, and saved just `a.rs`. We have to be a bit careful
+here. If we took the inputs from the last editor request, we'd effectively save
+`b.rs` as well, as far as analysis is concerned.
+
+So [saved changes][changes] are applied to the last accepted _saved_ inputs. We update
+`a.rs`, ask for declarations again and validate the result. If that fails, we keep the
+previous saved project. The next editor request still supplies the unsaved text of
+`b.rs`.
+
+Changes on disk go through the same machinery. For an ordinary edit we can reuse what
+we know about the Cargo workspace. If you change `Cargo.toml` or `Cargo.lock`, add a
+new binary, etc., we may need to ask Cargo for the dependency graph again.
 
 ## Memory efficiency
 
-Memory efficiency is _the_ main goal of this project. A lot of optimizations are implemented for
-that.
+Memory efficiency is _the_ main goal of this project. In particular, we care a lot
+about how much memory we use while you're doing absolutely nothing in the editor.
 
-### Allocation optimizations
+We [store query results][queries] for saved code on disk. Results that depend on
+unsaved edits go into a separate, bounded cache in RAM. And some things, e.g. syntax
+trees, we can drop as soon as we're done answering the query.
 
-Wherever possible, we use arenas for allocations, and we try to only keep things in memory
-that are really needed. So, for example, during indexing we drop `ItemTreeDb` once we've
-collected all the information we needed from it.
-
-The approach to memory allocations is twofold:
-- If you don't need to allocate, do not allocate.
-- If you allocate, try to do it in a way that minimizes fragmentation.
-
-### Mimalloc
-
-We use `mimalloc` by default, since it reduces memory fragmentation and eagerly returns
-unused memory to the system, while having great performance.
-
-### Jemalloc
-
-`jemalloc` was used as the allocator initially, but is only left as an optional configuration
-now, since `mimalloc` is better in overwhelming majority of cases and supports more platforms.
-
-Using `jemalloc-ctl`, we try to purge memory each time we assume that we've done
-a bunch of allocations that are no longer used. It's fast enough for users to not notice
-during normal LSP interaction flow, and it keeps RSS as low as possible.
-
-Because of that approach, memory fragmentation can be a _huge_ issue: if we allocate
-a bunch of things in random locations, the `allocated` memory can stay low, but `active`
-will be high, meaning that we cannot return memory to the OS.
-
-### Package offloading
-
-This is the biggest win. Since we're using frozen queries, the index can be offloaded to
-the file system. And the engine can work on _top_ of an offloaded index, e.g. the index will
-only be loaded in a transaction for the relevant packages, and only for the duration of
-the query. Then, the transaction will be dropped, and memory is freed.
-
-As a cool side effect, the engine starts immediately if the index is not invalidated, so
-you get instant or almost instant restarts.
-
-The offloading is per-package, so invalidation of a single package does not mean
-invalidation of the whole index. The intended approach is to offload everything, but
-it's possible to choose what you actually want to offload.
-
-### Engines in separate processes
-
-Separate processes are not technically required for the engines, but if we had multiple
-engines in the same process, we could get into scenarios where a new engine is spawned while
-another engine is indexing, meaning that allocations will happen in random places, and
-the memory will be extremely fragmented.
-
-Keeping each engine in a separate process makes it much easier to ensure that the memory
-layout is stable.
+How do we get the allocator to actually return this memory to the OS? That's a
+whole [separate chapter](../development/MEMORY.md).
 
 ## Code layout
 
-- `crates/rust-glancer` defines the binary
-- `crates/lsp` defines the components of the LSP server, e.g. the server implementation
-  itself, engine LSP adapter, and shared protocol.
-- `crates/engine` defines the engine components.
+- `crates/rust-glancer` defines the binary.
+- `crates/lsp` defines the server, the engine's LSP adapter and the protocol between them.
+- `crates/engine` defines the project and the actual Rust analysis. If you're looking for
+  a particular editor feature, [`analysis/src/query`][features] is a good place to start.
 - `crates/lib` defines the shared semi-general-purpose libraries.
-- `editors/code` defines the VS Code extension.
+- `crates/vendor` contains the [vendored parts of rust-analyzer][vendor].
+- `crates/tools` contains code generation and LSP comparison tools.
+- `editors/code` and `editors/zed` define the VS Code and Zed extensions.
+
+[owner]: https://github.com/rust-glancer/rust-glancer/blob/main/crates/lsp/server/src/engine_registry/document_owner.rs
+[registry]: https://github.com/rust-glancer/rust-glancer/blob/main/crates/lsp/server/src/engine_registry/mod.rs
+[service]: https://github.com/rust-glancer/rust-glancer/blob/main/crates/lsp/proto/src/service.rs
+[initialize]: https://github.com/rust-glancer/rust-glancer/blob/main/crates/lsp/engine/src/engine/project/mod.rs
+[builder]: https://github.com/rust-glancer/rust-glancer/blob/main/crates/engine/project/src/indexing/builder.rs
+[initial]: https://github.com/rust-glancer/rust-glancer/blob/main/crates/engine/project/src/indexing/initial.rs
+[target]: https://github.com/rust-glancer/rust-glancer/blob/main/crates/engine/semantic-ir/src/build/target.rs
+[parse]: https://github.com/rust-glancer/rust-glancer/blob/main/crates/engine/parse/src/query.rs
+[items]: https://github.com/rust-glancer/rust-glancer/blob/main/crates/engine/item-tree/src/query.rs
+[defmap]: https://github.com/rust-glancer/rust-glancer/blob/main/crates/engine/def-map/src/build/target.rs
+[members]: https://github.com/rust-glancer/rust-glancer/blob/main/crates/engine/semantic-ir/src/build/members.rs
+[source]: https://github.com/rust-glancer/rust-glancer/blob/main/crates/engine/source/src/lib.rs
+[runner]: https://github.com/rust-glancer/rust-glancer/blob/main/crates/lsp/engine/src/engine/query/mod.rs
+[snapshot]: https://github.com/rust-glancer/rust-glancer/blob/main/crates/engine/project/src/query/snapshot.rs
+[context]: https://github.com/rust-glancer/rust-glancer/blob/main/crates/engine/project/src/query/source.rs
+[hover]: https://github.com/rust-glancer/rust-glancer/blob/main/crates/engine/analysis/src/query/hover/mod.rs
+[reader]: https://github.com/rust-glancer/rust-glancer/blob/main/crates/engine/body-ir/src/store/reader.rs
+[body]: https://github.com/rust-glancer/rust-glancer/blob/main/crates/engine/body-ir/src/build/queries.rs
+[movement]: https://github.com/rust-glancer/rust-glancer/blob/main/crates/engine/project/src/tests/body_locations.rs
+[editor]: https://github.com/rust-glancer/rust-glancer/blob/main/crates/lsp/server/src/ingress/state/mod.rs
+[project]: https://github.com/rust-glancer/rust-glancer/blob/main/crates/engine/project/src/project.rs
+[freshness]: https://github.com/rust-glancer/rust-glancer/blob/main/crates/lsp/server/src/methods/query_response.rs
+[completion]: https://github.com/rust-glancer/rust-glancer/blob/main/crates/lsp/server/src/methods/text_document/completion.rs
+[changes]: https://github.com/rust-glancer/rust-glancer/blob/main/crates/engine/project/src/change/mod.rs
+[queries]: https://github.com/rust-glancer/rust-glancer/blob/main/crates/engine/project/src/project_queries.rs
+[features]: https://github.com/rust-glancer/rust-glancer/tree/main/crates/engine/analysis/src/query
+[vendor]: https://github.com/rust-glancer/rust-glancer/blob/main/crates/vendor/README.md
