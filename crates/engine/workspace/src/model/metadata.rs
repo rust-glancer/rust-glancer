@@ -225,10 +225,25 @@ impl WorkspaceMetadata {
             return;
         }
 
-        let target_cfg = self.target_cfg_options.clone();
+        // Stable `rustc --print cfg` omits some flags used by core. For example, the
+        // atomic_int! macro needs the bare load/store flag and AtomicU32 needs the
+        // same flag with width "32". Keep these extra flags local to the sysroot.
+        let mut sysroot_cfg = self.target_cfg_options.clone();
+        for cfg in self.target_cfg_options.key_values() {
+            // An atomic with primitive alignment supports loads and stores, even on
+            // targets like thumbv6m where compare-and-swap isn't available.
+            match cfg.key() {
+                "target_has_atomic" => sysroot_cfg.insert_atom("target_has_atomic"),
+                "target_has_atomic_primitive_alignment" | "target_has_atomic_load_store" => {}
+                _ => continue,
+            }
+            sysroot_cfg.insert_atom("target_has_atomic_load_store");
+            sysroot_cfg.insert_key_value("target_has_atomic_load_store", cfg.value());
+        }
+
         let mut sysroot_packages = SysrootCrate::ALL
             .into_iter()
-            .map(|krate| Self::build_sysroot_package(&sources, krate, target_cfg.clone()))
+            .map(|krate| Self::build_sysroot_package(&sources, krate, sysroot_cfg.clone()))
             .collect::<Vec<_>>();
 
         for package in &mut self.packages {
