@@ -43,6 +43,7 @@ pub mod num {
 // Trait signatures and compiler hooks used by builtin derive fixtures. Keeping the hooks in
 // their normal modules exercises the same imports as real core, including macro aliases.
 pub mod clone {
+    #[lang = "clone"]
     pub trait Clone: crate::marker::Sized {
         fn clone(&self) -> Self;
         fn clone_from(&mut self, source: &Self) {}

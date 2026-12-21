@@ -75,6 +75,7 @@ impl ItemLowering<'_> {
         let builtin = matches!(
             name.as_str(),
             "derive"
+                | "derive_const"
                 | "cfg"
                 | "doc"
                 | "allow"

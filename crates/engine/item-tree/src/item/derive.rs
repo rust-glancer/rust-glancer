@@ -99,7 +99,7 @@ impl DeriveAttrs {
     }
 }
 
-/// One path from a `#[derive(...)]` attribute, before macro name resolution.
+/// One path from `#[derive(...)]` or `#[derive_const(...)]`, before macro name resolution.
 ///
 /// `#[cfg_attr(feature = "extra", derive(Clone, Debug))]` produces two calls with the same
 /// condition. Keep it unevaluated so each crate target can decide whether to use those calls.
@@ -176,7 +176,9 @@ pub struct DerivePath {
 }
 
 impl DerivePath {
-    /// Syntax exposes the arguments of `#[derive(...)]` as a token tree.
+    /// Both derive forms supply the same trait impls for ordinary calls. For example,
+    /// `alloc::alloc::Global` gets its `Clone` impl from `#[derive_const(Clone, Default)]`.
+    ///
     /// A derive list contains paths separated by commas. Reading tokens skips comments
     /// without losing the original range of each path, including a renamed import.
     /// The expansion's defining crate gives a path like `$crate::Duplicate` its root;
@@ -189,7 +191,7 @@ impl DerivePath {
         let mut start = None;
         let mut name_range = TextRange::default();
         meta.as_simple_call()
-            .filter(|(name, _)| name == "derive")
+            .filter(|(name, _)| matches!(name.as_str(), "derive" | "derive_const"))
             .into_iter()
             .flat_map(|(_, tokens)| tokens.syntax().children_with_tokens())
             .filter_map(|it| it.into_token())

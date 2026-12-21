@@ -31,7 +31,7 @@ impl CompletionSyntaxContext<'_> {
         let simple_name = attr.simple_name().map(|name| name.to_string());
         let existing = Self::comma_list_entries(&attr_text);
         let kind = match simple_name.as_deref() {
-            Some("derive") => AttributeCompletionKind::Derive {
+            Some("derive" | "derive_const") => AttributeCompletionKind::Derive {
                 qualifier: Self::path_around_marker(&attr_text).flatten(),
                 existing,
             },

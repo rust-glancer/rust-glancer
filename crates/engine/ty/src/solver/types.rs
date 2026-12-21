@@ -1523,6 +1523,16 @@ pub struct AdtDef {
 }
 
 impl AdtDef {
+    // Rustc accepts error types during recovery. For structural checks we must report
+    // missing fields so `struct Holder(Missing);` cannot prove `Holder: Send`.
+    fn checked_fields<'s>(self, cx: Interner<'s>) -> List<'s, Ty<'s>> {
+        let fields = cx.field_tys(self.id);
+        if fields.iter().any(Ty::has_unknown) {
+            cx.unavailable("incomplete ADT fields");
+        }
+        fields
+    }
+
     pub(crate) fn new(id: TypeDefRef) -> Self {
         Self {
             id: DefId::Adt(id),
@@ -1563,14 +1573,14 @@ impl<'s> ir::inherent::AdtDef<Interner<'s>> for AdtDef {
     }
 
     fn struct_tail_ty(self, cx: Interner<'s>) -> Option<ir::EarlyBinder<Interner<'s>, Ty<'s>>> {
-        cx.field_tys(self.id).last().map(ir::EarlyBinder::bind)
+        self.checked_fields(cx).last().map(ir::EarlyBinder::bind)
     }
 
     fn all_field_tys(
         self,
         cx: Interner<'s>,
     ) -> ir::EarlyBinder<Interner<'s>, impl IntoIterator<Item = Ty<'s>>> {
-        ir::EarlyBinder::bind(cx.field_tys(self.id))
+        ir::EarlyBinder::bind(self.checked_fields(cx))
     }
 
     fn sizedness_constraint(
@@ -1578,7 +1588,18 @@ impl<'s> ir::inherent::AdtDef<Interner<'s>> for AdtDef {
         cx: Interner<'s>,
         _: ir::solve::SizedTraitKind,
     ) -> Option<ir::EarlyBinder<Interner<'s>, Ty<'s>>> {
-        self.struct_tail_ty(cx)
+        // Only the last field can make a struct unsized. If its type is completely
+        // missing, assume the usual sized case, as for HashMap's private hashbrown table.
+        let tail = cx.field_tys(self.id).last()?;
+        if tail.is_unknown() {
+            return None;
+        }
+        // Rustc's error recovery can accept the whole constraint when only part of
+        // it is missing. For example, `[Missing]` is still an unsized slice.
+        if tail.has_unknown() {
+            cx.unavailable("incomplete sizedness constraint");
+        }
+        Some(ir::EarlyBinder::bind(tail))
     }
 
     fn field_representing_type_info(
