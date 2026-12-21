@@ -428,6 +428,48 @@ pub fn make() {
 }
 
 #[test]
+fn finds_associated_items_from_their_declarations() {
+    check_analysis(
+        r#"
+//- /src/lib.rs crate:analysis_associated_declarations
+pub trait Format {
+    type Val$0ue; // goto("trait type")
+    const BUFFER: Self::Value;
+    const WI$0DTH: usize = 8; // references("default constant", ReferenceQuery::all())
+}
+
+pub struct Packet;
+
+impl Format for Packet {
+    type Val$0ue = u16; // references("impl type", ReferenceQuery::all())
+    const BUFFER: Self::Value = 42;
+}
+
+impl Packet {
+    pub const SI$0ZE: usize = 4; // rename("inherent constant", "LEN")
+    pub fn bits() -> usize { Self::SIZE * Packet::WIDTH }
+}
+"#,
+        expect![[r#"
+            type_alias Value @ 2:10-2:15 // trait type
+
+            // default constant
+            `WIDTH` @ src/lib.rs:4:11-4:16
+            `WIDTH` @ src/lib.rs:16:51-16:56
+
+            // impl type
+            `Value` @ src/lib.rs:10:10-10:15
+            `Value` @ src/lib.rs:11:25-11:30
+
+            // inherent constant
+            target `SIZE` @ src/lib.rs:15:15-15:19
+            `SIZE` -> `LEN` @ src/lib.rs:15:15-15:19
+            `SIZE` -> `LEN` @ src/lib.rs:16:36-16:40
+        "#]],
+    );
+}
+
+#[test]
 fn finds_body_local_associated_item_references() {
     check_analysis(
         r#"
