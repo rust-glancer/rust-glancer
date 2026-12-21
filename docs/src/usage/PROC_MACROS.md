@@ -9,7 +9,7 @@ registry indexes the bundles. Rust Glancer ships with a registry that works offl
 
 Consider a function annotated with `tracing::instrument`.
 
-```rust
+```rust,ignore
 #[tracing::instrument(skip(request))]
 fn handle(request: Request) {
     request.send();
@@ -26,25 +26,33 @@ Expanders can describe different parts of a macro independently.
 - A derive can add declarations. For example, `thiserror::Error` can add a `From` impl
   for a variant with a `#[from]` field.
 - An attribute can keep the original item, add items alongside it, replace it or remove it.
-  Rust Glancer processes attributes in source order. An attribute that keeps the item
-  leaves it available to the next attribute.
 - A function-like macro can supply Rust syntax, just a result type, or only references
   inside its arguments. Completion in an argument can work even when the result type
   is unknown.
-
-These descriptions are approximations. A rule may support some options or input shapes
-and leave others out. While you type, Rust Glancer can retain references from complete
-arguments and withhold a declaration that depends on the unfinished part. If an
-attribute's replacement produces no items or is invalid for its position, the editor
-keeps the written item and can try later attributes. A rule must explicitly request
-removal to delete the item.
 
 Navigation and rename need different information. For example, renaming `Order` to
 `Purchase` can also update `OrderBuilder` when the rule adds a fixed suffix. If a
 generated name combines several transformations, the editor may leave its uses
 unchanged. Check the rename preview for such names.
 
-## Configuration## Configuration
+## Macros that read other files
+
+Sometimes the arguments of a macro don't tell us enough. Say, you have a
+`#[derive(pest_derive::Parser)]` with `#[grammar = "syntax.pest"]`. What should
+we suggest when you type `Rule::`?
+
+We read the grammar and use the names of the rules as variants of `Rule`. We look
+for `syntax.pest` in the package root first and then in `src`. Inline grammars work too.
+
+For SQLx, we can get the fields of a query result from the offline data in `.sqlx`.
+We look in the calling package first and then in the workspace root. The SQL has to
+match exactly, including whitespace. We don't connect to your database.
+
+This [built-in support](https://github.com/rust-glancer/rust-glancer/tree/main/crates/engine/builtin-proc-macros/src)
+applies to selected versions of Pest and SQLx from crates.io. If you override or
+disable the shipped rule, you also turn off the corresponding built-in support.
+
+## Configuration
 
 Shared settings go under `[proc-macros]` in `.rust-glancer/config.toml` at the Cargo workspace root.
 The file is optional. Both the language server and `rust-glancer analyze` read it.

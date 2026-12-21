@@ -1,38 +1,78 @@
 # Configuration
 
-Rust Glancer comes with a configuration that is meant to be optimal for casual use:
+Cargo diagnostics are **disabled by default**. You might already be using something
+like [bacon](https://github.com/canop/bacon), in which case there's no point in
+running `cargo check` twice.
 
-- All packages are offloaded to filesystem (minimal RAM usage).
-- Bodies are only indexed for the workspace (dependencies receive semantic analysis only).
-- Some tweaks that can change burst RAM/speed balance during indexing are optimized for indexing speed.
+## Where do I put the settings?
 
-There is one caveat: `cargo check` (or rather, any diagnostics) are disabled by default. It is intentional:
-since the project is all about being non-intrusive, I think it should be a conscious choice to enable
-diagnostics. So if you need them, please go to settings and enable diagnostics on startup/save.
+Say, you want to run `cargo clippy` on save. In VS Code, you can either go to settings and
+search for "Rust Glancer", or add the following to `settings.json`.
 
-Otherwise, typically you don't need to tweak the settings to make something work better. You can, though.
+```json
+{
+  "rust-glancer.diagnostics.onSave": true,
+  "rust-glancer.diagnostics.command": "clippy"
+}
+```
 
-## Configuration options
+Other LSP clients can pass the same settings in `initializationOptions`. Drop the
+`rust-glancer.` prefix and group the settings by section. E.g. in Zed the same thing
+would look like this.
 
-You can configure all the typical things you might want to configure:
+```json
+{
+  "lsp": {
+    "rust-glancer": {
+      "initialization_options": {
+        "diagnostics": {
+          "onSave": true,
+          "command": "clippy"
+        }
+      }
+    }
+  }
+}
+```
 
-- Command for diagnostics and arguments for it (`cargo check` by default).
-- Enable/disable diagnostics on startup / on save. Keeping them disabled makes Rust Glancer indexing flow feel significantly faster, so it can be reasonable if you use something else to observe diagnostics, e.g. [bacon](https://github.com/canop/bacon).
-- Configure cargo features / enable all features / disable default features.
-- Configure cargo target triple, cfg atoms (e.g. custom `cfg` attributes), and `cfg(test)`.
-- Extra env vars for cargo commands (e.g. `RUSTFLAGS`)
+Restart the language server after changing its settings. In VS Code there's a
+`Rust Glancer: Restart Server` command for that.
 
-What's important here is that there is a (somewhat poorly named) `Cargo: Overrides` config.
-It allows you to override cargo target and feature settings _per cargo workspace_. This is useful
-if one VS Code workspace has several cargo workspaces inside. Imagine that one project compiles to
-RISC-V only, another is only for linux, and they have conflicting features: you can still keep them
-open in one VS Code instance at the same time using this feature.
+## Diagnostics
 
-The field is an array of objects. Each object has a `path` for the exact cargo workspace root,
+- `diagnostics.onStartup` and `diagnostics.onSave` are independent. You can enable either
+  or both.
+- `diagnostics.command` is a Cargo subcommand, e.g. `check` (the default) or `clippy`.
+  Put additional arguments in `diagnostics.cargoArguments`. The default is `["--workspace"]`.
+  If you add an argument and still want to check the whole workspace, keep `--workspace`
+  in the list.
+- `diagnostics.extraEnv` lets you set environment variables just for this command,
+  e.g. `{ "RUSTFLAGS": "--cfg tokio_unstable" }`.
+
+## Cargo and cfg
+
+By default we use the host target and the default Cargo features. You can change that
+with `cargo.target`, `cargo.allFeatures`, `cargo.noDefaultFeatures` and `cargo.features`.
+We also pass these settings to Cargo when running diagnostics.
+
+We enable `cfg(test)` for workspace packages by default, so that you can actually work
+on your tests. This also makes us pass `--all-targets` to Cargo for diagnostics. Set
+`cfg.test` to `false` to turn this off.
+
+`cfg.atoms` lets you enable additional cfgs for analysis, e.g. `["tokio_unstable"]`.
+Only names are supported here. If you also want Cargo to see that cfg when running
+diagnostics, see the `RUSTFLAGS` example above.
+
+### Cargo overrides
+
+Imagine that you have two projects open in one VS Code window. One compiles to RISC-V
+only, the other is only for Linux. `cargo.overrides` lets you configure the target
+and features _per Cargo workspace_.
+
+The field is an array of objects. Each object has a `path` for the exact Cargo workspace root,
 absolute or relative to a VS Code workspace folder. It can override `target`, `allFeatures`,
-`noDefaultFeatures`, and `features`.
-
-For example:
+`noDefaultFeatures`, and `features`. Anything you omit is inherited. E.g. setting
+`features` to `[]` clears the list of extra features for this workspace.
 
 ```json
 {
@@ -47,26 +87,25 @@ For example:
 }
 ```
 
-Another (maybe) important configuration is `Indexing: Performance Preference`.
-`lower-peak-memory` indexes packages in batches. It finishes all main indexing phases for one
-package group, saves packages that can be offloaded, and then starts the next group. This keeps less
-unfinished indexing data in RAM, but the editor will not have deferred indexing, and thus it will take
-longer for initial indexing to finish.
+## Inlay hints
 
-`Indexing: Package Batch Size` controls the size of a package batch and is used only by
-`lower-peak-memory`. Smaller values normally lower peak memory, but make indexing slower. A value of
-1 processes one package at a time when possible; this is the slowest option but has the lowest peak RSS.
-If dependencies form a cycle, that cycle and packages waiting on it may have to stay in one larger batch.
-The default size is 512: the value has been chosen empirically as a good enough tradeoff, on a very big
-workspace it resulted in ~4% slowdown and 2x less memory (but keep in mind that 4% slowdown is compared to
-a _full_ indexing, and with lower peak memory you don't have deferred indexing, you must wait until indexing
-is fully complete).
-
-Exact memory and indexing-time differences vary by machine, operating system, and project. If the
-default `faster-builds` mode uses too much RAM, try `lower-peak-memory` first and adjust the batch
-size only if needed.
+If the type hints take up too much space, try lowering `inlayHints.maxLength` (25 by
+default). This is a soft limit, since we don't want to cut a type name in half. You
+can hover over the hint to see the full type. Set it to 0 to disable shortening by length.
 
 ## Procedural macros
 
 The [procedural macro settings](PROC_MACROS.md#configuration) control which expander bundles
 and registries Rust Glancer uses. They can be shared in `.rust-glancer/config.toml` or set in the editor.
+
+## Running and debugging in VS Code
+
+In a trusted workspace, look for `Run` and `Debug` above `main`, tests and modules with tests.
+You can also use `Rust Glancer: Run Target...` to start a binary while editing a library.
+Once you pick a target, the extension saves pending Rust edits in that workspace folder
+before building.
+
+If you don't want the links above your code, set `rust-glancer.run.codeLens` and
+`rust-glancer.debug.codeLens` to `false`. These are VS Code extension settings.
+See the [extension README](https://github.com/rust-glancer/rust-glancer/blob/main/editors/code/README.md#running-and-debugging-rust)
+for debugger setup, arguments and examples.
