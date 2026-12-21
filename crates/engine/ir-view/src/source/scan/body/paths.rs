@@ -2,13 +2,14 @@
 //!
 //! Path scanners provide reusable type-path and value-path traversal for point
 //! queries and whole-crate scans after those queries choose their scope.
-//! Each written segment is represented by the prefix needed to resolve that segment:
+//! Qualifiers resolve through their path prefixes. For the final name of a value expression,
+//! we can use the declaration already resolved for that expression.
 //!
 //! ```text
-//! crate::model::User
+//! crate::model::load()
 //! ^^^^^  -> `crate`
 //!        ^^^^^ -> `crate::model`
-//!               ^^^^ -> `crate::model::User`
+//!               ^^^^ -> the expression for `crate::model::load`
 //! ```
 //!
 //! Both scans visit expanded syntax and only emit segments with an exact written location.
@@ -243,11 +244,11 @@ impl<'a> BodyPathSourceScanner<'a> {
         // Expression paths already have an expression candidate for single-segment names. Segment
         // candidates are only needed for qualified expressions or for pattern paths, which do not
         // have expression ids of their own.
-        if path.segment_count() <= 1 && expression.is_some() {
+        let segment_count = path.segment_count();
+        if segment_count <= 1 && expression.is_some() {
             return;
         }
 
-        let segment_count = path.segment_count();
         for idx in 0..segment_count {
             let Some(name) = path.segment_location(idx) else {
                 continue;
@@ -255,51 +256,51 @@ impl<'a> BodyPathSourceScanner<'a> {
             let Some(location) = self.body.sources().exact_location(Some(name)) else {
                 continue;
             };
-            if self.offset_matches(location.span) {
-                let file_id = source.file_id;
+            if !self.offset_matches(location.span) {
+                continue;
+            }
+
+            let file_id = source.file_id;
+            if idx + 1 < segment_count || matches!(final_segment, BodyPathFinalSegment::TypePath) {
+                // In `Action::Start`, the prefix is still a user-visible type/module path.
+                // Record patterns also resolve their final constructor segment as a type path.
+                let Some(def_map_path) = path.prefix_through(idx) else {
+                    continue;
+                };
                 let type_ref =
                     self.offset
                         .and_then(|_| match path.associated_prefix_through(idx) {
                             Some(BodyAssociatedPathPrefix::Type(type_ref)) => Some(type_ref),
                             Some(BodyAssociatedPathPrefix::QualifiedTrait { .. }) | None => None,
                         });
-                let Some(def_map_path) = path.prefix_through(idx) else {
+                self.candidates.push(BodySourceCandidate::TypePath {
+                    body: self.body_ref,
+                    scope,
+                    name,
+                    path: def_map_path,
+                    type_ref,
+                    file_id,
+                    location,
+                });
+            } else if matches!(final_segment, BodyPathFinalSegment::ValuePath) {
+                // `<T as Source>::pull` has no DefMap path, but the expression already
+                // identifies `pull`. Patterns have no expression, so we need their full path.
+                let reference = if let Some(expr) = expression {
+                    ValueReferenceSource::Expr(expr)
+                } else if let Some(path) = path.as_def_map_path() {
+                    ValueReferenceSource::Path(path)
+                } else {
                     continue;
                 };
-                if idx + 1 < segment_count
-                    || matches!(final_segment, BodyPathFinalSegment::TypePath)
-                {
-                    // In `Action::Start`, the prefix is still a user-visible type/module path.
-                    // Record patterns also resolve their final constructor segment as a type path.
-                    self.candidates.push(BodySourceCandidate::TypePath {
-                        body: self.body_ref,
-                        scope,
-                        name,
-                        path: def_map_path,
-                        type_ref,
-                        file_id,
-                        location,
-                    });
-                    continue;
-                }
-                if matches!(final_segment, BodyPathFinalSegment::ValuePath) {
-                    self.candidates.push(BodySourceCandidate::ValueReference {
-                        body: self.body_ref,
-                        scope,
-                        name,
-                        file_id,
-                        location,
-                        // Body IR already records the chosen declaration for an expression. Point
-                        // the final segment at that expression so hover can reuse the exact identity
-                        // instead of repeating visibility-wide name lookup. Pattern paths have no
-                        // expression identity and remain query-time value paths.
-                        source: match expression {
-                            Some(expr) => ValueReferenceSource::Expr(expr),
-                            None => ValueReferenceSource::Path(def_map_path),
-                        },
-                        surface: IndexedSourceSurface::Plain,
-                    });
-                }
+                self.candidates.push(BodySourceCandidate::ValueReference {
+                    body: self.body_ref,
+                    scope,
+                    name,
+                    file_id,
+                    location,
+                    source: reference,
+                    surface: IndexedSourceSurface::Plain,
+                });
             }
         }
     }

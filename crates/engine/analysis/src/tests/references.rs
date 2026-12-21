@@ -470,6 +470,49 @@ impl Packet {
 }
 
 #[test]
+fn finds_qualified_value_references() {
+    check_analysis(
+        r#"
+//- /src/lib.rs crate:analysis_qualified_value_references
+pub struct Packet;
+impl Packet {
+    pub const SIZE: usize = 4;
+}
+
+pub trait Source {
+    fn pu$0ll(&self); // references("trait method", ReferenceQuery::all())
+}
+pub trait Other {
+    fn pull(&self);
+}
+
+pub fn read<T: Source + Other>(input: &T) {
+    let _ = Packet::SI$0ZE; // references("constant from ordinary path", ReferenceQuery::all())
+    let _ = <Packet>::SI$0ZE; // rename("constant from qualified path", "LEN")
+    <T as Source>::pull(input);
+    <T as Other>::pull(input);
+}
+"#,
+        expect![[r#"
+            // trait method
+            `pull` @ src/lib.rs:7:8-7:12
+            `pull` @ src/lib.rs:16:20-16:24
+
+            // constant from ordinary path
+            `SIZE` @ src/lib.rs:3:15-3:19
+            `SIZE` @ src/lib.rs:14:21-14:25
+            `SIZE` @ src/lib.rs:15:23-15:27
+
+            // constant from qualified path
+            target `SIZE` @ src/lib.rs:15:23-15:27
+            `SIZE` -> `LEN` @ src/lib.rs:3:15-3:19
+            `SIZE` -> `LEN` @ src/lib.rs:14:21-14:25
+            `SIZE` -> `LEN` @ src/lib.rs:15:23-15:27
+        "#]],
+    );
+}
+
+#[test]
 fn finds_body_local_associated_item_references() {
     check_analysis(
         r#"
