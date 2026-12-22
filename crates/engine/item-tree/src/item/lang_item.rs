@@ -69,6 +69,8 @@ pub enum LangItem {
     DerefMut,
     /// The compiler provides `Clone` for tuples when every element implements it.
     Clone,
+    /// The standard map wraps a hash table defined outside the sysroot.
+    HashMap,
 }
 
 impl LangItem {
@@ -76,7 +78,7 @@ impl LangItem {
     ///
     /// New enum variants belong here too; otherwise syntax can retain the identity but downstream
     /// queries will never see it.
-    pub const ALL: [Self; 31] = [
+    pub const ALL: [Self; 32] = [
         Self::Deref,
         Self::DerefMut,
         Self::DerefTarget,
@@ -108,6 +110,7 @@ impl LangItem {
         Self::FutureOutput,
         Self::IntoFuture,
         Self::Clone,
+        Self::HashMap,
     ];
 
     /// Callable trait identities accepted by closure and function-call reasoning.
@@ -150,6 +153,7 @@ impl LangItem {
             ("lang", "owned_box") => Self::OwnedBox,
             ("rustc_diagnostic_item", "Arc") => Self::Arc,
             ("rustc_diagnostic_item", "Rc") => Self::Rc,
+            ("rustc_diagnostic_item", "HashMap") => Self::HashMap,
             _ => return None,
         })
     }

@@ -78,6 +78,7 @@ pub(crate) enum LangItem {
     DerefMut,
     DerefTarget,
     FnOnceOutput,
+    HashMap,
 }
 
 /// Supply declaration metadata, types, and bounds to the solver as separate reads.
@@ -804,6 +805,7 @@ where
         let (context, _) = self.solving?;
         let lookup = context.item_lookup();
         let source = match item {
+            LangItem::HashMap => return lookup.lang_type(ItemLangItem::HashMap).map(DefId::Adt),
             LangItem::DerefTarget => {
                 return lookup
                     .lang_type_alias(ItemLangItem::DerefTarget)

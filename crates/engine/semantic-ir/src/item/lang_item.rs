@@ -57,6 +57,7 @@ impl LangItemIndex {
                         | LangItem::OwnedBox
                         | LangItem::Arc
                         | LangItem::Rc
+                        | LangItem::HashMap
                         | LangItem::Range
                         | LangItem::RangeFrom
                         | LangItem::RangeTo

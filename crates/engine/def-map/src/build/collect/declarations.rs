@@ -291,7 +291,7 @@ impl<'a> DeclarationCollector<'a> {
         match &item.kind {
             ItemKind::ExternBlock(block) => self.collect_extern_block(module, source, block),
             ItemKind::ExternCrate(extern_crate) => {
-                self.collect_extern_crate(module, item, extern_crate, order)
+                self.collect_extern_crate(module, item, source, extern_crate, order)
             }
             ItemKind::Module(child) => {
                 self.collect_module(module, item, source, child, order, context)?
@@ -840,6 +840,7 @@ impl<'a> DeclarationCollector<'a> {
         &mut self,
         module_id: ModuleId,
         item: &ItemNode,
+        source: ItemSource,
         extern_crate: &ExternCrateItem,
         order: ItemOrder,
     ) {
@@ -875,6 +876,7 @@ impl<'a> DeclarationCollector<'a> {
             self.state.macro_scopes.macro_use_imports.insert(
                 index,
                 MacroUseImport {
+                    source,
                     module: module_id,
                     source_module: module_ref,
                     selector,

@@ -12,7 +12,7 @@ use std::{
 };
 
 use anyhow::Context as _;
-use rg_ir_model::{BuiltinMacroExprKind, CrateRef, DefMapRef, ModuleId, ModuleRef, Path};
+use rg_ir_model::{BuiltinMacroExprKind, Path};
 use rg_item_tree::BuiltinMacroKind;
 use rg_macro_runtime::{
     CfgSelect, ExpansionOrigin, ExpansionParseKind, ExpansionSyntax, MacroExpansionRuntime,
@@ -21,10 +21,9 @@ use rg_macro_runtime::{
 use rg_proc_macro_expander::{ExpanderDefinition, ExpanderResult};
 use rg_source::QueryContext;
 use rg_syntax::{AstNode, Parse, SyntaxNode, ast};
-use rg_text::Name;
 
 use self::call::{BodyMacroCallee, BodyMacroInvocation, ResolvedBodyMacroCall};
-use super::{DefMapQuery, DefinitionReader, MacroDefinitionView, NameResolutionEnv};
+use super::{DefMapQuery, DefinitionReader, MacroDefinitionView, MacroScopeData};
 pub use crate::body_macros::{
     call::{BodyMacroCallOrigin, BodyMacroCallSite},
     expanded::{
@@ -69,15 +68,21 @@ impl Drop for BodyMacroExpansionScope {
 pub struct BodyMacroExpander<'db, 'txn> {
     db: &'txn QueryContext<'db>,
     def_maps: &'txn DefinitionReader<'db>,
+    scopes: &'txn ajika::Output<MacroScopeData>,
     runtime: MacroExpansionRuntime,
     state: Rc<RefCell<BodyMacroExpansionState>>,
 }
 
 impl<'db, 'txn> BodyMacroExpander<'db, 'txn> {
-    pub fn new(db: &'txn QueryContext<'db>, def_maps: &'txn DefinitionReader<'db>) -> Self {
+    pub fn new(
+        db: &'txn QueryContext<'db>,
+        def_maps: &'txn DefinitionReader<'db>,
+        scopes: &'txn ajika::Output<MacroScopeData>,
+    ) -> Self {
         Self {
             db,
             def_maps,
+            scopes,
             runtime: MacroExpansionRuntime::default(),
             state: Rc::default(),
         }
@@ -326,7 +331,7 @@ impl<'db, 'txn> BodyMacroExpander<'db, 'txn> {
 
     fn resolve_body_macro_call<'a>(
         &self,
-        query: &'a DefMapQuery<&DefinitionReader<'_>>,
+        query: &'a DefMapQuery<&DefinitionReader<'db>>,
         site: &BodyMacroCallSite<'_>,
         call: &ast::MacroCall,
     ) -> anyhow::Result<Option<ResolvedBodyMacroCall<'a>>> {
@@ -339,7 +344,8 @@ impl<'db, 'txn> BodyMacroExpander<'db, 'txn> {
         let Some(path) = Path::from_text(&path_text, site.dollar_crate_for_path(call)) else {
             return Ok(None);
         };
-        let resolved = Self::resolve_macro_definition(query, site.module(), &path)
+        let resolved = self
+            .resolve_macro_definition(query, site, &path)
             .context("while attempting to resolve body macro call")?;
 
         let Some(resolved) = resolved else {
@@ -485,18 +491,22 @@ impl<'db, 'txn> BodyMacroExpander<'db, 'txn> {
     }
 
     fn resolve_macro_definition<'a>(
-        query: &'a DefMapQuery<&DefinitionReader<'_>>,
-        module: ModuleRef,
+        &self,
+        query: &'a DefMapQuery<&DefinitionReader<'db>>,
+        site: &BodyMacroCallSite<'_>,
         path: &Path,
     ) -> anyhow::Result<Option<MacroDefinitionView<'a>>> {
         // Body expansion is crate-local. Synthetic body modules resolve through their semantic
         // fallback before reaching this facade.
-        let Some(crate_ref) = module.origin.as_crate_ref() else {
+        let module = site.module();
+        if module.origin.as_crate_ref().is_none() {
             return Ok(None);
-        };
+        }
 
         if let Some(name) = path.relative_single_name() {
-            return Self::resolve_single_name_macro(query, crate_ref, module.module, name);
+            // Qualified paths and bodies without macro calls need no textual scope data.
+            let scopes = self.scopes.value_ref(self.db)?;
+            return scopes.resolve_body_macro(self.db, query, module, site.source(), name);
         }
 
         let binding = query
@@ -504,48 +514,6 @@ impl<'db, 'txn> BodyMacroExpander<'db, 'txn> {
             .macro_binding(module, path)
             .context("while attempting to resolve qualified body macro path")?;
         let Some(binding) = binding else {
-            return Ok(None);
-        };
-        query
-            .macro_definition_view(binding.def)
-            .context("while attempting to fetch body macro definition")
-    }
-
-    fn resolve_single_name_macro<'a>(
-        query: &'a DefMapQuery<&DefinitionReader<'_>>,
-        crate_ref: CrateRef,
-        module: ModuleId,
-        name: &Name,
-    ) -> anyhow::Result<Option<MacroDefinitionView<'a>>> {
-        let importing_module = ModuleRef {
-            origin: DefMapRef::Crate(crate_ref),
-            module,
-        };
-        let mut module_scope_modules = Vec::new();
-        let mut current = Some(module);
-
-        // Note: Body macro expansion intentionally uses the frozen module graph as an approximation
-        // of item-position macro visibility. We do not model body-specific textual ordering here:
-        // doing so would require cross-body statement order and nested body macro scope tracking,
-        // while real projects overwhelmingly use macros that are already module-visible.
-        while let Some(module) = current {
-            let module_ref = ModuleRef {
-                origin: DefMapRef::Crate(crate_ref),
-                module,
-            };
-            module_scope_modules.push(module_ref);
-
-            current = NameResolutionEnv::module_metadata(query, module_ref)
-                .context("while attempting to fetch parent module for body macro lookup")?
-                .and_then(|module| module.parent);
-        }
-
-        let bindings = query
-            .name_resolver()
-            .visible_unqualified_macro_bindings(importing_module, module_scope_modules, name)
-            .context("while attempting to resolve unqualified body macro")?;
-
-        let Some(binding) = bindings.module_scope.or(bindings.standard_prelude) else {
             return Ok(None);
         };
         query

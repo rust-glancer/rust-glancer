@@ -21,7 +21,7 @@ impl FromAst for ExternCrateItem {
         Self {
             name: item.name_ref().map(|name_ref| Name::new(name_ref.text())),
             alias: import_alias_from_rename(item.rename(), source),
-            macro_use: MacroUseAttr::maybe_from_ast(item, ()),
+            macro_use: MacroUseAttr::maybe_from_ast(item, source),
         }
     }
 }

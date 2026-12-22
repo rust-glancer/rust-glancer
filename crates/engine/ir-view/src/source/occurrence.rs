@@ -615,6 +615,16 @@ impl<'a, 'db> SourceOccurrenceView<'a, 'db> {
                     location,
                 )
             }
+            DefinitionSourceCandidate::MacroUse {
+                def,
+                file_id,
+                location,
+            } => IndexedSourceOccurrence::reference(
+                IndexedSourceFact::Declaration(DeclarationRef::try_from_def(def)?),
+                crate_ref,
+                file_id,
+                location,
+            ),
             DefinitionSourceCandidate::UsePath {
                 module,
                 path,

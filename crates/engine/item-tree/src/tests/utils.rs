@@ -528,7 +528,7 @@ impl<'a> PackageItemTreeSnapshot<'a> {
             Some(names) => {
                 let names = names
                     .iter()
-                    .map(ToString::to_string)
+                    .map(|(name, _)| name.to_string())
                     .collect::<Vec<_>>()
                     .join(", ");
                 format!("macro_use({names})")

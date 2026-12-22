@@ -400,6 +400,43 @@ pub fn check(maps: &[Map], map: Slot<Map>, bytes: Slot<Bytes>, records: Slot<Rec
 }
 
 #[test]
+fn checks_the_standard_maps_type_arguments_for_auto_traits() {
+    check_analysis(
+        r#"
+//- /src/lib.rs crate:maps
+pub unsafe auto trait Send {}
+pub unsafe auto trait Sync {}
+#[cfg_attr(not(test), rustc_diagnostic_item = "HashMap")]
+pub struct Map<K, V, S>(missing::Table<K, V, S>);
+pub struct HashMap<K, V>(missing::Table<K, V>);
+pub struct Local;
+impl !Sync for Local {}
+pub struct Picker<T>(T);
+impl<T: Send + Sync> Picker<T> {
+    pub fn preview(self) -> bool { true }
+}
+pub fn check(
+    valid: Picker<Map<u8, u8, u8>>,
+    value: Picker<Map<u8, Local, u8>>,
+    hasher: Picker<Map<u8, u8, Local>>,
+    other: Picker<HashMap<u8, u8>>,
+) {
+    valid.preview()$0; // ty("transferable map")
+    value.preview()$0; // ty("value is not Sync")
+    hasher.preview()$0; // ty("hasher is not Sync")
+    other.preview()$0; // ty("unrelated map")
+}
+"#,
+        expect![[r#"
+            bool // transferable map
+            <unknown> // value is not Sync
+            <unknown> // hasher is not Sync
+            <unknown> // unrelated map
+        "#]],
+    );
+}
+
+#[test]
 fn infers_auto_traits_from_aggregate_fields() {
     check_analysis(
         r#"

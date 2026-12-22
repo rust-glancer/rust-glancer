@@ -4,7 +4,6 @@
 //! supply the same function or initializer syntax to the body lowerer.
 
 use anyhow::Context as _;
-use rg_cfg_eval::CfgEvaluator;
 use rg_def_map::{
     BodyMacroExpansionState, DefMapSource, FunctionAttributeInputs, GeneratedBodySyntax, ItemSource,
 };
@@ -97,7 +96,6 @@ pub(crate) struct BodyTaskLowering<'a> {
     db: &'a QueryContext<'a>,
     edition: RustEdition,
     lowered_bodies: &'a mut LoweredBodies,
-    cfg: CfgEvaluator<'a>,
     cancellation: &'a CancellationToken,
 }
 
@@ -106,14 +104,12 @@ impl<'a> BodyTaskLowering<'a> {
         db: &'a QueryContext<'a>,
         edition: RustEdition,
         lowered_bodies: &'a mut LoweredBodies,
-        cfg: CfgEvaluator<'a>,
         cancellation: &'a CancellationToken,
     ) -> Self {
         Self {
             db,
             edition,
             lowered_bodies,
-            cfg,
             cancellation,
         }
     }
@@ -222,7 +218,7 @@ impl<'a> BodyTaskLowering<'a> {
                 task.fallback_module,
                 source,
                 written_text,
-                self.cfg,
+                macro_expansion.cfg,
                 macro_expansion,
                 &mut self.lowered_bodies.argument_copies,
             );

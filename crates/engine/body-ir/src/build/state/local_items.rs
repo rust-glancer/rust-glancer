@@ -5,7 +5,6 @@
 use std::collections::HashMap;
 
 use anyhow::Context as _;
-use rg_cfg_eval::CfgEvaluator;
 use rg_def_map::DefinitionReader;
 use rg_ir_model::{BodyId, BodyRef, DefMapRef, FileId, ItemOwner, ModuleRef, SourceId, StaticRef};
 use rg_item_tree::SourceLocations as _;
@@ -33,13 +32,12 @@ impl BodyStoreBuilder<'_> {
         &mut self,
         def_map: &DefinitionReader<'_>,
         semantic_ir: &ItemReader<'_>,
-        cfg: CfgEvaluator<'_>,
+        macros: &mut BodyMacroExpansion<'_, '_>,
     ) -> anyhow::Result<()> {
         self.body_local_items.clear();
         // `body_local_items` is the cursor into `lowered_bodies`: each collected slot means that
         // body has its local DefMap/item store ready. Nested lowering may extend `lowered_bodies`,
         // so the loop stops only once every appended body has been collected too.
-        let mut macro_expansion = BodyMacroExpansion::new(self.db, self.edition, def_map, cfg);
         while self.body_local_items.len() < self.lowered_bodies.bodies().len() {
             self.db.check_cancelled()?;
             let body = self.body_local_items.next_id();
@@ -66,12 +64,11 @@ impl BodyStoreBuilder<'_> {
                     self.db,
                     self.edition,
                     &mut self.lowered_bodies,
-                    cfg,
                     &self.cancellation,
                 )
                 .lower_tasks(
                     &mut nested_tasks,
-                    &mut macro_expansion,
+                    macros,
                     &BodyBuildQuerySource::new(
                         def_map,
                         semantic_ir,

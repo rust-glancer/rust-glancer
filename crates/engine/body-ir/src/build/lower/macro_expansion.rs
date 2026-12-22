@@ -9,7 +9,7 @@ use rg_def_map::{
     BodyMacroCallOrigin, BodyMacroCallSite, BodyMacroExpander as DefMapBodyMacroExpander,
     BodyMacroExpansionScope, BodyMacroExpansionState, BodyMacroExprExpansionOutcome,
     BodyMacroPatExpansionOutcome, BodyMacroStmtExpansionOutcome, BodyMacroTypeExpansionOutcome,
-    DefMapSource, DefinitionReader, FunctionAttributeInputs,
+    DefMapSource, FunctionAttributeInputs,
 };
 use rg_ir_model::{DefMapRef, ModuleRef};
 use rg_item_tree::ItemLowering;
@@ -87,20 +87,20 @@ pub(crate) struct BodyMacroExpansion<'ctx, 'db> {
     db: &'ctx QueryContext<'db>,
     edition: RustEdition,
     expander: DefMapBodyMacroExpander<'db, 'ctx>,
-    cfg: CfgEvaluator<'ctx>,
+    pub(super) cfg: CfgEvaluator<'ctx>,
 }
 
 impl<'ctx, 'db> BodyMacroExpansion<'ctx, 'db> {
     pub(crate) fn new(
         db: &'ctx QueryContext<'db>,
         edition: RustEdition,
-        def_maps: &'ctx DefinitionReader<'db>,
+        expander: DefMapBodyMacroExpander<'db, 'ctx>,
         cfg: CfgEvaluator<'ctx>,
     ) -> Self {
         Self {
             db,
             edition,
-            expander: DefMapBodyMacroExpander::new(db, def_maps),
+            expander,
             cfg,
         }
     }

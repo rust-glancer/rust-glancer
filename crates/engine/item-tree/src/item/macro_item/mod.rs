@@ -1,5 +1,5 @@
 use rg_cfg_eval::{CfgEvaluator, CfgPredicate};
-use rg_ir_model::CrateRef;
+use rg_ir_model::{CrateRef, SourceId};
 use rg_std::{MemorySize, Shrink};
 use rg_text::Name;
 use rg_tt::{Span as TtSpan, TopSubtree};
@@ -74,13 +74,13 @@ impl MacroUseAttr {
 #[derive(Debug, Clone, PartialEq, Eq, SchemaRead, SchemaWrite, MemorySize, Shrink)]
 pub struct MacroUseSelector {
     /// `None` means all exported macros; `Some` keeps the explicit `#[macro_use(foo, bar)]` list.
-    pub names: Option<Vec<Name>>,
+    pub names: Option<Vec<(Name, SourceId)>>,
 }
 
 impl MacroUseSelector {
     pub fn allows(&self, name: &Name) -> bool {
         match &self.names {
-            Some(names) => names.iter().any(|allowed| allowed == name),
+            Some(names) => names.iter().any(|(allowed, _)| allowed == name),
             None => true,
         }
     }
@@ -91,11 +91,7 @@ impl MacroUseSelector {
             return;
         };
 
-        for name in other_names {
-            if !names.iter().any(|existing| existing == name) {
-                names.push(name.clone());
-            }
-        }
+        names.extend_from_slice(other_names);
     }
 }
 

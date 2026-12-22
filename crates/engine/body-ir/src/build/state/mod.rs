@@ -10,7 +10,6 @@ mod semantics;
 use std::time::{Duration, Instant};
 
 use rg_arena::Arena;
-use rg_cfg_eval::CfgEvaluator;
 use rg_def_map::DefinitionReader;
 use rg_ir_model::{BodyId, BodyKey, BodyRef};
 use rg_semantic_ir::{ItemLookupQuery, ItemReader};
@@ -18,7 +17,7 @@ use rg_source::QueryContext;
 use rg_std::CancellationToken;
 use rg_text::RustEdition;
 
-use super::lower::LoweredBodies;
+use super::lower::{BodyMacroExpansion, LoweredBodies};
 use crate::{BodyLocalItems, PreparedBody};
 
 // Phase logs explain a slow owner preparation without emitting one event for every normal phase.
@@ -72,7 +71,7 @@ impl<'source> BodyStoreBuilder<'source> {
         mut self,
         def_map: &DefinitionReader<'_>,
         semantic_ir: &ItemReader<'_>,
-        cfg: CfgEvaluator<'_>,
+        macros: &mut BodyMacroExpansion<'_, '_>,
     ) -> anyhow::Result<PreparedBody> {
         let span = tracing::debug_span!(
             "body_ir_preparation",
@@ -85,7 +84,7 @@ impl<'source> BodyStoreBuilder<'source> {
         // the items declared within the body, and we need to match `impl`
         // blocks to their corresponding `Self` types.
         let phase_started = Instant::now();
-        self.materialize_body_local_items(def_map, semantic_ir, cfg)?;
+        self.materialize_body_local_items(def_map, semantic_ir, macros)?;
         let elapsed = phase_started.elapsed();
         let body_local_items_ms = elapsed.as_millis();
         if elapsed >= SLOW_PREPARATION_PHASE {

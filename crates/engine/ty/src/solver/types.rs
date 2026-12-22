@@ -23,7 +23,7 @@ use rustc_type_ir::{
     relate::{Relate, RelateResult, TypeRelation},
 };
 
-use super::{SolverInterner, interner::ListElement};
+use super::{SolverInterner, declarations::LangItem, interner::ListElement};
 use crate::{AsyncCoroutineTyId, ClosureTyId, ConstructorRef, FnDefRef};
 
 type Interner<'s> = SolverInterner<'s>;
@@ -1525,8 +1525,7 @@ pub struct AdtDef {
 impl AdtDef {
     // Rustc accepts error types during recovery. For structural checks we must report
     // missing fields so `struct Holder(Missing);` cannot prove `Holder: Send`.
-    fn checked_fields<'s>(self, cx: Interner<'s>) -> List<'s, Ty<'s>> {
-        let fields = cx.field_tys(self.id);
+    fn checked_fields<'s>(cx: Interner<'s>, fields: List<'s, Ty<'s>>) -> List<'s, Ty<'s>> {
         if fields.iter().any(Ty::has_unknown) {
             cx.unavailable("incomplete ADT fields");
         }
@@ -1573,14 +1572,31 @@ impl<'s> ir::inherent::AdtDef<Interner<'s>> for AdtDef {
     }
 
     fn struct_tail_ty(self, cx: Interner<'s>) -> Option<ir::EarlyBinder<Interner<'s>, Ty<'s>>> {
-        self.checked_fields(cx).last().map(ir::EarlyBinder::bind)
+        Self::checked_fields(cx, cx.field_tys(self.id))
+            .last()
+            .map(ir::EarlyBinder::bind)
     }
 
     fn all_field_tys(
         self,
         cx: Interner<'s>,
     ) -> ir::EarlyBinder<Interner<'s>, impl IntoIterator<Item = Ty<'s>>> {
-        ir::EarlyBinder::bind(self.checked_fields(cx))
+        let fields = cx.field_tys(self.id);
+        // std's HashMap stores a single hashbrown table. If that crate is missing,
+        // check Send and Sync on the key, value, hasher and allocator instead.
+        if let [table] = fields.as_slice()
+            && table.is_unknown()
+            && cx.lang_item(LangItem::HashMap) == Some(self.id)
+        {
+            let args = cx
+                .params(self.id)
+                .iter()
+                .enumerate()
+                .filter_map(|(i, &param)| cx.param_arg(param, i).as_ty())
+                .collect::<Vec<_>>();
+            return ir::EarlyBinder::bind(List::new(cx, &args));
+        }
+        ir::EarlyBinder::bind(Self::checked_fields(cx, fields))
     }
 
     fn sizedness_constraint(
