@@ -399,9 +399,9 @@ impl<'s> TypeFoldable<Interner<'s>> for Pattern<'s> {
 /// length-specific impl, but cannot prove that the length has that value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ConstExpr {
-    // Give each missing length its own index. Using the array's nesting depth
-    // would make WIDTH and HEIGHT equal in ([T; WIDTH], [T; HEIGHT]).
-    UnknownArrayLength { index: usize },
+    // The index is local to a type's fields. An array passed to Wrap<T> as T
+    // can have the same index as an unrelated array declared inside Wrap.
+    UnknownArrayLength { owner: DefId, index: usize },
 }
 
 ir::TrivialTypeTraversalImpls! { ConstExpr, }
@@ -1616,6 +1616,7 @@ impl<'s> ir::inherent::AdtDef<Interner<'s>> for AdtDef {
         // &[T; N], so the solver still checks the reference and the array itself.
         struct ArrayLengths<'s> {
             cx: Interner<'s>,
+            owner: DefId,
             next_index: usize,
         }
 
@@ -1631,16 +1632,23 @@ impl<'s> ir::inherent::AdtDef<Interner<'s>> for AdtDef {
                 if let ir::Array(element, len) = ty.kind()
                     && matches!(len.kind(), ir::ConstKind::Error(_))
                 {
-                    let index = self.next_index;
+                    let expr = ConstExpr::UnknownArrayLength {
+                        owner: self.owner,
+                        index: self.next_index,
+                    };
                     self.next_index += 1;
-                    let len = Const::new_expr(self.cx, ConstExpr::UnknownArrayLength { index });
+                    let len = Const::new_expr(self.cx, expr);
                     return self.cx.array(element.fold_with(self), len);
                 }
                 ty.super_fold_with(self)
             }
         }
 
-        let fields = fields.fold_with(&mut ArrayLengths { cx, next_index: 0 });
+        let fields = fields.fold_with(&mut ArrayLengths {
+            cx,
+            owner: self.id,
+            next_index: 0,
+        });
         ir::EarlyBinder::bind(Self::checked_fields(cx, fields))
     }
 

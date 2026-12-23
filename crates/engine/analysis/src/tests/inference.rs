@@ -542,6 +542,8 @@ struct MaybeVisible([Hidden; dependency::WIDTH]);
 struct AlwaysVisible([Hidden; 10]);
 struct Rectangle([[Hidden; dependency::WIDTH]; dependency::HEIGHT]);
 struct Pair(([Hidden; dependency::WIDTH], [Hidden; dependency::HEIGHT]));
+struct Wrap<T>((T, [Hidden; dependency::HEIGHT]));
+struct Outer(Wrap<[Hidden; dependency::WIDTH]>);
 
 trait Inspect { fn inspect(&self) -> u32; }
 impl<T: Visible> Inspect for T {
@@ -550,6 +552,7 @@ impl<T: Visible> Inspect for T {
 fn check(
     words: Words, bytes: Bytes, ten: Ten, four: Four,
     maybe: MaybeVisible, yes: AlwaysVisible, rectangle: Rectangle, pair: Pair,
+    outer: Outer,
 ) {
     words.inspect()$0; // ty("all lengths excluded")
     bytes.inspect()$0; // ty("named length may match the negative impl")
@@ -559,6 +562,7 @@ fn check(
     yes.inspect()$0; // ty("explicit positive impl")
     rectangle.inspect()$0; // ty("unrelated lengths cannot prove a square")
     pair.inspect()$0; // ty("tuple arrays need not have the same length")
+    outer.inspect()$0; // ty("lengths from different types")
 }
 "#,
         expect![[r#"
@@ -570,6 +574,7 @@ fn check(
             u32 // explicit positive impl
             <unknown> // unrelated lengths cannot prove a square
             <unknown> // tuple arrays need not have the same length
+            <unknown> // lengths from different types
         "#]],
     );
 }
