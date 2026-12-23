@@ -11,10 +11,11 @@
 //! ```
 
 use anyhow::Context as _;
-use rg_def_map::{DefMapView, ModuleOrigin, SourceOccurrenceLocation};
+use rg_def_map::{DefMapQuery, DefMapView, ModuleOrigin, SourceOccurrenceLocation};
 use rg_ir_model::{
     CrateRef, DefId, DefMapRef, FileId, LocalDefRef, ModuleId, ModuleRef, Path, Span,
 };
+use rg_semantic_ir::target_declarations;
 
 use crate::IndexedViewDb;
 
@@ -25,6 +26,11 @@ use crate::IndexedViewDb;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum DefinitionSourceCandidate {
     Def {
+        def: DefId,
+        file_id: FileId,
+        location: SourceOccurrenceLocation,
+    },
+    MacroUse {
         def: DefId,
         file_id: FileId,
         location: SourceOccurrenceLocation,
@@ -212,6 +218,37 @@ impl<'txn, 'db> DefinitionSourceScanner<'txn, 'db> {
                     file_id: import.source.file_id,
                     location,
                 });
+            }
+        }
+        // In `#[macro_use(pick)] extern crate dep as _;`, the selector refers to
+        // dep's export even when a different pick! wins at a call in this module.
+        let scopes = target_declarations(self.db.queries, self.crate_ref)?
+            .macro_scopes
+            .value_ref(self.db.queries)?;
+        let definitions = DefMapQuery::new(self.db);
+        let resolver = definitions.name_resolver();
+        for import in &scopes.macro_use_imports {
+            let file_id = import.source.file_id;
+            let Some(names) = &import.selector.names else {
+                continue;
+            };
+            if !self.file_matches(file_id) {
+                continue;
+            }
+            let module = ModuleRef::krate(self.crate_ref, import.module);
+            let locations = self.db.declaration_source(module.origin, import.source)?;
+            for (name, id) in names {
+                if let Some(location) = locations.exact_occurrence(Some(*id))
+                    && self.offset_matches(location.span())
+                    && let Some(binding) =
+                        resolver.visible_macro_binding(module, import.source_module, name)?
+                {
+                    candidates.push(DefinitionSourceCandidate::MacroUse {
+                        def: binding.def,
+                        file_id,
+                        location,
+                    });
+                }
             }
         }
         Ok(())

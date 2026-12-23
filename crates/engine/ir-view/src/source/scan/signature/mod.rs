@@ -1,7 +1,7 @@
 //! Source scanning over semantic item signatures.
 //!
 //! Semantic item stores own signature data, while the indexed view owns the source interpretation
-//! of that data. This scanner finds fields, variants, associated functions, and nested type paths
+//! of that data. This scanner finds fields, variants, associated items, and nested type paths
 //! without making source-query APIs part of either storage layer. Completion can select
 //! qualified or unqualified paths, explicit associated bindings, and a possible binding before
 //! `=`. When recovery leaves no path at all, the scanner can still return the narrowest item scope
@@ -26,7 +26,7 @@ mod walker;
 
 use rg_def_map::SourceOccurrenceLocation;
 use rg_ir_model::{
-    CrateRef, DefMapRef, EnumVariantRef, FieldRef, FileId, FunctionRef, GenericDefRef, Path, Span,
+    CrateRef, DefMapRef, FileId, GenericDefRef, Path, Span, identity::DeclarationRef,
 };
 use rg_item_tree::TypeRef;
 use rg_semantic_ir::{ItemStoreQuery, SemanticItemSource as _, SourceSelection, TypePathContext};
@@ -79,21 +79,12 @@ pub(crate) enum SignatureCompletionSite {
 
 /// One semantic signature source node that can become an indexed occurrence.
 ///
-/// Top-level item names already come from DefMap. Semantic signatures add names owned below that
-/// boundary—fields, variants, associated functions—and type paths that need their item's generic
-/// and impl context for resolution.
+/// DefMap already supplies top-level item names. Signatures add the names of fields, variants
+/// and associated items, plus type paths that need their item's generic and impl context.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum SignatureSourceCandidate {
-    Field {
-        field: FieldRef,
-        location: SourceOccurrenceLocation,
-    },
-    Function {
-        function: FunctionRef,
-        location: SourceOccurrenceLocation,
-    },
-    EnumVariant {
-        variant: EnumVariantRef,
+    Declaration {
+        declaration: DeclarationRef,
         location: SourceOccurrenceLocation,
     },
     TypePath {
@@ -109,10 +100,7 @@ pub(crate) enum SignatureSourceCandidate {
 impl SignatureSourceCandidate {
     fn span(&self) -> Span {
         match self {
-            Self::Field { location, .. }
-            | Self::Function { location, .. }
-            | Self::EnumVariant { location, .. }
-            | Self::TypePath { location, .. } => location.span(),
+            Self::Declaration { location, .. } | Self::TypePath { location, .. } => location.span(),
         }
     }
 }

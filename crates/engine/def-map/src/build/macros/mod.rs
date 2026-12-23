@@ -42,7 +42,7 @@ pub(super) use self::{
     limits::{ExpanderWorkBudget, MAX_MACRO_EXPANSION_DEPTH, PendingMacroExpansionLimitReport},
     textual_scope::TextualMacroScopes,
 };
-use crate::macro_copies::ForwardedMacroInputs;
+use crate::{ItemSource, macro_copies::ForwardedMacroInputs};
 
 mod attempts;
 mod builtin_derive;
@@ -179,10 +179,11 @@ pub(crate) struct MacroDefinitionRecord {
 /// the common legacy dependency pattern without turning the current macro engine into a full Rust
 /// 2015 macro prelude model.
 #[derive(Debug, Clone, PartialEq, Eq, SchemaRead, SchemaWrite)]
-pub(crate) struct MacroUseImport {
-    pub(super) module: ModuleId,
-    pub(super) source_module: ModuleRef,
-    pub(super) selector: MacroUseSelector,
+pub struct MacroUseImport {
+    pub source: ItemSource,
+    pub module: ModuleId,
+    pub source_module: ModuleRef,
+    pub selector: MacroUseSelector,
     pub(super) order: ItemOrder,
 }
 
@@ -196,7 +197,7 @@ pub(crate) struct MacroUseImport {
 pub struct MacroScopeData {
     pub(crate) macro_definitions: HashMap<LocalDefId, MacroDefinitionRecord>,
     pub(crate) textual_macro_scopes: TextualMacroScopes,
-    pub(crate) macro_use_imports: Vec<MacroUseImport>,
+    pub macro_use_imports: Vec<MacroUseImport>,
 }
 
 /// One queued item-shaped macro call plus the call-site state needed after ItemTree lowering.

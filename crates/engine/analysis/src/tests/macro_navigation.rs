@@ -1,7 +1,7 @@
 use expect_test::expect;
 
 use super::utils::{
-    AnalysisQuery, ReferenceQuery, check_analysis_queries,
+    AnalysisQuery, ReferenceQuery, check_analysis, check_analysis_queries,
     check_analysis_queries_with_fake_sysroot, check_analysis_with_fake_sysroot,
 };
 
@@ -44,6 +44,157 @@ impl Second { pub fn $second$run(&self) -> u32 { 2 } }
 macro_rules! both { ($member:ident) => { (First.$member(), Second.$member()) }; }
 pub fn repeated_meanings() { let _ = both!($ambiguous$run); }
 "#;
+
+#[test]
+fn macro_use_extern_crates_supply_body_macros_in_import_order() {
+    check_analysis(
+        r#"
+//- /first/src/lib.rs crate:first root:first
+pub struct Packet { pub len: u32 }
+#[macro_export]
+macro_rules! packet { () => { $crate::Packet { len: 3 } }; }
+#[macro_export]
+macro_rules! pick { () => { 1u8 }; }
+
+//- /second/src/lib.rs crate:second root:second
+#[macro_export]
+macro_rules! packet { () => { false }; }
+#[macro_export]
+macro_rules! pick { () => { 2u16 }; }
+
+//- /app/src/lib.rs crate:app root:app deps:first,second
+#[macro_use]
+extern crate first;
+#[cfg_attr(all(), macro_use(pick))]
+#[cfg_attr(any(), macro_use(packet))]
+extern crate second as _;
+
+mod nested {
+    pub fn read() {
+        let value = pac$0ket!(); // goto("unselected name still comes from first").in_lib("app")
+        let _ = value.len$0; // ty("field from the defining crate").in_lib("app")
+        let cho$0sen = pick!(); // ty("last import wins").in_lib("app")
+    }
+}
+
+mod explicit {
+    use first::pick;
+    pub fn read() {
+        let cho$0sen = pick!(); // ty("explicit import wins").in_lib("app")
+    }
+    macro_rules! pick { () => { 42u64 }; }
+    pub fn later() {
+        let cho$0sen = pick!(); // ty("local shadows explicit import").in_lib("app")
+    }
+}
+
+mod local {
+    pub fn before() {
+        let cho$0sen = pick!(); // ty("before the local definition").in_lib("app")
+    }
+    macro_rules! pick { () => { true }; }
+    pub fn read() {
+        let cho$0sen = pick!(); // ty("local definition wins").in_lib("app")
+    }
+}
+"#,
+        expect![[r#"
+            macro packet @ 3:14-3:20 // unselected name still comes from first
+            u32 // field from the defining crate
+            u16 // last import wins
+            u8 // explicit import wins
+            u64 // local shadows explicit import
+            u16 // before the local definition
+            bool // local definition wins
+        "#]],
+    );
+}
+
+#[test]
+fn rename_includes_the_selected_macro_use_import() {
+    check_analysis(
+        r#"
+//- /lib/src/lib.rs crate:lib root:lib
+#[macro_export]
+macro_rules! pick { () => { 1u8 }; }
+
+//- /app/src/lib.rs crate:app root:app deps:lib
+#[cfg_attr(any(), macro_use(pick))]
+#[cfg_attr(all(), macro_use(pi$0ck))] // goto("active selector").in_lib("app")
+extern crate lib as _;
+pub fn read() { let _ = pi$0ck!(); } // rename("rename imported macro", "select").in_lib("app")
+"#,
+        expect![[r#"
+            macro pick @ 2:14-2:18 // active selector
+
+            // rename imported macro
+            target `pick` @ app/src/lib.rs:4:25-4:29
+            `pick` -> `select` @ app/src/lib.rs:2:29-2:33
+            `pick` -> `select` @ app/src/lib.rs:4:25-4:29
+            `pick` -> `select` @ lib/src/lib.rs:2:14-2:18
+        "#]],
+    );
+}
+
+#[test]
+fn macro_use_modules_follow_declaration_order_in_bodies() {
+    check_analysis(
+        r#"
+//- /src/lib.rs crate:macro_use_modules
+macro_rules! pick { () => { 1u8 }; }
+mod early {
+    pub fn read() { let cho$0sen = pick!(); } // ty("earlier sibling")
+}
+
+#[macro_use]
+mod macros;
+
+pub fn read() {
+    let cho$0sen = pick!(); // ty("import in parent")
+}
+mod late {
+    pub fn read() { let cho$0sen = pick!(); } // ty("later sibling")
+}
+
+macro_rules! pick { () => { true }; }
+pub fn again() { let cho$0sen = pick!(); } // ty("later definition")
+
+//- /src/macros.rs
+macro_rules! pi$0ck { () => { 2u16 }; } // references("imported calls", ReferenceQuery::all())
+"#,
+        expect![[r#"
+            u8 // earlier sibling
+            u16 // import in parent
+            u16 // later sibling
+            bool // later definition
+
+            // imported calls
+            `pick` @ src/lib.rs:10:18-10:22
+            `pick` @ src/lib.rs:13:34-13:38
+            `pick` @ src/macros.rs:1:14-1:18
+        "#]],
+    );
+}
+
+#[test]
+fn generated_body_sees_a_macro_from_the_same_expansion() {
+    check_analysis(
+        r#"
+//- /src/lib.rs crate:generated
+struct Packet { len: u32 }
+macro_rules! generate {
+    ($field:ident) => {
+        macro_rules! packet { () => { Packet { len: 4 } }; }
+        pub fn read() -> u32 { packet!().$field }
+    };
+}
+generate!(le$0n); // goto("field in generated function")
+"#,
+        expect![[r#"
+            field len @ 1:17-1:20 // field in generated function
+        "#]],
+    );
+}
 
 #[test]
 fn attribute_names_use_the_proc_macro_declaration() {

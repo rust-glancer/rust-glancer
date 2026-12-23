@@ -615,6 +615,16 @@ impl<'a, 'db> SourceOccurrenceView<'a, 'db> {
                     location,
                 )
             }
+            DefinitionSourceCandidate::MacroUse {
+                def,
+                file_id,
+                location,
+            } => IndexedSourceOccurrence::reference(
+                IndexedSourceFact::Declaration(DeclarationRef::try_from_def(def)?),
+                crate_ref,
+                file_id,
+                location,
+            ),
             DefinitionSourceCandidate::UsePath {
                 module,
                 path,
@@ -649,18 +659,10 @@ impl<'a, 'db> SourceOccurrenceView<'a, 'db> {
         fallback_file_id: Option<FileId>,
     ) -> anyhow::Result<Option<IndexedSourceOccurrence>> {
         let occurrence = match candidate {
-            SignatureSourceCandidate::Field { field, location } => {
-                let declaration = DeclarationRef::from(field);
-                self.declaration_occurrence(declaration, crate_ref, location, fallback_file_id)?
-            }
-            SignatureSourceCandidate::Function { function, location } => {
-                let declaration = DeclarationRef::from(function);
-                self.declaration_occurrence(declaration, crate_ref, location, fallback_file_id)?
-            }
-            SignatureSourceCandidate::EnumVariant { variant, location } => {
-                let declaration = DeclarationRef::from(variant);
-                self.declaration_occurrence(declaration, crate_ref, location, fallback_file_id)?
-            }
+            SignatureSourceCandidate::Declaration {
+                declaration,
+                location,
+            } => self.declaration_occurrence(declaration, crate_ref, location, fallback_file_id)?,
             SignatureSourceCandidate::TypePath {
                 scope,
                 path,

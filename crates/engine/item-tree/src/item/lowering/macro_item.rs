@@ -5,7 +5,7 @@ use rg_tt::{Span, syntax_bridge::syntax_node_to_token_tree_with_span};
 
 use super::{FromAst, MaybeFromAst, normalized_syntax};
 use crate::{
-    dollar_crate_from_span,
+    RecordSource, dollar_crate_from_span,
     item::{
         BuiltinMacroItem, BuiltinMacroKind, CfgAttrMacroUse, MacroCallInput, MacroCallItem,
         MacroDefinitionAttrs, MacroDefinitionItem, MacroUseAttr, MacroUseSelector,
@@ -62,13 +62,13 @@ impl FromAst<MacroDefAst> for MacroDefinitionItem {
 
 impl MaybeFromAst for MacroUseAttr {
     type AstNode = dyn ast::HasAttrs;
-    type Context<'a> = ();
+    type Context<'a> = &'a mut dyn RecordSource;
 
-    fn maybe_from_ast(item: &Self::AstNode, (): Self::Context<'_>) -> Option<Self> {
+    fn maybe_from_ast(item: &Self::AstNode, source: Self::Context<'_>) -> Option<Self> {
         let mut attr = Self::default();
 
         visit_guarded_outer_metas(item, UnsafeAttrHandling::Unwrap, |meta, predicate| {
-            let Some(selector) = macro_use_selector_from_meta(&meta) else {
+            let Some(selector) = macro_use_selector_from_meta(&meta, source) else {
                 return;
             };
             match predicate {
@@ -141,7 +141,10 @@ fn macro_definition_attrs(item: &(impl ast::HasAttrs + ast::HasName)) -> MacroDe
     attrs
 }
 
-fn macro_use_selector_from_meta(meta: &ast::Meta) -> Option<MacroUseSelector> {
+fn macro_use_selector_from_meta(
+    meta: &ast::Meta,
+    source: &mut dyn RecordSource,
+) -> Option<MacroUseSelector> {
     if meta.as_simple_atom().as_deref() == Some("macro_use") {
         return Some(MacroUseSelector { names: None });
     }
@@ -149,25 +152,17 @@ fn macro_use_selector_from_meta(meta: &ast::Meta) -> Option<MacroUseSelector> {
     if let Some((name, token_tree)) = meta.as_simple_call()
         && name.as_str() == "macro_use"
     {
-        return Some(MacroUseSelector {
-            names: Some(macro_use_names_from_token_tree(&token_tree)),
-        });
+        // Keep the individual names addressable for navigation and rename, including
+        // when comments separate the names in `#[macro_use(first, second)]`.
+        let names = token_tree
+            .syntax()
+            .children_with_tokens()
+            .filter_map(|element| element.into_token())
+            .filter(|token| token.kind().is_any_identifier())
+            .map(|token| (Name::new(token.text()), source.record(token.text_range())))
+            .collect();
+        return Some(MacroUseSelector { names: Some(names) });
     }
 
     None
-}
-
-fn macro_use_names_from_token_tree(token_tree: &ast::TokenTree) -> Vec<Name> {
-    let text = token_tree.syntax().text().to_string();
-    let text = text
-        .strip_prefix('(')
-        .and_then(|text| text.strip_suffix(')'))
-        .unwrap_or(&text);
-
-    text.split(',')
-        .filter_map(|name| {
-            let name = name.trim();
-            (!name.is_empty()).then(|| Name::new(name))
-        })
-        .collect()
 }

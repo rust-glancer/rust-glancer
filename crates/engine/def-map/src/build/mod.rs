@@ -12,7 +12,10 @@ pub use self::{
         ImportCollectionEnv, ImportCollectionOutput, ImportCollector, ModuleImportInput,
         ResolvedModuleImports,
     },
-    macros::{AssociatedItemInput, AssociatedItemOwner, ExpandedAssociatedItems, MacroScopeData},
+    macros::{
+        AssociatedItemInput, AssociatedItemOwner, ExpandedAssociatedItems, MacroScopeData,
+        MacroUseImport,
+    },
     output::CrateBuildOutput,
     target::CrateDependencies,
 };

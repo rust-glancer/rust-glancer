@@ -4,14 +4,16 @@
 //! to know which definitions precede a call, including where a child module was declared. Keep
 //! that ordering separate from ordinary namespace lookup so deferred members can reuse it.
 
-use std::collections::HashMap;
+use std::{collections::HashMap, iter};
 
-use rg_ir_model::{LocalDefId, ModuleId};
-use rg_item_tree::MacroUseSelector;
+use rg_ir_model::{BodySource, LocalDefId, ModuleId, ModuleRef};
+use rg_item_tree::{ItemKind, MacroUseSelector, ModuleSource, file_declarations};
+use rg_source::QueryContext;
 use rg_text::Name;
 use wincode::{SchemaRead, SchemaWrite};
 
 use super::ItemOrder;
+use crate::{ItemSourceKind, ModuleOrigin, NameResolutionEnv};
 
 /// Every child can see macros defined before its declaration in the parent.
 /// Only a `#[macro_use]` child also supplies macros to its parent.
@@ -58,22 +60,94 @@ impl TextualMacroScopes {
         }
     }
 
+    /// Start in the calling module and stop walking as soon as lookup finds a binding.
+    pub(super) fn ancestors(&self, module: ModuleRef) -> impl Iterator<Item = ModuleRef> {
+        iter::successors(Some(module), |scope| {
+            let declaration = self.module_declarations.get(&scope.module)?;
+            Some(ModuleRef {
+                module: declaration.parent,
+                ..*scope
+            })
+        })
+    }
+
+    /// A body call has a source position rather than the item order used during collection.
+    /// Find the enclosing item in the same list the collector walked. For example, all
+    /// methods in an impl see the macros preceding the impl.
+    pub(super) fn resolve_in_body(
+        &self,
+        db: &QueryContext<'_>,
+        env: &(impl NameResolutionEnv + ?Sized),
+        module: ModuleRef,
+        source: BodySource,
+        name: &Name,
+    ) -> anyhow::Result<Option<LocalDefId>> {
+        // Parent modules already have a cutoff at the child's declaration. Only open this
+        // file's items when a definition or import in the calling module can affect lookup.
+        let mut before = None;
+        if self.scopes.get(&module.module).is_some_and(|scope| {
+            scope.definitions.contains_key(name)
+                || scope
+                    .macro_use_children
+                    .iter()
+                    .any(|(_, selector)| selector.allows(name))
+        }) && let Some(data) = env.module_metadata(module)?
+        {
+            let file = source.file_id;
+            let declarations = file_declarations(db, module.origin.origin_crate().package, file)?;
+            let tree = declarations.items.value_ref(db)?;
+            let items = match data.origin {
+                ModuleOrigin::Root { file_id }
+                | ModuleOrigin::OutOfLine {
+                    definition_file: Some(file_id),
+                    ..
+                } if *file_id == file => Some(&tree.top_level),
+                ModuleOrigin::Inline {
+                    declaration_source, ..
+                } if declaration_source.file_id == file
+                    && let ItemSourceKind::ItemTree(item) = declaration_source.kind
+                    && let Some(node) = tree.item(item.item)
+                    && let ItemKind::Module(module) = &node.kind
+                    && let ModuleSource::Inline { items } = &module.source =>
+                {
+                    Some(items)
+                }
+                _ => None,
+            };
+            // Generated modules and included fragments need not have a corresponding list
+            // in this file. In that case use the end of the module as an approximation.
+            if let Some(items) = items {
+                let sources = declarations.sources.value_ref(db)?;
+                // Use the next written item as the cutoff. A single invocation can emit
+                // both a macro definition and a function that uses it. They share the
+                // invocation's position, so include its expansion in the search.
+                let index = items.partition_point(|&id| {
+                    sources
+                        .get(tree.items[id].location)
+                        .is_some_and(|span| span.start <= source.span.start)
+                });
+                before = Some(ItemOrder::real(index));
+            }
+        }
+        Ok(self.resolve(module.module, name, before.as_ref()))
+    }
+
     /// Look up a call in its module first. Each time we move to a parent,
     /// the child's declaration becomes the new cutoff for visible macros.
     pub(super) fn resolve(
         &self,
         mut module: ModuleId,
         name: &Name,
-        order: &ItemOrder,
+        order: Option<&ItemOrder>,
     ) -> Option<LocalDefId> {
         let mut before = order;
         loop {
-            if let Some(def) = self.latest_in_module(module, name, Some(before)) {
+            if let Some(def) = self.latest_in_module(module, name, before) {
                 return Some(def);
             }
             let declaration = self.module_declarations.get(&module)?;
             module = declaration.parent;
-            before = &declaration.order;
+            before = Some(&declaration.order);
         }
     }
 

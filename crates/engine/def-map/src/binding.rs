@@ -298,7 +298,8 @@ impl NameBinding {
     /// Select one binding while letting the storage owner compare module visibility regions.
     ///
     /// Visibility lookup can load an offloaded module, so the comparator may fail. Different
-    /// definitions never combine visibility: the earlier definition wins an equal-priority tie.
+    /// definitions never combine visibility. The earlier definition wins a tie except when
+    /// a textual macro and an ordinary import share a name.
     pub(crate) fn select<E>(
         mut self,
         incoming: Self,
@@ -307,7 +308,19 @@ impl NameBinding {
         match incoming.priority.cmp(&self.priority) {
             Ordering::Greater => return Ok(incoming),
             Ordering::Less => return Ok(self),
-            Ordering::Equal if self.def != incoming.def => return Ok(self),
+            Ordering::Equal if self.def != incoming.def => {
+                // In `use dep::m; ... macro_rules! m { ... }`, the import supplies the
+                // path binding. Textual lookup still finds the local macro after its
+                // declaration. Keep the import for earlier calls and qualified paths.
+                if self.direct_only
+                    && self.direct_macro_rules
+                    && !self.exported_macro
+                    && incoming.import_attrs.is_some()
+                {
+                    return Ok(incoming);
+                }
+                return Ok(self);
+            }
             Ordering::Equal => {}
         }
 

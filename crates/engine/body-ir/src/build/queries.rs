@@ -2,12 +2,14 @@
 
 use rg_arena::Arena;
 use rg_def_map::{
-    CrateDefMapReader, DefinitionReader, GeneratedBodySyntax, ItemSourceKind, MacroCopyCoverage,
+    BodyMacroExpander, CrateDefMapReader, DefinitionReader, GeneratedBodySyntax, ItemSourceKind,
+    MacroCopyCoverage,
 };
 use rg_ir_model::{BodyId, BodyKey};
 use rg_item_tree::SourceLocations as _;
 use rg_semantic_ir::{
-    BodyOwnerData, ItemLookupQuery, ItemReader, ItemSourceView, TargetDeclarationReader, body_owner,
+    BodyOwnerData, ItemLookupQuery, ItemReader, ItemSourceView, TargetDeclarationReader,
+    body_owner, target_declarations,
 };
 use rg_source::{QueryContext, ReadError};
 use rg_workspace::CrateConfig;
@@ -80,8 +82,10 @@ pub fn prepare_body(db: &QueryContext<'_>, key: BodyKey) -> ajika::Result<Option
     let cancellation = db.services().cancellation.clone();
     let build = || -> anyhow::Result<_> {
         let mut lowered = LoweredBodies::new(key);
-        let mut macros = BodyMacroExpansion::new(db, edition, &definitions, cfg);
-        BodyTaskLowering::new(db, edition, &mut lowered, cfg, &cancellation).lower_tasks(
+        let scopes = &target_declarations(db, key.krate)?.macro_scopes;
+        let expander = BodyMacroExpander::new(db, &definitions, scopes);
+        let mut macros = BodyMacroExpansion::new(db, edition, expander, cfg);
+        BodyTaskLowering::new(db, edition, &mut lowered, &cancellation).lower_tasks(
             &mut [BodyLoweringTask::for_owner(owner, source)],
             &mut macros,
             &definitions,
@@ -94,7 +98,7 @@ pub fn prepare_body(db: &QueryContext<'_>, key: BodyKey) -> ajika::Result<Option
         let prepared = BodyStoreBuilder::new(key, db, edition, lowered, cancellation).prepare(
             &definitions,
             &items,
-            cfg,
+            &mut macros,
         )?;
         Ok(Some(prepared))
     };

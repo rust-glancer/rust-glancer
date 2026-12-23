@@ -4,6 +4,7 @@
 //! semantic item ids exist. It records the supported identity on `ItemNode`; semantic lowering
 //! can then attach it to the typed item id without rediscovering the item from its name or path.
 
+use rg_cfg_eval::CfgPredicate;
 use rg_syntax::{AstNode as _, ast};
 
 use super::MaybeFromAst;
@@ -18,25 +19,40 @@ impl MaybeFromAst for LangItem {
             if !attr.kind().is_outer() {
                 return None;
             }
-            let ast::Meta::KeyValueMeta(meta) = attr.meta()? else {
-                // `cfg_attr(..., lang = "...")` needs target-aware attribute expansion, which this
-                // syntax extractor does not own. Keep nested attributes unresolved instead of
-                // pretending every conditional attribute is active.
-                return None;
-            };
-            let path = meta.path()?;
-            let attribute = path.syntax().text();
-            if attribute != "lang" && attribute != "rustc_diagnostic_item" {
-                return None;
+            match attr.meta()? {
+                ast::Meta::KeyValueMeta(meta) => Self::from_meta(meta, false),
+                // std hides diagnostic markers such as HashMap's when building its own
+                // tests. The declaration still describes the same type. Leave conditional
+                // language items and other cfg predicates to target-aware lowering.
+                ast::Meta::CfgAttrMeta(meta)
+                    if let CfgPredicate::Not(args) = CfgPredicate::from_ast(meta.cfg_predicate()?)
+                        && matches!(args.as_slice(), [CfgPredicate::Atom(flag)] if flag == "test") =>
+                {
+                    meta.metas().find_map(|nested| match nested {
+                        ast::Meta::KeyValueMeta(meta) => Self::from_meta(meta, true),
+                        _ => None,
+                    })
+                }
+                _ => None,
             }
-            let ast::Expr::Literal(literal) = meta.expr()? else {
-                return None;
-            };
-            let ast::LiteralKind::String(value) = literal.kind() else {
-                return None;
-            };
-            LangItem::from_attr_value(&attribute.to_string(), &value.value().ok()?)
         })
+    }
+}
+
+impl LangItem {
+    fn from_meta(meta: ast::KeyValueMeta, diagnostic_only: bool) -> Option<Self> {
+        let path = meta.path()?;
+        let attribute = path.syntax().text();
+        if attribute != "rustc_diagnostic_item" && (diagnostic_only || attribute != "lang") {
+            return None;
+        }
+        let ast::Expr::Literal(literal) = meta.expr()? else {
+            return None;
+        };
+        let ast::LiteralKind::String(value) = literal.kind() else {
+            return None;
+        };
+        Self::from_attr_value(&attribute.to_string(), &value.value().ok()?)
     }
 }
 

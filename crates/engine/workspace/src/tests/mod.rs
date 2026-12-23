@@ -3,11 +3,12 @@ mod utils;
 use std::{collections::BTreeSet, ffi::OsStr, fs, process::Command};
 
 use expect_test::expect;
+use rg_cfg_eval::CfgOptions;
 use test_fixture::{CrateFixture, fixture_crate};
 
 use crate::{
-    CargoMetadataConfig, CargoMetadataTarget, RustcTarget, SysrootSources, TargetKind,
-    WorkspaceLoweringConfig, WorkspaceMetadata,
+    CargoMetadataConfig, CargoMetadataTarget, LoadedCargoMetadata, RustcTarget, SysrootCrate,
+    SysrootSources, TargetKind, WorkspaceLoweringConfig, WorkspaceMetadata,
 };
 
 #[test]
@@ -510,6 +511,81 @@ pub struct TokenStream;
 }
 
 #[test]
+fn sysroot_atomic_cfgs_follow_the_target_widths() {
+    let fixture = fixture_crate(
+        r#"
+//- /Cargo.toml
+[package]
+name = "app"
+version = "0.1.0"
+edition = "2024"
+//- /src/lib.rs
+pub struct App;
+"#,
+    )
+    .with_fake_sysroot();
+    let metadata = fixture.metadata();
+    let sysroot = SysrootSources::from_library_root(fixture.path("sysroot/library")).unwrap();
+
+    // On targets like thumbv6m, rustc can report aligned atomic types but no compare-and-swap.
+    let cases = [
+        ("", &[][..], &[][..]),
+        (r#"target_has_atomic_load_store="8""#, &[], &["8"]),
+        (
+            r#"target_has_atomic_primitive_alignment="ptr""#,
+            &[],
+            &["ptr"],
+        ),
+        (
+            r#"target_has_atomic="32"
+target_has_atomic="ptr"
+target_has_atomic_load_store="8""#,
+            &["32", "ptr"],
+            &["8", "32", "ptr"],
+        ),
+    ];
+    for (reported, compare_exchange, load_store) in cases {
+        let target_cfg = CfgOptions::from_rustc_cfg_output(reported);
+        let workspace = WorkspaceMetadata::lower(
+            LoadedCargoMetadata {
+                metadata: metadata.clone(),
+                target_cfg: target_cfg.clone(),
+                configured_lockfile: None,
+            },
+            WorkspaceLoweringConfig::default(),
+        )
+        .unwrap()
+        .with_sysroot_sources(Some(sysroot.clone()));
+
+        let app = workspace.workspace_packages().next().unwrap();
+        assert_eq!(app.cfg_options, target_cfg);
+        let core = workspace.sysroot_package(SysrootCrate::Core).unwrap();
+        for (key, widths) in [
+            ("target_has_atomic", compare_exchange),
+            ("target_has_atomic_load_store", load_store),
+        ] {
+            let actual = core
+                .cfg_options
+                .key_values()
+                .iter()
+                .filter(|cfg| cfg.key() == key)
+                .map(|cfg| cfg.value())
+                .collect::<BTreeSet<_>>();
+            assert_eq!(
+                actual,
+                widths.iter().copied().collect(),
+                "{key} for {reported:?}"
+            );
+            assert_eq!(
+                core.cfg_options.contains_atom(key),
+                !widths.is_empty(),
+                "{key} for {reported:?}"
+            );
+        }
+    }
+}
+
+#[test]
 fn lowering_cfg_options_distinguishes_workspace_only_and_global_atoms() {
     let fixture = fixture_crate(
         r#"
@@ -707,7 +783,7 @@ extra = []
         CargoMetadataConfig::default().custom_features(["demo"]),
         "app",
     );
-    let features = |cfg: &rg_cfg_eval::CfgOptions| {
+    let features = |cfg: &CfgOptions| {
         cfg.key_values()
             .iter()
             .filter(|kv| kv.key() == "feature")
@@ -1017,7 +1093,7 @@ fn package_cfg_options_for_config(
     fixture: &CrateFixture,
     config: CargoMetadataConfig,
     package_name: &str,
-) -> rg_cfg_eval::CfgOptions {
+) -> CfgOptions {
     let loaded = config
         .load_metadata_with_target_cfg(fixture.path(""), None)
         .expect("fixture cargo metadata should load");

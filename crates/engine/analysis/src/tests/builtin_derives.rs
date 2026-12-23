@@ -41,6 +41,34 @@ pub fn use_it() {
 }
 
 #[test]
+fn derive_const_supplies_trait_bounds_for_default_type_arguments() {
+    check_analysis_with_fake_sysroot(
+        r#"
+//- /src/lib.rs crate:const_derives
+#[derive_const(
+    core::clone::Cl$0one, // complete("const derive").in_lib("const_derives").matching("Clone")
+    Def$0ault, // goto("derive macro").in_lib("const_derives")
+)]
+pub struct Global;
+
+#[derive(Clone)]
+pub struct Buffer<A = Global>(A);
+
+pub fn use_it(buffer: Buffer) {
+    let allocator = Global::default()$0; // ty("derived default").in_lib("const_derives")
+    let copy = buffer.clone()$0; // ty("clone with default allocator").in_lib("const_derives")
+}
+"#,
+        expect![[r#"
+            ma Clone // const derive
+            macro Default @ 60:15-60:22 // derive macro
+            nominal struct const_derives[lib]::crate::Global // derived default
+            nominal struct const_derives[lib]::crate::Buffer<nominal struct const_derives[lib]::crate::Global> // clone with default allocator
+        "#]],
+    );
+}
+
+#[test]
 fn builtin_derives_handle_aliases_cfg_generics_and_macro_output() {
     check_analysis_with_fake_sysroot(
         r#"

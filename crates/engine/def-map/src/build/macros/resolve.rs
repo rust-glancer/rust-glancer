@@ -6,7 +6,7 @@
 use std::sync::Arc;
 
 use anyhow::Result;
-use rg_ir_model::{CrateRef, DefId, DefMapRef, LocalDefRef, ModuleId, ModuleRef, Path};
+use rg_ir_model::{BodySource, CrateRef, DefId, DefMapRef, LocalDefRef, ModuleId, ModuleRef, Path};
 use rg_item_tree::BuiltinMacroKind;
 use rg_macro_runtime::DeclarativeMacroDefinition;
 use rg_proc_macro_expander::ExpanderDefinition;
@@ -17,6 +17,47 @@ use super::{ItemOrder, MacroScopeData};
 use crate::{
     CrateResolutionEnv, MacroDefinitionEnv, MacroDefinitionView, NameBinding, NameResolver,
 };
+
+impl MacroScopeData {
+    /// Resolve an unqualified call such as `current!(editor)` in a body. A `#[macro_use]`
+    /// module contributes to textual scope, while an extern crate supplies a fallback.
+    pub(crate) fn resolve_body_macro<'a>(
+        &'a self,
+        db: &QueryContext<'_>,
+        env: &'a (impl CrateResolutionEnv + MacroDefinitionEnv),
+        module: ModuleRef,
+        source: BodySource,
+        name: &Name,
+    ) -> Result<Option<MacroDefinitionView<'a>>> {
+        if let Some(local_def) = self
+            .textual_macro_scopes
+            .resolve_in_body(db, env, module, source, name)?
+        {
+            return Ok(env.macro_definition_view(DefId::Local(LocalDefRef {
+                origin: module.origin,
+                local_def,
+            }))?);
+        }
+
+        // Body lookup also checks bindings in enclosing modules. A direct macro_rules!
+        // definition that missed the textual cutoff must not come back through this lookup.
+        let modules = self.textual_macro_scopes.ancestors(module);
+        let bindings =
+            NameResolver::new(env).visible_unqualified_macro_bindings(module, modules, name)?;
+        if let Some(binding) = bindings
+            .module_scope
+            .filter(|binding| !(binding.is_direct_only() && binding.has_direct_macro_rules()))
+            .or(bindings.standard_prelude)
+        {
+            return Ok(env.macro_definition_view(binding.def)?);
+        }
+
+        let resolver = ItemMacroResolver::new(env, module.origin.origin_crate(), self);
+        Ok(resolver
+            .resolve_macro_use_extern_crate_fallback(name)?
+            .map(|resolved| resolved.definition))
+    }
+}
 
 /// Macro definition resolved through the ordinary macro namespace.
 pub(super) struct ResolvedMacroDefinition<'a> {
@@ -122,7 +163,7 @@ where
         if let Some(local_def) = self
             .scopes
             .textual_macro_scopes
-            .resolve(module, name, order)
+            .resolve(module, name, Some(order))
         {
             let def = DefId::Local(LocalDefRef {
                 origin: DefMapRef::Crate(self.crate_ref),

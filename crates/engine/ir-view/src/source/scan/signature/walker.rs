@@ -9,7 +9,7 @@ use rg_def_map::ItemSourceKind;
 use rg_ir_model::{
     ConstRef, DefMapRef, EnumVariantRef, FieldRef, FileId, FunctionRef, GenericDefRef, ImplRef,
     ItemOwner, ModuleRef, SemanticItemRef, SourceId, StaticRef, TraitDefRef, TypeAliasRef,
-    TypeDefId, TypeDefRef,
+    TypeDefId, TypeDefRef, identity::DeclarationRef,
 };
 use rg_item_tree::{FieldItem, GenericParams, TypeBound, TypeRef, WherePredicate};
 use rg_semantic_ir::{
@@ -86,6 +86,17 @@ struct SignatureItemScan<'view, 'db, C> {
 
 impl<C: SignatureScanCollector> SignatureItemScan<'_, '_, C> {
     fn scan_item(&mut self, item: SemanticItemView<'_>) -> anyhow::Result<()> {
+        // DefMap already supplies module-level names. For a trait or impl member like
+        // `const SIZE: usize`, we also need to record `SIZE` itself before scanning its type.
+        if item.local_def().is_none() {
+            let name = item
+                .name_location()
+                .or_else(|| item.function_data().map(|data| data.location));
+            if let Some(name) = name {
+                self.push_declaration(item.item(), name);
+            }
+        }
+
         match item.item() {
             SemanticItemRef::TypeDef(ty) => {
                 if let Some(data) = item.struct_data() {
@@ -150,7 +161,7 @@ impl<C: SignatureScanCollector> SignatureItemScan<'_, '_, C> {
         };
         self.scan_generic_params(scope, generics, file_id);
         for (idx, field) in fields.iter().enumerate() {
-            self.push_field(FieldRef { owner, index: idx }, field.location);
+            self.push_declaration(FieldRef { owner, index: idx }, field.location);
             self.push_type_ref(scope, &field.ty, file_id);
         }
     }
@@ -166,7 +177,7 @@ impl<C: SignatureScanCollector> SignatureItemScan<'_, '_, C> {
             return Ok(());
         };
         for (variant_idx, variant) in data.variants.iter().enumerate() {
-            self.push_enum_variant(
+            self.push_declaration(
                 EnumVariantRef {
                     origin,
                     enum_id,
@@ -233,10 +244,6 @@ impl<C: SignatureScanCollector> SignatureItemScan<'_, '_, C> {
         function_ref: FunctionRef,
         data: &FunctionData,
     ) -> anyhow::Result<()> {
-        if data.local_def.is_none() {
-            let location = data.name_location.unwrap_or(data.location);
-            self.push_function(function_ref, location);
-        }
         let Some(context) = self.owner_context(data.owner)? else {
             return Ok(());
         };
@@ -361,28 +368,15 @@ impl<C: SignatureScanCollector> SignatureItemScan<'_, '_, C> {
         });
     }
 
-    fn push_field(&mut self, field: FieldRef, source: SourceId) {
+    fn push_declaration(&mut self, declaration: impl Into<DeclarationRef>, source: SourceId) {
         let Some(location) = self.locations.exact_occurrence(Some(source)) else {
             return;
         };
         self.collector
-            .push_candidate(SignatureSourceCandidate::Field { field, location });
-    }
-
-    fn push_function(&mut self, function: FunctionRef, source: SourceId) {
-        let Some(location) = self.locations.exact_occurrence(Some(source)) else {
-            return;
-        };
-        self.collector
-            .push_candidate(SignatureSourceCandidate::Function { function, location });
-    }
-
-    fn push_enum_variant(&mut self, variant: EnumVariantRef, source: SourceId) {
-        let Some(location) = self.locations.exact_occurrence(Some(source)) else {
-            return;
-        };
-        self.collector
-            .push_candidate(SignatureSourceCandidate::EnumVariant { variant, location });
+            .push_candidate(SignatureSourceCandidate::Declaration {
+                declaration: declaration.into(),
+                location,
+            });
     }
 
     fn owner_context(&self, owner: ItemOwner) -> anyhow::Result<Option<TypePathContext>> {

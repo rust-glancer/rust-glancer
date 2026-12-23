@@ -44,6 +44,7 @@ impl LangItemIndex {
                     | LangItem::Sized
                     | LangItem::MetaSized
                     | LangItem::Tuple
+                    | LangItem::Clone
                     | LangItem::Destruct,
                 SemanticItemRef::Trait(_)
             ) | (LangItem::IntoIter, SemanticItemRef::Function(_))
@@ -56,6 +57,7 @@ impl LangItemIndex {
                         | LangItem::OwnedBox
                         | LangItem::Arc
                         | LangItem::Rc
+                        | LangItem::HashMap
                         | LangItem::Range
                         | LangItem::RangeFrom
                         | LangItem::RangeTo

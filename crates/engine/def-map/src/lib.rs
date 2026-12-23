@@ -29,7 +29,7 @@ pub use self::{
     build::{
         AssociatedItemInput, AssociatedItemOwner, CrateBuildOutput, CrateDependencies,
         ExpandedAssociatedItems, ImportCollectionEnv, ImportCollectionOutput, ImportCollector,
-        MacroScopeData, ModuleImportInput, ResolvedModuleImports,
+        MacroScopeData, MacroUseImport, ModuleImportInput, ResolvedModuleImports,
     },
     import::{ImportBinding, ImportData, ImportKind, ImportPath},
     item_scope::{ImportableScope, ItemScope, ItemScopeBuilder, NameBindings, NameBindingsView},

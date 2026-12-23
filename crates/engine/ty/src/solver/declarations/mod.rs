@@ -78,6 +78,7 @@ pub(crate) enum LangItem {
     DerefMut,
     DerefTarget,
     FnOnceOutput,
+    HashMap,
 }
 
 /// Supply declaration metadata, types, and bounds to the solver as separate reads.
@@ -286,6 +287,7 @@ where
             SolverTraitLangItem::Sized,
             SolverTraitLangItem::MetaSized,
             SolverTraitLangItem::Tuple,
+            SolverTraitLangItem::Clone,
             SolverTraitLangItem::Destruct,
             SolverTraitLangItem::Future,
         ]
@@ -765,12 +767,7 @@ where
                 .map(Some)
         })?;
         let fields = List::new(cx, &fields);
-        // Rustc accepts error types during recovery. Report unknown fields before caching
-        // or solving them, so `struct Holder(Missing);` cannot prove `Holder: Send`.
-        if fields.iter().any(Ty::has_unknown) {
-            cx.unavailable("incomplete ADT fields");
-        }
-        if self.shared.is_some() && !cx.has_unavailable() {
+        if self.shared.is_some() && !cx.has_unavailable() && !fields.iter().any(Ty::has_unknown) {
             let stored = fields
                 .iter()
                 .map(|ty| cx.raise_ty(ty).unwrap_or(crate::Ty::Unknown))
@@ -808,6 +805,7 @@ where
         let (context, _) = self.solving?;
         let lookup = context.item_lookup();
         let source = match item {
+            LangItem::HashMap => return lookup.lang_type(ItemLangItem::HashMap).map(DefId::Adt),
             LangItem::DerefTarget => {
                 return lookup
                     .lang_type_alias(ItemLangItem::DerefTarget)
@@ -828,6 +826,7 @@ where
             LangItem::Trait(SolverTraitLangItem::Sized) => ItemLangItem::Sized,
             LangItem::Trait(SolverTraitLangItem::MetaSized) => ItemLangItem::MetaSized,
             LangItem::Trait(SolverTraitLangItem::Tuple) => ItemLangItem::Tuple,
+            LangItem::Trait(SolverTraitLangItem::Clone) => ItemLangItem::Clone,
             LangItem::Trait(SolverTraitLangItem::Destruct) => ItemLangItem::Destruct,
             LangItem::Trait(SolverTraitLangItem::Fn) => ItemLangItem::Fn,
             LangItem::Trait(SolverTraitLangItem::FnMut) => ItemLangItem::FnMut,

@@ -342,6 +342,101 @@ pub async fn demo() {
 }
 
 #[test]
+fn checks_clone_bounds_on_tuple_elements() {
+    check_analysis_with_fake_sysroot(
+        r#"
+//- /src/lib.rs crate:tuple_clone
+#[derive(Clone)]
+pub struct Key;
+pub struct Unique;
+
+pub struct Items<T>(T);
+impl<T: Clone> Items<T> {
+    pub fn cloned(&self) -> T { self.0.clone() }
+}
+pub fn check(keys: Items<(Key, Key)>, mixed: Items<(Key, Unique)>) {
+    keys.cloned()$0; // ty("both elements implement Clone").in_lib("tuple_clone")
+    mixed.cloned()$0; // ty("second element lacks Clone").in_lib("tuple_clone")
+}
+"#,
+        expect![[r#"
+            (nominal struct tuple_clone[lib]::crate::Key, nominal struct tuple_clone[lib]::crate::Key) // both elements implement Clone
+            <unknown> // second element lacks Clone
+        "#]],
+    );
+}
+
+#[test]
+fn infers_collected_values_with_unresolved_private_fields() {
+    check_analysis_with_fake_sysroot(
+        r#"
+//- /src/lib.rs crate:private_fields
+use core::marker::Sized;
+
+#[derive(Clone)]
+pub struct Map(dependency::Table);
+pub struct Bytes([u8]);
+pub struct Records([dependency::Record]);
+pub struct Slot<T: ?Sized>(*const T);
+impl<T: Sized> Slot<T> { pub fn sized(&self) -> bool { true } }
+impl<T: Send> Slot<T> { pub fn send(&self) -> bool { true } }
+
+pub fn check(maps: &[Map], map: Slot<Map>, bytes: Slot<Bytes>, records: Slot<Records>) {
+    maps.iter().map(|m| m.clone()).collect::<Vec<_>>()$0; // ty("owned maps").in_lib("private_fields")
+    map.sized()$0; // ty("map is sized").in_lib("private_fields")
+    map.send()$0; // ty("missing field cannot prove Send").in_lib("private_fields")
+    bytes.sized()$0; // ty("slice tail is unsized").in_lib("private_fields")
+    records.sized()$0; // ty("slice of unknown elements is unsized").in_lib("private_fields")
+}
+"#,
+        expect![[r#"
+            nominal struct alloc[lib]::crate::vec::Vec<nominal struct private_fields[lib]::crate::Map, nominal struct alloc[lib]::crate::vec::Global> // owned maps
+            bool // map is sized
+            <unknown> // missing field cannot prove Send
+            <unknown> // slice tail is unsized
+            <unknown> // slice of unknown elements is unsized
+        "#]],
+    );
+}
+
+#[test]
+fn checks_the_standard_maps_type_arguments_for_auto_traits() {
+    check_analysis(
+        r#"
+//- /src/lib.rs crate:maps
+pub unsafe auto trait Send {}
+pub unsafe auto trait Sync {}
+#[cfg_attr(not(test), rustc_diagnostic_item = "HashMap")]
+pub struct Map<K, V, S>(missing::Table<K, V, S>);
+pub struct HashMap<K, V>(missing::Table<K, V>);
+pub struct Local;
+impl !Sync for Local {}
+pub struct Picker<T>(T);
+impl<T: Send + Sync> Picker<T> {
+    pub fn preview(self) -> bool { true }
+}
+pub fn check(
+    valid: Picker<Map<u8, u8, u8>>,
+    value: Picker<Map<u8, Local, u8>>,
+    hasher: Picker<Map<u8, u8, Local>>,
+    other: Picker<HashMap<u8, u8>>,
+) {
+    valid.preview()$0; // ty("transferable map")
+    value.preview()$0; // ty("value is not Sync")
+    hasher.preview()$0; // ty("hasher is not Sync")
+    other.preview()$0; // ty("unrelated map")
+}
+"#,
+        expect![[r#"
+            bool // transferable map
+            <unknown> // value is not Sync
+            <unknown> // hasher is not Sync
+            <unknown> // unrelated map
+        "#]],
+    );
+}
+
+#[test]
 fn infers_auto_traits_from_aggregate_fields() {
     check_analysis(
         r#"

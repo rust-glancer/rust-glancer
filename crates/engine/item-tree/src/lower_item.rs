@@ -75,6 +75,7 @@ impl ItemLowering<'_> {
         let builtin = matches!(
             name.as_str(),
             "derive"
+                | "derive_const"
                 | "cfg"
                 | "doc"
                 | "allow"
@@ -250,7 +251,7 @@ impl ItemLowering<'_> {
                 inner_docs: <Documentation as MaybeFromAst<InnerDocs>>::maybe_from_ast(
                     item, InnerDocs,
                 ),
-                macro_use: MacroUseAttr::maybe_from_ast(item, ()),
+                macro_use: MacroUseAttr::maybe_from_ast(item, source),
                 path_override: rg_parse::module_path_override(item),
                 source: if item.item_list().is_some() {
                     ModuleSource::Inline { items: children }

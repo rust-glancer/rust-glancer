@@ -13,6 +13,7 @@ use rg_def_map::{
 };
 use rg_ir_model::{BodySource, CrateRef, FileId, Span};
 use rg_parse::enclosing_inline_module_path;
+use rg_semantic_ir::target_declarations;
 use rg_syntax::{AstNode, AstToken as _, SourceFile, SyntaxNode, WalkEvent, ast};
 use rg_workspace::CrateConfig;
 
@@ -38,10 +39,11 @@ impl<'a, 'db> FormatStringSourceView<'a, 'db> {
         range: Option<Span>,
     ) -> anyhow::Result<Vec<Span>> {
         let config = self.db.crate_config(crate_ref)?;
+        let scopes = &target_declarations(self.db.queries, crate_ref)?.macro_scopes;
         let mut scan = FormatStringScan {
             db: self.db,
             config: &config,
-            expander: BodyMacroExpander::new(self.db.queries, &self.db.def_map),
+            expander: BodyMacroExpander::new(self.db.queries, &self.db.def_map, scopes),
             spans: Vec::new(),
         };
         scan.scan_file(crate_ref, file, syntax, range)?;
