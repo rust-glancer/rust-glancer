@@ -344,8 +344,8 @@ impl<'s> ir::inherent::Safety<Interner<'s>> for Safety {
 
 ir::TrivialTypeTraversalImpls! { Safety, }
 
-// Pattern types and const expressions cannot be constructed by Glancer's type lowerer.
-// TODO: Give these representations when support for the corresponding source forms is added.
+// Pattern types cannot be constructed by Glancer's type lowerer.
+// TODO: Give these a representation when support for the corresponding source forms is added.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Pattern<'s>(std::convert::Infallible, std::marker::PhantomData<&'s ()>);
 
@@ -395,8 +395,13 @@ impl<'s> TypeFoldable<Interner<'s>> for Pattern<'s> {
     }
 }
 
+/// Used only for structural trait checks. An unknown length might match a
+/// length-specific impl, but cannot prove that the length has that value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum ConstExpr {}
+pub enum ConstExpr {
+    // In [[T; WIDTH]; HEIGHT] we have no reason to assume WIDTH == HEIGHT.
+    UnknownArrayLength { dimension: usize },
+}
 
 ir::TrivialTypeTraversalImpls! { ConstExpr, }
 
@@ -404,15 +409,19 @@ impl<'s> Relate<Interner<'s>> for ConstExpr {
     fn relate<R: TypeRelation<Interner<'s>>>(
         _: &mut R,
         a: Self,
-        _: Self,
+        b: Self,
     ) -> RelateResult<Interner<'s>, Self> {
-        match a {}
+        if a == b {
+            Ok(a)
+        } else {
+            Err(ir::error::TypeError::Mismatch)
+        }
     }
 }
 
 impl<'s> ir::inherent::ExprConst<Interner<'s>> for ConstExpr {
     fn args(self) -> GenericArgs<'s> {
-        match self {}
+        List::default()
     }
 }
 
@@ -1043,8 +1052,8 @@ impl<'s> ir::inherent::Const<Interner<'s>> for Const<'s> {
         Self::new(cx, ir::ConstKind::Unevaluated(v))
     }
 
-    fn new_expr(_: Interner<'s>, e: ConstExpr) -> Self {
-        match e {}
+    fn new_expr(cx: Interner<'s>, e: ConstExpr) -> Self {
+        Self::new(cx, ir::ConstKind::Expr(e))
     }
 
     fn new_error(cx: Interner<'s>, _: ErrorGuaranteed) -> Self {
@@ -1523,6 +1532,23 @@ pub struct AdtDef {
 }
 
 impl AdtDef {
+    // Rustc can accept [T; N] during error recovery without checking T if N is
+    // an error. Keep the array so explicit impls on arrays still take precedence.
+    fn structural_field<'s>(cx: Interner<'s>, field: Ty<'s>, dimension: usize) -> Ty<'s> {
+        if field.has_unknown()
+            && let ir::Array(element, len) = field.kind()
+        {
+            let len = match len.kind() {
+                ir::ConstKind::Error(_) => {
+                    Const::new_expr(cx, ConstExpr::UnknownArrayLength { dimension })
+                }
+                _ => len,
+            };
+            return cx.array(Self::structural_field(cx, element, dimension + 1), len);
+        }
+        field
+    }
+
     // Rustc accepts error types during recovery. For structural checks we must report
     // missing fields so `struct Holder(Missing);` cannot prove `Holder: Send`.
     fn checked_fields<'s>(cx: Interner<'s>, fields: List<'s, Ty<'s>>) -> List<'s, Ty<'s>> {
@@ -1582,6 +1608,10 @@ impl<'s> ir::inherent::AdtDef<Interner<'s>> for AdtDef {
         cx: Interner<'s>,
     ) -> ir::EarlyBinder<Interner<'s>, impl IntoIterator<Item = Ty<'s>>> {
         let fields = cx.field_tys(self.id);
+        if !fields.iter().any(Ty::has_unknown) {
+            return ir::EarlyBinder::bind(fields);
+        }
+
         // std's HashMap stores a single hashbrown table. If that crate is missing,
         // check Send and Sync on the key, value, hasher and allocator instead.
         if let [table] = fields.as_slice()
@@ -1596,6 +1626,13 @@ impl<'s> ir::inherent::AdtDef<Interner<'s>> for AdtDef {
                 .collect::<Vec<_>>();
             return ir::EarlyBinder::bind(List::new(cx, &args));
         }
+
+        let fields = ir::CollectAndApply::collect_and_apply(
+            fields
+                .iter()
+                .map(|field| Self::structural_field(cx, field, 0)),
+            |fields: &[Ty<'s>]| List::new(cx, fields),
+        );
         ir::EarlyBinder::bind(Self::checked_fields(cx, fields))
     }
 

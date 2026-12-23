@@ -213,7 +213,7 @@ impl<'s> TypeSuperFoldable<Interner<'s>> for Const<'s> {
         let kind = match self.kind() {
             ConstKind::Unevaluated(uv) => ConstKind::Unevaluated(uv.try_fold_with(folder)?),
             ConstKind::Value(v) => ConstKind::Value(v.try_fold_with(folder)?),
-            ConstKind::Expr(e) => match e {},
+            ConstKind::Expr(e) => ConstKind::Expr(e.try_fold_with(folder)?),
 
             ConstKind::Param(_)
             | ConstKind::Infer(_)
@@ -232,7 +232,7 @@ impl<'s> TypeSuperFoldable<Interner<'s>> for Const<'s> {
         let kind = match self.kind() {
             ConstKind::Unevaluated(uv) => ConstKind::Unevaluated(uv.fold_with(folder)),
             ConstKind::Value(v) => ConstKind::Value(v.fold_with(folder)),
-            ConstKind::Expr(e) => match e {},
+            ConstKind::Expr(e) => ConstKind::Expr(e.fold_with(folder)),
 
             ConstKind::Param(_)
             | ConstKind::Infer(_)
