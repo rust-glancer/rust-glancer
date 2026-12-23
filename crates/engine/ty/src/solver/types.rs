@@ -344,8 +344,8 @@ impl<'s> ir::inherent::Safety<Interner<'s>> for Safety {
 
 ir::TrivialTypeTraversalImpls! { Safety, }
 
-// Pattern types and const expressions cannot be constructed by Glancer's type lowerer.
-// TODO: Give these representations when support for the corresponding source forms is added.
+// Pattern types cannot be constructed by Glancer's type lowerer.
+// TODO: Give these a representation when support for the corresponding source forms is added.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Pattern<'s>(std::convert::Infallible, std::marker::PhantomData<&'s ()>);
 
@@ -395,8 +395,14 @@ impl<'s> TypeFoldable<Interner<'s>> for Pattern<'s> {
     }
 }
 
+/// Used only for structural trait checks. An unknown length might match a
+/// length-specific impl, but cannot prove that the length has that value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum ConstExpr {}
+pub enum ConstExpr {
+    // The index is local to a type's fields. An array passed to Wrap<T> as T
+    // can have the same index as an unrelated array declared inside Wrap.
+    UnknownArrayLength { owner: DefId, index: usize },
+}
 
 ir::TrivialTypeTraversalImpls! { ConstExpr, }
 
@@ -404,15 +410,19 @@ impl<'s> Relate<Interner<'s>> for ConstExpr {
     fn relate<R: TypeRelation<Interner<'s>>>(
         _: &mut R,
         a: Self,
-        _: Self,
+        b: Self,
     ) -> RelateResult<Interner<'s>, Self> {
-        match a {}
+        if a == b {
+            Ok(a)
+        } else {
+            Err(ir::error::TypeError::Mismatch)
+        }
     }
 }
 
 impl<'s> ir::inherent::ExprConst<Interner<'s>> for ConstExpr {
     fn args(self) -> GenericArgs<'s> {
-        match self {}
+        List::default()
     }
 }
 
@@ -1043,8 +1053,8 @@ impl<'s> ir::inherent::Const<Interner<'s>> for Const<'s> {
         Self::new(cx, ir::ConstKind::Unevaluated(v))
     }
 
-    fn new_expr(_: Interner<'s>, e: ConstExpr) -> Self {
-        match e {}
+    fn new_expr(cx: Interner<'s>, e: ConstExpr) -> Self {
+        Self::new(cx, ir::ConstKind::Expr(e))
     }
 
     fn new_error(cx: Interner<'s>, _: ErrorGuaranteed) -> Self {
@@ -1582,6 +1592,10 @@ impl<'s> ir::inherent::AdtDef<Interner<'s>> for AdtDef {
         cx: Interner<'s>,
     ) -> ir::EarlyBinder<Interner<'s>, impl IntoIterator<Item = Ty<'s>>> {
         let fields = cx.field_tys(self.id);
+        if !fields.iter().any(Ty::has_unknown) {
+            return ir::EarlyBinder::bind(fields);
+        }
+
         // std's HashMap stores a single hashbrown table. If that crate is missing,
         // check Send and Sync on the key, value, hasher and allocator instead.
         if let [table] = fields.as_slice()
@@ -1596,6 +1610,45 @@ impl<'s> ir::inherent::AdtDef<Interner<'s>> for AdtDef {
                 .collect::<Vec<_>>();
             return ir::EarlyBinder::bind(List::new(cx, &args));
         }
+
+        // Rustc can accept [T; N] during error recovery without checking T if N is
+        // an error. Replace just the missing lengths, even inside fields like
+        // &[T; N], so the solver still checks the reference and the array itself.
+        struct ArrayLengths<'s> {
+            cx: Interner<'s>,
+            owner: DefId,
+            next_index: usize,
+        }
+
+        impl<'s> ir::TypeFolder<Interner<'s>> for ArrayLengths<'s> {
+            fn cx(&self) -> Interner<'s> {
+                self.cx
+            }
+
+            fn fold_ty(&mut self, ty: Ty<'s>) -> Ty<'s> {
+                if !ty.has_unknown() {
+                    return ty;
+                }
+                if let ir::Array(element, len) = ty.kind()
+                    && matches!(len.kind(), ir::ConstKind::Error(_))
+                {
+                    let expr = ConstExpr::UnknownArrayLength {
+                        owner: self.owner,
+                        index: self.next_index,
+                    };
+                    self.next_index += 1;
+                    let len = Const::new_expr(self.cx, expr);
+                    return self.cx.array(element.fold_with(self), len);
+                }
+                ty.super_fold_with(self)
+            }
+        }
+
+        let fields = fields.fold_with(&mut ArrayLengths {
+            cx,
+            owner: self.id,
+            next_index: 0,
+        });
         ir::EarlyBinder::bind(Self::checked_fields(cx, fields))
     }
 

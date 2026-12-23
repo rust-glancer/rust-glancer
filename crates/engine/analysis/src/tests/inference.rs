@@ -468,6 +468,118 @@ pub fn check(record: Record<u8>, choice: Choice<bool>, bits: Bits, node: Node<'_
 }
 
 #[test]
+fn infers_auto_traits_for_array_fields_with_unknown_lengths() {
+    check_analysis_with_fake_sysroot(
+        r#"
+//- /src/lib.rs crate:array_fields
+const WIDTH: usize = dependency::WIDTH;
+struct Counters([u64; WIDTH]);
+struct Rows<T>([[T; WIDTH]; 2]);
+struct Borrowed<'a>(&'a [u8; WIDTH]);
+struct Tagged<'a, T>((T, &'a mut [u8; WIDTH]));
+struct Missing([Unresolved; WIDTH]);
+struct Mixed([u64; WIDTH], *const u8);
+struct Local;
+impl !Sync for Local {}
+
+trait Inspect { fn inspect(&self) -> u16; }
+impl<T: Send + Sync> Inspect for T {
+    fn inspect(&self) -> u16 { 0 }
+}
+
+fn check(
+    counters: Counters, rows: Rows<u8>, local: Rows<Local>,
+    borrowed: Borrowed, tagged: Tagged<u32>, blocked: Tagged<Local>,
+    pointers: Rows<*const u8>, missing: Missing, mixed: Mixed,
+) {
+    counters.inspect()$0; // ty("named length").in_lib("array_fields")
+    counters.0[0]$0; // ty("array field element").in_lib("array_fields")
+    rows.inspect()$0; // ty("nested arrays").in_lib("array_fields")
+    borrowed.inspect()$0; // ty("borrowed array").in_lib("array_fields")
+    tagged.inspect()$0; // ty("mutable array reference in a tuple").in_lib("array_fields")
+    blocked.inspect()$0; // ty("tuple member is not Sync").in_lib("array_fields")
+    local.inspect()$0; // ty("element is not Sync").in_lib("array_fields")
+    pointers.inspect()$0; // ty("raw pointer elements").in_lib("array_fields")
+    missing.inspect()$0; // ty("missing element type").in_lib("array_fields")
+    mixed.inspect()$0; // ty("another field is not Send").in_lib("array_fields")
+}
+"#,
+        expect![[r#"
+            u16 // named length
+            u64 // array field element
+            u16 // nested arrays
+            u16 // borrowed array
+            u16 // mutable array reference in a tuple
+            <unknown> // tuple member is not Sync
+            <unknown> // element is not Sync
+            <unknown> // raw pointer elements
+            <unknown> // missing element type
+            <unknown> // another field is not Send
+        "#]],
+    );
+}
+
+#[test]
+fn respects_auto_trait_impls_on_arrays_with_unknown_lengths() {
+    check_analysis(
+        r#"
+//- /src/lib.rs crate:array_impls
+auto trait Visible {}
+impl<const N: usize> !Visible for [u16; N] {}
+impl !Visible for [u8; 10] {}
+struct Hidden;
+impl !Visible for Hidden {}
+impl Visible for [Hidden; 10] {}
+impl<const N: usize> Visible for [[Hidden; N]; N] {}
+impl<const N: usize> Visible for ([Hidden; N], [Hidden; N]) {}
+
+const WIDTH: usize = 10;
+struct Words([u16; WIDTH]);
+struct Bytes([u8; WIDTH]);
+struct Ten([u8; 10]);
+struct Four([u8; 4]);
+struct MaybeVisible([Hidden; dependency::WIDTH]);
+struct AlwaysVisible([Hidden; 10]);
+struct Rectangle([[Hidden; dependency::WIDTH]; dependency::HEIGHT]);
+struct Pair(([Hidden; dependency::WIDTH], [Hidden; dependency::HEIGHT]));
+struct Wrap<T>((T, [Hidden; dependency::HEIGHT]));
+struct Outer(Wrap<[Hidden; dependency::WIDTH]>);
+
+trait Inspect { fn inspect(&self) -> u32; }
+impl<T: Visible> Inspect for T {
+    fn inspect(&self) -> u32 { 0 }
+}
+fn check(
+    words: Words, bytes: Bytes, ten: Ten, four: Four,
+    maybe: MaybeVisible, yes: AlwaysVisible, rectangle: Rectangle, pair: Pair,
+    outer: Outer,
+) {
+    words.inspect()$0; // ty("all lengths excluded")
+    bytes.inspect()$0; // ty("named length may match the negative impl")
+    ten.inspect()$0; // ty("literal length matches the negative impl")
+    four.inspect()$0; // ty("different literal length")
+    maybe.inspect()$0; // ty("named length cannot prove a specific impl")
+    yes.inspect()$0; // ty("explicit positive impl")
+    rectangle.inspect()$0; // ty("unrelated lengths cannot prove a square")
+    pair.inspect()$0; // ty("tuple arrays need not have the same length")
+    outer.inspect()$0; // ty("lengths from different types")
+}
+"#,
+        expect![[r#"
+            <unknown> // all lengths excluded
+            <unknown> // named length may match the negative impl
+            <unknown> // literal length matches the negative impl
+            u32 // different literal length
+            <unknown> // named length cannot prove a specific impl
+            u32 // explicit positive impl
+            <unknown> // unrelated lengths cannot prove a square
+            <unknown> // tuple arrays need not have the same length
+            <unknown> // lengths from different types
+        "#]],
+    );
+}
+
+#[test]
 fn preserves_auto_traits_on_boxed_trait_objects() {
     check_analysis_with_fake_sysroot(
         r#"
