@@ -2,7 +2,10 @@
 //! `exports $Trait($op) { Add(add), Sub(sub) }`. Each row supplies identifiers
 //! while we compile the same arms for the corresponding manifest entry.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    cell::Cell,
+    collections::{BTreeMap, BTreeSet},
+};
 
 use proc_macro2::{Group, Ident, TokenStream, TokenTree};
 use rg_macro_expand::ExpanderMatcher;
@@ -96,6 +99,7 @@ impl Export {
 #[derive(Clone, Copy)]
 pub(crate) struct RuleContext<'a> {
     pub(crate) span: Span,
+    pub(crate) needs_dependencies: &'a Cell<bool>,
     pub(super) parameters: &'a BTreeMap<String, Ident>,
 }
 

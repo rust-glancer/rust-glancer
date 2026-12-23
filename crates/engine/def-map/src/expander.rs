@@ -6,19 +6,38 @@ use std::{path::PathBuf, sync::Arc};
 
 use rg_builtin_proc_macros::{BuiltinError, BuiltinProcMacro};
 use rg_cfg_eval::CfgEvaluator;
-use rg_ir_model::{BodySource, CrateRef};
+use rg_ir_model::{BodySource, CrateRef, ModuleRef};
 use rg_macro_runtime::{ExpansionParseKind, ExpansionSyntax};
 use rg_proc_macro_expander::{
-    AttributeEffect, ExpanderDefinition, ExpanderFailure, ExpanderInput, ExpanderOutput,
-    ExpanderResult, ProcExpander, builtin,
+    AttributeEffect, ExpanderContext, ExpanderDefinition, ExpanderDependencies, ExpanderFailure,
+    ExpanderInput, ExpanderOutput, ExpanderResult, ProcExpander, builtin,
 };
 use rg_source::QueryContext;
 use rg_tt::{Span, TopSubtree};
 use rg_workspace::{PackageInput, WorkspaceInput};
 
-use crate::{MacroDefinitionView, profile::metric};
+use crate::{CrateDependencies, MacroDefinitionView, profile::metric};
+
+/// Use the same roots as Rust path resolution. For example, a build script
+/// and the library in its package can see different names. Share the lookup
+/// during this operation and drop it when the operation finishes.
+#[ajika::query(transient, returns(ref))]
+fn expander_dependencies(
+    db: &QueryContext<'_>,
+    caller: CrateRef,
+) -> ajika::Result<ExpanderDependencies> {
+    let roots = CrateDependencies::at(caller).roots(db)?;
+    let mut dependencies = ExpanderDependencies::default();
+    for (name, module) in roots.iter() {
+        let package = PackageInput::at(module.origin.origin_crate().package).name(db)?;
+        dependencies.insert(name.clone(), package.into());
+    }
+    Ok(dependencies)
+}
 
 pub(crate) struct ExpanderCall<'a> {
+    db: &'a QueryContext<'a>,
+    pub(crate) module: ModuleRef,
     rule: &'a ExpanderDefinition,
     pub(crate) site: Span,
     position: ExpansionParseKind,
@@ -27,8 +46,15 @@ pub(crate) struct ExpanderCall<'a> {
 }
 
 impl<'a> ExpanderCall<'a> {
-    pub(crate) fn items(rule: &'a ExpanderDefinition, site: Span) -> Self {
+    pub(crate) fn items(
+        db: &'a QueryContext<'a>,
+        module: ModuleRef,
+        rule: &'a ExpanderDefinition,
+        site: Span,
+    ) -> Self {
         Self {
+            db,
+            module,
             rule,
             site,
             position: ExpansionParseKind::Items,
@@ -37,12 +63,16 @@ impl<'a> ExpanderCall<'a> {
     }
 
     pub(crate) fn body(
+        db: &'a QueryContext<'a>,
+        module: ModuleRef,
         rule: &'a ExpanderDefinition,
         site: Span,
         position: ExpansionParseKind,
         source: BodySource,
     ) -> Self {
         Self {
+            db,
+            module,
             rule,
             site,
             position,
@@ -57,30 +87,31 @@ impl<'a> ExpanderCall<'a> {
         compiled: Option<Arc<ProcExpander>>,
         input: ExpanderInput<'_>,
         cfg: CfgEvaluator<'_>,
-    ) -> Option<ExpanderOutput<Option<ExpansionSyntax>>> {
-        let expansion = self.invoke(compiled, |expander| {
-            expander.expand(input, self.site, Some(cfg))
-        })?;
+    ) -> ajika::Result<Option<ExpanderOutput<Option<ExpansionSyntax>>>> {
+        let Some(expansion) = self.invoke(compiled, Some(cfg), |expander, context| {
+            expander.expand(input, self.site, context)
+        })?
+        else {
+            return Ok(None);
+        };
         // Removal has no generated source to parse. Its reads still belong
         // to the written invocation.
         if expansion.attribute == Some(AttributeEffect::Remove) {
-            return Some(expansion.map_output(|_| None));
+            return Ok(Some(expansion.map_output(|_| None)));
         }
         if expansion.forwards_owner() {
             metric::EXPANDER_FORWARDED.inc();
             if matches!(&expansion.output, ExpanderResult::Rust(tokens) if tokens.iter().is_empty())
             {
-                return Some(expansion.map_output(|_| None));
+                return Ok(Some(expansion.map_output(|_| None)));
             }
         }
-        Some(
-            expansion
-                .parse(ExpansionParseKind::Items)
-                .map_output(|output| match self.output(output) {
-                    Some(ExpanderResult::Rust(syntax)) => Some(syntax),
-                    Some(ExpanderResult::Unknown | ExpanderResult::Opaque(_)) | None => None,
-                }),
-        )
+        Ok(Some(expansion.parse(ExpansionParseKind::Items).map_output(
+            |output| match self.output(output) {
+                Some(ExpanderResult::Rust(syntax)) => Some(syntax),
+                Some(ExpanderResult::Unknown | ExpanderResult::Opaque(_)) | None => None,
+            },
+        )))
     }
 
     /// Only a genuine miss is quiet. After a match we still need to parse
@@ -88,14 +119,26 @@ impl<'a> ExpanderCall<'a> {
     pub(crate) fn invoke<T>(
         &self,
         compiled: Option<Arc<ProcExpander>>,
-        expand: impl FnOnce(&ProcExpander) -> anyhow::Result<Option<T>>,
-    ) -> Option<T> {
+        cfg: Option<CfgEvaluator<'_>>,
+        expand: impl FnOnce(&ProcExpander, ExpanderContext<'_>) -> anyhow::Result<Option<T>>,
+    ) -> ajika::Result<Option<T>> {
         let Some(compiled) = compiled else {
             metric::EXPANDER_COMPILE_FAILED.inc();
             self.debug("could not compile rule");
-            return None;
+            return Ok(None);
         };
-        match expand(&compiled) {
+        // A failed input read must propagate through Ajika. Only errors
+        // from interpreting the rule count as failed expansions.
+        let dependencies = if compiled.needs_dependencies() {
+            Some(expander_dependencies(
+                self.db,
+                self.module.origin.origin_crate(),
+            )?)
+        } else {
+            None
+        };
+        let context = ExpanderContext { cfg, dependencies };
+        Ok(match expand(&compiled, context) {
             Ok(Some(value)) => Some(value),
             Ok(None) => {
                 metric::EXPANDER_NO_MATCH.inc();
@@ -105,7 +148,7 @@ impl<'a> ExpanderCall<'a> {
                 self.failure(ExpanderFailure::evaluation(&error));
                 None
             }
-        }
+        })
     }
 
     /// A match can still provide input reads and notes if its output is
@@ -140,20 +183,18 @@ impl<'a> ExpanderCall<'a> {
     /// belongs to the package containing the derive, even through a re-export.
     pub(crate) fn builtin_derive(
         &self,
-        db: &QueryContext<'_>,
         builtin: BuiltinProcMacro,
-        caller: CrateRef,
         owner: &TopSubtree,
     ) -> anyhow::Result<Option<ExpansionSyntax>> {
-        let Some(root) = PackageInput::at(caller.package)
-            .root_dir(db)?
+        let Some(root) = PackageInput::at(self.module.origin.origin_crate().package)
+            .root_dir(self.db)?
             .into_os_string()
         else {
             return self.builtin(Err(BuiltinError::MissingInput));
         };
         let result =
             builtin::expand_derive(builtin, owner, self.site, &PathBuf::from(root), |path| {
-                MacroDefinitionView::read_builtin_file(db, path)
+                MacroDefinitionView::read_builtin_file(self.db, path)
             });
         self.builtin(result)
     }
@@ -161,16 +202,12 @@ impl<'a> ExpanderCall<'a> {
     /// SQLx also looks for metadata at the workspace root.
     pub(crate) fn builtin_body(
         &self,
-        db: &QueryContext<'_>,
         builtin: BuiltinProcMacro,
-        caller: Option<CrateRef>,
         args: &TopSubtree,
     ) -> anyhow::Result<Option<ExpansionSyntax>> {
-        let Some(caller) = caller else {
-            return self.builtin(Err(BuiltinError::MissingInput));
-        };
-        let package = PackageInput::at(caller.package).root_dir(db)?;
-        let workspace = WorkspaceInput::at(()).root_dir(db)?;
+        let package =
+            PackageInput::at(self.module.origin.origin_crate().package).root_dir(self.db)?;
+        let workspace = WorkspaceInput::at(()).root_dir(self.db)?;
         let (Some(package), Some(workspace)) =
             (package.into_os_string(), workspace.into_os_string())
         else {
@@ -183,7 +220,7 @@ impl<'a> ExpanderCall<'a> {
             self.position,
             &PathBuf::from(package),
             &PathBuf::from(workspace),
-            |path| MacroDefinitionView::read_builtin_file(db, path),
+            |path| MacroDefinitionView::read_builtin_file(self.db, path),
         );
         self.builtin(result)
     }

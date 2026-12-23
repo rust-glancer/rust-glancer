@@ -215,6 +215,16 @@ fn invalid_rule_headers_are_rejected() {
             "macro_rules! example { () => opaque(); }",
             "opaque output needs a type",
         ),
+        (
+            ProcMacroKind::FunctionLike,
+            "macro_rules! example { () => opaque(${crate_path()}::Value); }",
+            "expected at least one dependency path",
+        ),
+        (
+            ProcMacroKind::FunctionLike,
+            r#"macro_rules! example { () => opaque(${package_path("a::b")}::Value); }"#,
+            "invalid dependency name",
+        ),
     ] {
         let error = ExpanderFixture::compile(kind, rule, &[]).unwrap_err();
         assert!(error.to_string().contains(diagnostic), "{rule}: {error:#}");

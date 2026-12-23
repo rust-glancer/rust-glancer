@@ -1,0 +1,112 @@
+//- /Cargo.toml
+[workspace]
+members = ["provider", "facade", "api", "direct", "renamed", "indirect"]
+resolver = "2"
+
+//- /provider/Cargo.toml
+[package]
+name = "provider"
+version = "1.0.0"
+edition = "2024"
+[lib]
+proc-macro = true
+//- /provider/src/lib.rs
+extern crate proc_macro;
+use proc_macro::TokenStream;
+#[proc_macro_derive(Make)]
+pub fn derive(_: TokenStream) -> TokenStream { TokenStream::new() }
+#[proc_macro]
+pub fn make(_: TokenStream) -> TokenStream { TokenStream::new() }
+
+//- /.rust-glancer/config.toml
+[proc-macros]
+bundles = ["expanders"]
+//- /expanders/bundle.toml
+format = 1
+edition = "2024"
+[applies]
+package = "provider"
+source = "path:provider"
+version = ">=1"
+[[macros]]
+kind = "derive"
+export = "Make"
+rules = "derive.rge"
+[[macros]]
+kind = "function"
+export = "make"
+rules = "make.rge"
+//- /expanders/derive.rge
+macro_rules! Make {
+    derive() ($s:struct_or_enum) => {
+        impl ${s.ty} {
+            fn make() -> ${crate_path(api, ::facade::api)}::Value { unimplemented!() }
+        }
+    };
+}
+//- /expanders/make.rge
+macro_rules! make {
+    () => opaque(::${package_path("runtime-api", "facade"::api)}::Value);
+}
+
+//- /api/Cargo.toml
+[package]
+name = "runtime-api"
+version = "1.0.0"
+edition = "2024"
+//- /api/src/lib.rs
+pub struct Value;
+impl Value { pub fn direct(self) {} }
+
+//- /facade/Cargo.toml
+[package]
+name = "facade"
+version = "1.0.0"
+edition = "2024"
+[dependencies]
+provider = { path = "../provider" }
+//- /facade/src/lib.rs
+pub use provider::{Make, make};
+pub mod api {
+    pub struct Value;
+    impl Value { pub fn via_facade(self) {} }
+}
+
+//- /direct/Cargo.toml
+[package]
+name = "direct"
+version = "1.0.0"
+edition = "2024"
+[dependencies]
+api = { package = "runtime-api", path = "../api" }
+facade = { path = "../facade" }
+//- /direct/src/lib.rs
+#[derive(facade::Make)]
+struct Item;
+fn check() { Item::make().$direct$direct(); }
+
+//- /renamed/Cargo.toml
+[package]
+name = "renamed"
+version = "1.0.0"
+edition = "2024"
+[dependencies]
+wire = { package = "runtime-api", path = "../api" }
+facade = { path = "../facade" }
+//- /renamed/src/lib.rs
+#[derive(facade::Make)]
+struct Item;
+fn check() {
+    Item::make().$facade$via_facade();
+    facade::make!().$renamed$direct();
+}
+
+//- /indirect/Cargo.toml
+[package]
+name = "indirect"
+version = "1.0.0"
+edition = "2024"
+[dependencies]
+wrapper = { package = "facade", path = "../facade" }
+//- /indirect/src/lib.rs
+fn check() { wrapper::make!().$fallback$via_facade(); }

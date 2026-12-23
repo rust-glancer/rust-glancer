@@ -145,21 +145,25 @@ impl Name {
                 (converted, span)
             }
         };
+        Self::identifier(&name, span, origin).map(Some)
+    }
+
+    pub(super) fn identifier(name: &str, span: Span, origin: Span) -> Result<Ident> {
         let edition = span.ctx.edition();
         let raw =
-            SyntaxKind::from_keyword(&name, edition).is_some_and(|k| k.is_strict_keyword(edition));
-        let spelling = if raw { format!("r#{name}") } else { name };
-        let lexed = LexedStr::new(edition, &spelling);
+            SyntaxKind::from_keyword(name, edition).is_some_and(|k| k.is_strict_keyword(edition));
+        let spelling = if raw { &format!("r#{name}") } else { name };
+        let lexed = LexedStr::new(edition, spelling);
         anyhow::ensure!(
             lexed.len() == 1
                 && lexed.kind(0) == SyntaxKind::IDENT
                 && lexed.error(0).is_none()
                 && !matches!(
-                    spelling.as_str(),
+                    spelling,
                     "r#self" | "r#Self" | "r#super" | "r#crate" | "_" | "r#_"
                 ),
             "invalid generated identifier"
         );
-        Ok(Some(Ident::new(&spelling, origin)))
+        Ok(Ident::new(spelling, origin))
     }
 }

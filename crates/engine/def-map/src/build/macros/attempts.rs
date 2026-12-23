@@ -423,14 +423,18 @@ impl MacroExpansionAttempt {
             ItemMacroCallee::CfgSelect => Ok(Self::cfg_select(call_id, call, state, path_text)),
             ItemMacroCallee::ProcExpander(rule) => {
                 let (syntax, inputs) = ItemMacroInputs::from_bang(
-                    ExpanderCall::items(&rule, call.call_site),
+                    ExpanderCall::items(
+                        db,
+                        ModuleRef::krate(state.crate_ref, call.module),
+                        &rule,
+                        call.call_site,
+                    ),
                     runtime.expander(definition.def_ref, &rule),
                     args,
                     state.cfg_evaluator(),
-                    ModuleRef::krate(state.crate_ref, call.module),
                     call.forwarding.as_ref(),
                     definition.def_ref,
-                );
+                )?;
                 let mut attempt = Self::new(
                     call_id,
                     call,

@@ -386,6 +386,44 @@ contains = ["structGenerated;"]
 }
 
 #[test]
+fn rule_paths_follow_the_callers_dependencies_in_each_case() {
+    let fixture = RegistryFixture::new(
+        r#"
+//- /index.toml
+format = 1
+[packages]
+provider = ["bundle"]
+//- /bundle/test_cases.toml
+version = "1.2.0"
+dependencies = { api = "other", facade = "my-package", type = "runtime-lib" }
+[[case]]
+export = "Make"
+input = "struct A;"
+contains = ["implapi::MakeforA", "typeOutput=::r#type::Output"]
+[[case]]
+export = "Make"
+dependencies = {}
+input = "struct B;"
+contains = ["implapi::MakeforB", "typeOutput=::runtime_lib::Output"]
+"#,
+    );
+    fixture.derive_bundle("bundle", "provider", "Make");
+    fixture.write(
+        "bundle/rules.rge",
+        r#"
+macro_rules! Make {
+    derive() ($s:struct_or_enum) => {
+        impl ${crate_path(api, ::facade::api)}::Make for ${s.ty} {
+            type Output = ::${package_path("runtime-lib", "my-package"::api)}::Output;
+        }
+    };
+}
+"#,
+    );
+    ProcExpanderRegistry::check(&fixture.path(""), &[]).unwrap();
+}
+
+#[test]
 fn a_targeted_check_skips_unrelated_bundles() {
     let fixture = RegistryFixture::new(
         r#"
