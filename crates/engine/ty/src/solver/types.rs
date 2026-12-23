@@ -399,8 +399,9 @@ impl<'s> TypeFoldable<Interner<'s>> for Pattern<'s> {
 /// length-specific impl, but cannot prove that the length has that value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ConstExpr {
-    // In [[T; WIDTH]; HEIGHT] we have no reason to assume WIDTH == HEIGHT.
-    UnknownArrayLength { dimension: usize },
+    // Give each missing length its own index. Using the array's nesting depth
+    // would make WIDTH and HEIGHT equal in ([T; WIDTH], [T; HEIGHT]).
+    UnknownArrayLength { index: usize },
 }
 
 ir::TrivialTypeTraversalImpls! { ConstExpr, }
@@ -1532,23 +1533,6 @@ pub struct AdtDef {
 }
 
 impl AdtDef {
-    // Rustc can accept [T; N] during error recovery without checking T if N is
-    // an error. Keep the array so explicit impls on arrays still take precedence.
-    fn structural_field<'s>(cx: Interner<'s>, field: Ty<'s>, dimension: usize) -> Ty<'s> {
-        if field.has_unknown()
-            && let ir::Array(element, len) = field.kind()
-        {
-            let len = match len.kind() {
-                ir::ConstKind::Error(_) => {
-                    Const::new_expr(cx, ConstExpr::UnknownArrayLength { dimension })
-                }
-                _ => len,
-            };
-            return cx.array(Self::structural_field(cx, element, dimension + 1), len);
-        }
-        field
-    }
-
     // Rustc accepts error types during recovery. For structural checks we must report
     // missing fields so `struct Holder(Missing);` cannot prove `Holder: Send`.
     fn checked_fields<'s>(cx: Interner<'s>, fields: List<'s, Ty<'s>>) -> List<'s, Ty<'s>> {
@@ -1627,12 +1611,36 @@ impl<'s> ir::inherent::AdtDef<Interner<'s>> for AdtDef {
             return ir::EarlyBinder::bind(List::new(cx, &args));
         }
 
-        let fields = ir::CollectAndApply::collect_and_apply(
-            fields
-                .iter()
-                .map(|field| Self::structural_field(cx, field, 0)),
-            |fields: &[Ty<'s>]| List::new(cx, fields),
-        );
+        // Rustc can accept [T; N] during error recovery without checking T if N is
+        // an error. Replace just the missing lengths, even inside fields like
+        // &[T; N], so the solver still checks the reference and the array itself.
+        struct ArrayLengths<'s> {
+            cx: Interner<'s>,
+            next_index: usize,
+        }
+
+        impl<'s> ir::TypeFolder<Interner<'s>> for ArrayLengths<'s> {
+            fn cx(&self) -> Interner<'s> {
+                self.cx
+            }
+
+            fn fold_ty(&mut self, ty: Ty<'s>) -> Ty<'s> {
+                if !ty.has_unknown() {
+                    return ty;
+                }
+                if let ir::Array(element, len) = ty.kind()
+                    && matches!(len.kind(), ir::ConstKind::Error(_))
+                {
+                    let index = self.next_index;
+                    self.next_index += 1;
+                    let len = Const::new_expr(self.cx, ConstExpr::UnknownArrayLength { index });
+                    return self.cx.array(element.fold_with(self), len);
+                }
+                ty.super_fold_with(self)
+            }
+        }
+
+        let fields = fields.fold_with(&mut ArrayLengths { cx, next_index: 0 });
         ir::EarlyBinder::bind(Self::checked_fields(cx, fields))
     }
 
