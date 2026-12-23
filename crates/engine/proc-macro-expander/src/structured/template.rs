@@ -20,6 +20,7 @@ use syn::{
 use super::{
     Bindings, Document, Value,
     block::Block,
+    dependency::DependencyPath,
     name::Name,
     projection::Projection,
     scope::{Driver, Scope},
@@ -142,6 +143,7 @@ enum Part {
     Block(Box<Block>),
     Repeat(Repeat),
     Name(Box<Name>, Span),
+    Dependency(DependencyPath),
     Index(usize, Span),
     Count(String, usize, Span),
     Ignore(String),
@@ -167,6 +169,10 @@ impl Part {
             }
             "concat" | "snake_case" | "upper_camel_case" if call => {
                 Ok(Self::Name(Box::new(Name::parse(stream, context)?), span))
+            }
+            "crate_path" | "package_path" if call => {
+                context.needs_dependencies.set(true);
+                Ok(Self::Dependency(DependencyPath::parse(stream, span)?))
             }
             "ignore" | "index" | "count" if call => Ok((|input: ParseStream| {
                 let op = word(input)?;
@@ -316,7 +322,7 @@ impl Template {
                 }
                 Part::Ignore(name) => scope.resolve(name, None)?.require_tokens()?,
                 Part::Name(name, _) => name.check(scope)?,
-                Part::Literal(_) | Part::DollarCrate(_) => {}
+                Part::Literal(_) | Part::DollarCrate(_) | Part::Dependency(_) => {}
             }
         }
         Ok(())
@@ -347,6 +353,7 @@ impl Template {
             doc.call.spend(1)?;
             match part {
                 Part::Literal(tokens) => doc.call.append(output, tokens)?,
+                Part::Dependency(path) => path.append(doc.call, output)?,
                 Part::Projection(path) => {
                     let Some(tokens) = path.get(doc, bindings)?.tokens(doc)? else {
                         return Ok(false);

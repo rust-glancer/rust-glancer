@@ -3,7 +3,7 @@
 use std::{
     borrow::Cow,
     cell::{Cell, OnceCell},
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     sync::Arc,
 };
 
@@ -14,6 +14,8 @@ use rg_macro_expand::{
     ExpansionOrigin, ExpansionParseKind, ExpansionSyntax,
     expander_limits::{ExpanderWork, ExpansionLimit, within_limits},
 };
+use rg_std::ExpectedUnique;
+use rg_text::Name;
 use rg_tt::{
     Span, TopSubtree,
     tt::{Delimiter, DelimiterKind, Leaf, TokenTree, TopSubtreeBuilder},
@@ -27,10 +29,42 @@ use crate::{
     structured::{Arm, Document, Rendered},
 };
 
+/// A caller can import the package `parity-scale-codec` as `scale`. Some
+/// macros check for a specific crate name, others look up the package.
+#[derive(Default)]
+pub struct ExpanderDependencies {
+    crates: HashSet<Name>,
+    packages: HashMap<Name, ExpectedUnique<Name>>,
+}
+
+impl ExpanderDependencies {
+    pub fn insert(&mut self, name: Name, package: Name) {
+        self.crates.insert(name.clone());
+        self.packages.entry(package).or_default().push(name);
+    }
+
+    pub(crate) fn has_crate(&self, name: &str) -> bool {
+        self.crates.contains(name)
+    }
+
+    pub(crate) fn crate_for_package(&self, package: &str) -> Option<&str> {
+        self.packages.get(package)?.as_option().map(Name::as_str)
+    }
+}
+
+/// These settings belong to the target calling the macro, even when the
+/// compiled rule is shared by calls from different targets.
+#[derive(Clone, Copy, Default)]
+pub struct ExpanderContext<'a> {
+    pub cfg: Option<CfgEvaluator<'a>>,
+    pub dependencies: Option<&'a ExpanderDependencies>,
+}
+
 /// State shared by all attempted arms, including ordinary Rust matching.
 /// The input belongs to this call and is never stored in a compiled rule.
 pub(crate) struct Invocation<'a> {
     pub(crate) site: Span,
+    pub(crate) dependencies: Option<&'a ExpanderDependencies>,
     pub(crate) defining_crate: Option<(u32, u32)>,
     pub(crate) work: ExpanderWork,
     pub(crate) incomplete: Cell<bool>,
@@ -252,6 +286,7 @@ pub enum ExpanderResult<T> {
 pub struct ProcExpander {
     kind: ProcMacroKind,
     arms: Vec<Arm>,
+    needs_dependencies: bool,
     defining_crate: Option<(u32, u32)>,
     description_names: Arc<DescriptionNames>,
 }
@@ -263,12 +298,18 @@ impl ProcExpander {
     }
 
     pub(crate) fn from_file(definition: &ExpanderDefinition, file: &RuleFile) -> Result<Self> {
+        let (arms, needs_dependencies) = file.compile(definition)?;
         Ok(Self {
             kind: definition.kind,
-            arms: file.compile(definition)?,
+            arms,
+            needs_dependencies,
             defining_crate: None,
             description_names: Arc::clone(&definition.description_names),
         })
+    }
+
+    pub fn needs_dependencies(&self) -> bool {
+        self.needs_dependencies
     }
 
     /// Give `$crate` written in a rule the identity of the crate that defines the
@@ -284,11 +325,12 @@ impl ProcExpander {
         &self,
         input: ExpanderInput<'_>,
         site: Span,
-        cfg: Option<CfgEvaluator<'_>>,
+        context: ExpanderContext<'_>,
     ) -> Result<Option<ExpanderOutput>> {
         anyhow::ensure!(input.kind() == self.kind, "wrong invocation style");
         let call = Invocation {
             site,
+            dependencies: context.dependencies,
             defining_crate: self.defining_crate,
             matcher_tokens: input.matcher_tokens(site)?,
             input,
@@ -296,7 +338,7 @@ impl ProcExpander {
             incomplete: Cell::new(false),
             leaves: OnceCell::new(),
         };
-        let doc = Document::new(&call, cfg);
+        let doc = Document::new(&call, context.cfg);
         for arm in &self.arms {
             let Some(Rendered {
                 kind,
@@ -354,10 +396,10 @@ impl ProcExpander {
         &self,
         input: &TopSubtree,
         site: Span,
-        cfg: Option<CfgEvaluator<'_>>,
+        context: ExpanderContext<'_>,
         position: ExpansionParseKind,
     ) -> Result<Option<ExpanderBodySyntax>> {
-        let expansion = self.expand(ExpanderInput::Function(input), site, cfg)?;
+        let expansion = self.expand(ExpanderInput::Function(input), site, context)?;
         let incomplete = expansion.as_ref().is_some_and(|result| result.incomplete);
         let syntax =
             expansion.map(|output| ExpanderBodySyntax::from_expansion(output, site, position));
@@ -365,7 +407,7 @@ impl ProcExpander {
             return Ok(syntax);
         }
         // Keep the other arguments and the status of the original call.
-        let recovered = ExpanderBodySyntax::recover_reads(self, input, site, cfg, position);
+        let recovered = ExpanderBodySyntax::recover_reads(self, input, site, context, position);
         if let Some(mut syntax) = syntax {
             if let Ok(reads) = recovered {
                 syntax.reads.extend(reads);

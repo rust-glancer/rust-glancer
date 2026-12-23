@@ -32,6 +32,7 @@ mod block;
 mod capture;
 mod choice;
 mod clauses;
+mod dependency;
 mod entries;
 mod name;
 mod projection;

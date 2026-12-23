@@ -212,7 +212,7 @@ impl<T> ExpanderEvaluation<T> {
             // Given `#[first] #[second] fn f() {}`, the first rule sees `#[second]`.
             // If the item survives, the second rule receives the function with both removed.
             excluded_from_capture.insert(range);
-            let invocation = ExpanderCall::items(&call.rule, call.site);
+            let invocation = ExpanderCall::items(db, module, &call.rule, call.site);
             let owner_tokens = match owner.capture(cfg, &excluded_from_capture) {
                 Ok(tokens) => tokens,
                 Err(reason) => {
@@ -228,7 +228,7 @@ impl<T> ExpanderEvaluation<T> {
                 owner: &owner_tokens,
             };
             let compiled = compile(call.def_ref, &call.rule);
-            if let Some(expansion) = invocation.expand_items(compiled, input, cfg) {
+            if let Some(expansion) = invocation.expand_items(compiled, input, cfg)? {
                 result.accept(owner, expansion, &call, module, &accept);
                 if !matches!(result.decision, OwnerDecision::Keep) {
                     return Ok(result);
@@ -240,7 +240,7 @@ impl<T> ExpanderEvaluation<T> {
         if !derives.is_empty() {
             let captured = owner.capture(cfg, &excluded_from_capture);
             for call in derives {
-                let invocation = ExpanderCall::items(&call.rule, call.site);
+                let invocation = ExpanderCall::items(db, module, &call.rule, call.site);
                 let owner_tokens = match &captured {
                     Ok(tokens) => tokens,
                     Err(reason) => {
@@ -250,17 +250,12 @@ impl<T> ExpanderEvaluation<T> {
                 };
                 let input = ExpanderInput::Derive(owner_tokens);
                 let compiled = compile(call.def_ref, &call.rule);
-                let Some(mut expansion) = invocation.expand_items(compiled, input, cfg) else {
+                let Some(mut expansion) = invocation.expand_items(compiled, input, cfg)? else {
                     continue;
                 };
                 // Keep the bundle's input help when a built-in supplies the Rust.
                 if let Some(builtin) = call.input.builtin(db)?
-                    && let Some(output) = invocation.builtin_derive(
-                        db,
-                        builtin,
-                        module.origin.origin_crate(),
-                        owner_tokens,
-                    )?
+                    && let Some(output) = invocation.builtin_derive(builtin, owner_tokens)?
                 {
                     expansion.output = Some(output);
                 }

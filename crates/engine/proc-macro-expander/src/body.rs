@@ -4,7 +4,6 @@
 //! alongside the result using the caller's locals and imports.
 
 use anyhow::Result;
-use rg_cfg_eval::CfgEvaluator;
 use rg_macro_expand::{
     ExpansionOrigin, ExpansionParseKind, ExpansionSyntax,
     expander_limits::{ExpansionLimit, MAX_DEPTH, within_limits},
@@ -18,8 +17,8 @@ use rg_tt::{
 };
 
 use crate::{
-    ExpanderFailure, ExpanderInput, ExpanderInputRead, ExpanderInputReadKind, ExpanderNote,
-    ExpanderOutput, ExpanderResult, ProcExpander,
+    ExpanderContext, ExpanderFailure, ExpanderInput, ExpanderInputRead, ExpanderInputReadKind,
+    ExpanderNote, ExpanderOutput, ExpanderResult, ProcExpander,
 };
 
 /// For a call such as `query!("...", user.id)`, body lowering can use the result
@@ -69,7 +68,7 @@ impl ExpanderBodySyntax {
         expander: &ProcExpander,
         input: &TopSubtree,
         site: Span,
-        cfg: Option<CfgEvaluator<'_>>,
+        context: ExpanderContext<'_>,
         position: ExpansionParseKind,
     ) -> Result<Vec<ExpansionSyntax>> {
         if !matches!(
@@ -83,7 +82,8 @@ impl ExpanderBodySyntax {
         let Some(repaired) = hole.insert(input)? else {
             return Ok(Vec::new());
         };
-        let Some(expanded) = expander.expand(ExpanderInput::Function(&repaired), site, cfg)? else {
+        let Some(expanded) = expander.expand(ExpanderInput::Function(&repaired), site, context)?
+        else {
             return Ok(Vec::new());
         };
         let mut reads = Vec::new();

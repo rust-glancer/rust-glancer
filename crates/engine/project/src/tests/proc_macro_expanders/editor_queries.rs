@@ -110,6 +110,25 @@ fn resolved_expanders_contribute_declarations_and_consumed_references() {
 }
 
 #[test]
+fn reexported_macros_use_each_callers_dependency_names() {
+    let fixture = ProjectFixture::build(include_str!("dependency_paths.fixture"));
+    fixture.project().inspect(|snapshot| {
+        let editor = EditorQueries {
+            fixture: &fixture,
+            snapshot,
+        };
+        // The derive checks for a literal Rust name. The function-like
+        // macro follows a package even when the caller renamed it.
+        editor.check_definitions(&[
+            ("direct", Some("direct")),
+            ("facade", Some("via_facade")),
+            ("renamed", Some("direct")),
+            ("fallback", Some("via_facade")),
+        ]);
+    });
+}
+
+#[test]
 fn hover_tracks_the_abi_selected_by_the_function_body() {
     let fixture = ProjectFixture::build(&attribute_fixture_spec(
         r#"

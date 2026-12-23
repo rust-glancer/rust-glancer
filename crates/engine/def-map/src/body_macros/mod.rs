@@ -400,16 +400,19 @@ impl<'db, 'txn> BodyMacroExpander<'db, 'txn> {
         definition: &Arc<ExpanderDefinition>,
         position: ExpansionParseKind,
     ) -> anyhow::Result<Option<BodyMacroExpansionOutcome<BodyMacroSyntaxExpansion<N>>>> {
-        let call = ExpanderCall::body(definition, invocation.call_site(), position, site.source());
+        let call = ExpanderCall::body(
+            self.db,
+            site.module(),
+            definition,
+            invocation.call_site(),
+            position,
+            site.source(),
+        );
         let compiled = self.runtime.expander(resolved.def_ref, definition);
-        let Some(syntax) = call.invoke(compiled, |expander| {
-            expander.body_syntax(
-                invocation.args(),
-                invocation.call_site(),
-                site.cfg(),
-                position,
-            )
-        }) else {
+        let Some(syntax) = call.invoke(compiled, site.cfg(), |expander, context| {
+            expander.body_syntax(invocation.args(), invocation.call_site(), context, position)
+        })?
+        else {
             return Ok(None);
         };
         let mut output = call.output(syntax.output);
@@ -417,8 +420,7 @@ impl<'db, 'txn> BodyMacroExpander<'db, 'txn> {
         // unknown result when it understands the call and its project data.
         if matches!(output, Some(ExpanderResult::Unknown))
             && let Some(builtin) = resolved.builtin_proc_macro(self.db)?
-            && let Some(generated) =
-                call.builtin_body(self.db, builtin, site.crate_ref(), invocation.args())?
+            && let Some(generated) = call.builtin_body(builtin, invocation.args())?
         {
             output = Some(ExpanderResult::Rust(generated));
         }

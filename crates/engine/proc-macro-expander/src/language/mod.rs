@@ -2,7 +2,10 @@
 //! calls attached to Rust items. The parser checks the macro name and the kind
 //! of input each arm accepts against the export declared in `bundle.toml`.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    cell::Cell,
+    collections::{BTreeMap, BTreeSet},
+};
 
 use anyhow::Result;
 use proc_macro2::TokenStream;
@@ -107,16 +110,20 @@ impl RuleFile {
         Ok(())
     }
 
-    pub(crate) fn compile(&self, definition: &ExpanderDefinition) -> Result<Vec<Arm>> {
+    pub(crate) fn compile(&self, definition: &ExpanderDefinition) -> Result<(Vec<Arm>, bool)> {
         let Some(export) = self.exports.get(definition.export.as_str()) else {
             anyhow::bail!(
                 "expected macro_rules! {} or a matching export",
                 definition.export
             )
         };
+        // A path can be nested in any template, including one inside a read.
+        // Collect this while parsing so most rules need no project lookup.
+        let needs_dependencies = Cell::new(false);
         let context = RuleContext {
             span: tokens::template_span(definition.edition),
             parameters: &export.parameters,
+            needs_dependencies: &needs_dependencies,
         };
         let arms = (|input: ParseStream| {
             let mut arms = Vec::new();
@@ -132,7 +139,7 @@ impl RuleFile {
         })
         .parse2(self.body.clone())?;
         anyhow::ensure!(!arms.is_empty(), "expander needs at least one arm");
-        Ok(arms)
+        Ok((arms, needs_dependencies.get()))
     }
 
     fn compile_arm(

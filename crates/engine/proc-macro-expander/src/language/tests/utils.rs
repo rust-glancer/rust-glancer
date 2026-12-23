@@ -50,7 +50,7 @@ impl ExpanderFixture {
                 let tokens = Self::input_tokens(arguments, ARGUMENTS);
                 let site = tokens.top_subtree().delimiter.open;
                 self.expander
-                    .expand(ExpanderInput::Function(&tokens), site, None)
+                    .expand(ExpanderInput::Function(&tokens), site, Default::default())
             }
             Invocation::Attribute { arguments, owner } => {
                 let arguments = Self::input_tokens(arguments, ARGUMENTS);
@@ -62,14 +62,14 @@ impl ExpanderFixture {
                         owner: &owner,
                     },
                     site,
-                    None,
+                    Default::default(),
                 )
             }
             Invocation::Derive(owner) => {
                 let owner = Self::input_tokens(owner, OWNER);
                 let site = owner.top_subtree().delimiter.open;
                 self.expander
-                    .expand(ExpanderInput::Derive(&owner), site, None)
+                    .expand(ExpanderInput::Derive(&owner), site, Default::default())
             }
         }
     }

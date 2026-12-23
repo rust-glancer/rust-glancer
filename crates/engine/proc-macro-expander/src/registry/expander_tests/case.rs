@@ -10,7 +10,8 @@ use toml_edit::{Item, Table};
 
 use super::input::TestInput;
 use crate::{
-    ExpanderDefinition, ExpanderInput, ExpanderResult, ProcExpander,
+    ExpanderContext, ExpanderDefinition, ExpanderDependencies, ExpanderInput, ExpanderResult,
+    ProcExpander,
     registry::{ProcMacroPackage, bundle::CheckedBundle, requirements::PackageSource},
 };
 
@@ -134,7 +135,25 @@ impl TestCase<'_> {
             },
             ProcMacroKind::FunctionLike => ExpanderInput::Function(&owner),
         };
-        let result = expander.expand(input, site, Some(CfgEvaluator::new(cfg, false)))?;
+        // Use the Rust names on the left, as in `dependencies = { scale = "parity-scale-codec" }`.
+        let mut dependencies = ExpanderDependencies::default();
+        if let Some(table) = self.setting("dependencies") {
+            for (name, package) in table
+                .as_table_like()
+                .context("expected dependency table")?
+                .iter()
+            {
+                dependencies.insert(
+                    name.into(),
+                    package.as_str().context("expected package name")?.into(),
+                );
+            }
+        }
+        let context = ExpanderContext {
+            cfg: Some(CfgEvaluator::new(cfg, false)),
+            dependencies: Some(&dependencies),
+        };
+        let result = expander.expand(input, site, context)?;
         if self.table.get("miss").and_then(Item::as_bool) == Some(true) {
             anyhow::ensure!(result.is_none(), "expected an unmatched invocation");
             return Ok(());

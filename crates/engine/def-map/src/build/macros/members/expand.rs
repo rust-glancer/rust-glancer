@@ -382,14 +382,18 @@ impl<E: CrateResolutionEnv + MacroDefinitionEnv> MemberExpansionBuilder<'_, '_, 
             ItemMacroCallee::ProcExpander(rule) => {
                 let runtime = shared_macro_runtime(self.db, self.krate)?;
                 let (syntax, inputs) = ItemMacroInputs::from_bang(
-                    ExpanderCall::items(&rule, input.call_site),
+                    ExpanderCall::items(
+                        self.db,
+                        ModuleRef::krate(self.krate, self.input.module),
+                        &rule,
+                        input.call_site,
+                    ),
                     runtime.expander(definition.def_ref, &rule),
                     args,
                     self.cfg,
-                    ModuleRef::krate(self.krate, self.input.module),
                     forwarding,
                     definition.def_ref,
-                );
+                )?;
                 inputs.record_into(&mut self.generated.expander_inputs);
                 syntax
             }

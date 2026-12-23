@@ -34,6 +34,15 @@
 //! `Statement`. With `opaque(_)`, the surrounding Rust supplies the type through
 //! inference. The keyword belongs to the rule result. A template such as
 //! `{ opaque() }` emits an ordinary Rust function call.
+//!
+//! Some macros choose a path using the caller's dependencies. In a template,
+//! `${crate_path(api, ::facade::api)}` looks for the Rust name `api`, then
+//! `facade`. To follow Cargo renames, use
+//! `${package_path("my-api", "my-facade"::api)}`. A caller that imports
+//! `my-facade` as `tools` gets `tools::api` when it has no direct `my-api`.
+//! If no alternative matches, the first spelling is used, with dashes
+//! converted to underscores. A rule can still match an explicit path
+//! supplied by the user and use the lookup only in its default branch.
 
 use std::sync::Arc;
 
@@ -47,8 +56,8 @@ pub use self::{
     body::ExpanderBodySyntax,
     descriptions::{ExpanderDescriptionId, ExpanderDocumentation},
     expander::{
-        AttributeEffect, ExpanderFailure, ExpanderInput, ExpanderOutput, ExpanderResult,
-        ProcExpander,
+        AttributeEffect, ExpanderContext, ExpanderDependencies, ExpanderFailure, ExpanderInput,
+        ExpanderOutput, ExpanderResult, ProcExpander,
     },
     reads::{ExpanderInputRead, ExpanderInputReadKind, ExpanderNote},
 };
