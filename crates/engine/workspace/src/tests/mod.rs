@@ -417,10 +417,14 @@ pub struct TokenStream;
         SysrootSources::from_library_root(rustc_sysroot.join("lib/rustlib/src/rust/library"))
             .unwrap();
 
+    let no_install = || panic!("available sources should not trigger rustup");
+
     // A complete `RUST_SRC_PATH` override wins without invoking the `rustc` fallback.
-    let discovered = SysrootSources::discover_with(Some(override_root.as_os_str()), || {
-        panic!("valid RUST_SRC_PATH should take priority over rustc fallback")
-    });
+    let discovered = SysrootSources::discover_with(
+        Some(override_root.as_os_str()),
+        || panic!("valid RUST_SRC_PATH should take priority over rustc fallback"),
+        no_install,
+    );
     assert_eq!(discovered, Some(expected_override));
 
     // Empty, missing, or incomplete overrides fall back to `rustc --print sysroot`.
@@ -430,13 +434,52 @@ pub struct TokenStream;
         Some(missing_root.as_os_str()),
         Some(incomplete_root.as_os_str()),
     ] {
-        let discovered =
-            SysrootSources::discover_with(invalid_override, || Some(rustc_sysroot.clone()));
+        let discovered = SysrootSources::discover_with(
+            invalid_override,
+            || Some(rustc_sysroot.clone()),
+            no_install,
+        );
         assert_eq!(
             discovered,
             Some(expected_fallback.clone()),
             "override {invalid_override:?} should fall back to rustc sysroot",
         );
+    }
+}
+
+#[test]
+fn sysroot_discovery_rechecks_the_selected_toolchain_after_installing_rust_src() {
+    let fixture = CrateFixture::from_files([]).with_fake_sysroot();
+    let sysroot = fixture.path("toolchain");
+    let library = sysroot.join("lib/rustlib/src/rust/library");
+    let rustc = || Some(sysroot.clone());
+
+    let sources = SysrootSources::discover_with(None, rustc, || {
+        fs::create_dir_all(library.parent().unwrap()).unwrap();
+        fs::rename(fixture.path("sysroot/library"), &library).unwrap();
+        true
+    });
+    assert_eq!(
+        sources.unwrap().library_root(),
+        library.canonicalize().unwrap()
+    );
+}
+
+#[test]
+fn sysroot_discovery_can_continue_without_rust_src() {
+    let fixture = CrateFixture::from_files([]);
+    let no_toolchain = SysrootSources::discover_with(
+        None,
+        || None,
+        || panic!("cannot install rust-src without a known sysroot"),
+    );
+    assert_eq!(no_toolchain, None);
+
+    // Even a successful rustup command may leave this compiler without sources.
+    for success in [false, true] {
+        let sources =
+            SysrootSources::discover_with(None, || Some(fixture.path("toolchain")), || success);
+        assert_eq!(sources, None, "rustup success = {success}");
     }
 }
 

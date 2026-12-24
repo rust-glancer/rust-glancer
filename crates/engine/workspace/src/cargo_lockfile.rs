@@ -13,12 +13,13 @@ use std::{
     fs::{self, File},
     io,
     path::{Path, PathBuf},
-    process::Command,
 };
 
 use cargo_metadata::{MetadataCommand, semver::Version};
-use rg_std::cargo::locate_workspace_manifest;
+use rg_std::cargo::{locate_workspace_manifest, toolchain_command};
 use tempfile::TempDir;
+
+use crate::cargo::cargo_home;
 
 pub(crate) const LOCKFILE_NAME: &str = "Cargo.lock";
 const LOCKFILE_PATH_ENV: &str = "CARGO_RESOLVER_LOCKFILE_PATH";
@@ -67,8 +68,7 @@ impl CargoMetadataLockfile {
     }
 
     fn check_cargo_version(cargo: &OsStr, manifest_dir: &Path) -> io::Result<()> {
-        let output = Command::new(cargo)
-            .current_dir(manifest_dir)
+        let output = toolchain_command(cargo, manifest_dir)
             .arg("--version")
             .output()?;
         if !output.status.success() {
@@ -143,16 +143,11 @@ impl CargoMetadataLockfile {
     }
 
     fn config_file_path(current_dir: &Path) -> io::Result<Option<PathBuf>> {
-        let cargo_home = env::var_os("CARGO_HOME")
-            .filter(|path| !path.is_empty())
-            .map(|path| current_dir.join(path))
-            .or_else(|| env::home_dir().map(|home| home.join(".cargo")));
-
         // Cargo gives the closest configuration priority and prefers `config` over `config.toml`.
         for directory in current_dir
             .ancestors()
             .map(|path| path.join(".cargo"))
-            .chain(cargo_home)
+            .chain(cargo_home(current_dir))
         {
             for name in ["config", "config.toml"] {
                 let path = directory.join(name);

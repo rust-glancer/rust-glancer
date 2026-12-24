@@ -12,6 +12,17 @@ pub fn cargo_program() -> PathBuf {
     env::var("CARGO").map_or_else(|_| PathBuf::from("cargo"), PathBuf::from)
 }
 
+/// Opening a project can request rust-src explicitly, but should never fetch a whole
+/// toolchain just because a rust-toolchain.toml mentions it.
+pub const NO_RUSTUP_AUTO_INSTALL_ENV: (&str, &str) = ("RUSTUP_AUTO_INSTALL", "0");
+
+/// Run workspace discovery tools where rustup can see the project's toolchain override.
+pub fn toolchain_command(program: impl AsRef<OsStr>, cwd: &Path) -> Command {
+    let mut command = Command::new(program);
+    command.current_dir(cwd).envs([NO_RUSTUP_AUTO_INSTALL_ENV]);
+    command
+}
+
 /// Keep unsuccessful Cargo exits separate from failures to run Cargo or read its answer.
 #[derive(Debug)]
 pub enum LocateProjectError {
@@ -37,8 +48,7 @@ pub fn locate_workspace_manifest(
     cwd: &Path,
     manifest_path: &Path,
 ) -> Result<PathBuf, LocateProjectError> {
-    let output = Command::new(cargo)
-        .current_dir(cwd)
+    let output = toolchain_command(cargo, cwd)
         .args([
             "locate-project",
             "--workspace",

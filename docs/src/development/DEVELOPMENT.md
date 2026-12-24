@@ -4,7 +4,6 @@
 
 - `just`
 - `cargo-nextest`
-- `rustup component add rust-src`
 
 On Nix, run `nix develop` to enter a shell with the prerequisites (including `rustup`, which
 requires a program like nix-ld e.g. `programs.nix-ld.enable = true` on NixOS).
