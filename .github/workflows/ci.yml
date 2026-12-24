@@ -98,7 +98,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        os: [ubuntu-latest, windows-latest, blacksmith-6vcpu-macos-26]
     uses: ./.github/workflows/platform-checks.yml
     with:
       os: ${{ matrix.os }}
