@@ -59,6 +59,29 @@ describe("client status state precedence", () => {
     assert.equal(status.snapshot().failureReason, undefined);
   });
 
+  it("keeps a workspace warning after diagnostics and clears it when switching projects", () => {
+    let warning: string | undefined;
+    const status = new ClientStatus({
+      ...noopView(),
+      ready: (_, message) => {
+        warning = message;
+      },
+    });
+    status.starting(DETAILS);
+    status.activeWorkspace("/workspace/project_a", "ready", "Missing rust-src");
+    status.ready(DETAILS);
+    status.handleWorkDoneProgress("cargo", { kind: "begin", title: "Cargo diagnostics" });
+    status.handleWorkDoneProgress("cargo", { kind: "end" });
+
+    assert.equal(render(status), "ready: $(warning) Rust Glancer: limited analysis [project_a]");
+    assert.equal(warning, "Missing rust-src");
+    assert.equal(status.snapshot().failureReason, undefined);
+
+    status.activeWorkspace("/workspace/project_b", "ready", undefined);
+    assert.equal(render(status), "ready: $(check) Rust Glancer: ready [project_b]");
+    assert.equal(warning, undefined);
+  });
+
   it("preserves active workspace label across language-client ready transitions", () => {
     const status = clientStatus();
     status.starting(DETAILS);

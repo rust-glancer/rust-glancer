@@ -90,8 +90,8 @@ impl ClientStatusPublisher {
         self.publish_rust_analyzer_status(&mut state).await;
     }
 
-    pub(crate) async fn workspace_ready(&self, root: &Path) {
-        self.finish_workspace_indexing(root, WorkspaceLifecycle::Ready, "Finished")
+    pub(crate) async fn workspace_ready(&self, root: &Path, warning: Option<&'static str>) {
+        self.finish_workspace_indexing(root, WorkspaceLifecycle::Ready(warning), "Finished")
             .await;
     }
 
@@ -166,47 +166,49 @@ struct ClientStatusState {
 impl ClientStatusState {
     /// Collapse per-workspace state into rust-analyzer's server-wide health vocabulary.
     fn rust_analyzer_status(&self) -> self::rust_analyzer::StatusSnapshot {
-        let failures = self
-            .workspaces
-            .iter()
-            .filter_map(|(root, lifecycle)| match lifecycle {
+        // A workspace without rust-src can still answer requests. Show its warning only
+        // when there isn't a more serious problem in another workspace.
+        let mut failure = None;
+        let mut warning = None;
+        let mut failure_count = 0;
+        let mut warning_count = 0;
+        let mut quiescent = true;
+        for (root, lifecycle) in &self.workspaces {
+            match lifecycle {
                 WorkspaceLifecycle::Failed(error) | WorkspaceLifecycle::Unavailable(error) => {
-                    Some((root, error))
+                    failure.get_or_insert((root, "failed", error.as_ref()));
+                    failure_count += 1;
                 }
-                WorkspaceLifecycle::Indexing | WorkspaceLifecycle::Ready => None,
-            })
-            .collect::<Vec<_>>();
-        let health = if !failures.is_empty() && failures.len() == self.workspaces.len() {
+                WorkspaceLifecycle::Ready(Some(message)) => {
+                    warning.get_or_insert((root, "warning", *message));
+                    warning_count += 1;
+                }
+                WorkspaceLifecycle::Indexing => quiescent = false,
+                WorkspaceLifecycle::Ready(None) => {}
+            }
+        }
+        let health = if failure_count > 0 && failure_count == self.workspaces.len() {
             rust_analyzer::Health::Error
-        } else if failures.is_empty() {
-            rust_analyzer::Health::Ok
-        } else {
+        } else if failure.is_some() || warning.is_some() {
             rust_analyzer::Health::Warning
+        } else {
+            rust_analyzer::Health::Ok
         };
-        let issue_count = failures.len();
-        let message = failures
-            .first()
-            .map(|(root, error)| ("failed", root, error))
-            .map(|(description, root, error)| {
-                let additional = issue_count.saturating_sub(1);
-                let suffix = if additional == 0 {
-                    String::new()
-                } else {
-                    format!(" (+{additional} more)")
-                };
-                format!(
-                    "Workspace `{}` {description}: {error}{suffix}",
-                    root.display()
-                )
-            });
-        let foreground_work = self
-            .workspaces
-            .values()
-            .any(|lifecycle| matches!(lifecycle, WorkspaceLifecycle::Indexing));
-
+        let message = failure.or(warning).map(|(root, description, error)| {
+            let additional = failure_count + warning_count - 1;
+            let suffix = if additional == 0 {
+                String::new()
+            } else {
+                format!(" (+{additional} more)")
+            };
+            format!(
+                "Workspace `{}` {description}: {error}{suffix}",
+                root.display()
+            )
+        });
         rust_analyzer::StatusSnapshot {
             health,
-            quiescent: !foreground_work,
+            quiescent,
             message,
         }
     }
@@ -215,7 +217,7 @@ impl ClientStatusState {
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum WorkspaceLifecycle {
     Indexing,
-    Ready,
+    Ready(Option<&'static str>),
     Failed(Arc<str>),
     Unavailable(Arc<str>),
 }

@@ -8,6 +8,7 @@ import * as vscode from "vscode";
 
 import { EXTENSION_COMMANDS } from "../commands";
 import {
+  readyText,
   statusText,
   type StatusDetails,
   type StatusSnapshot,
@@ -46,8 +47,14 @@ export class StatusView implements vscode.Disposable {
     );
   }
 
-  public ready(details: StatusDetails = this.details): void {
-    this.showState("ready", "$(check) Rust Glancer: ready", "Ready", details);
+  public ready(details: StatusDetails = this.details, warning?: string): void {
+    this.showState(
+      "ready",
+      readyText(warning),
+      warning ?? "Ready",
+      details,
+      warning === undefined ? undefined : new vscode.ThemeColor("statusBarItem.warningBackground"),
+    );
   }
 
   public diagnosticsRunning(

@@ -1,13 +1,12 @@
 use std::{
     collections::HashSet,
-    env,
     path::{Path, PathBuf},
 };
 
 use rg_cfg_eval::CfgOptions;
 use rg_std::{
     MemorySize,
-    cargo::{NO_RUSTUP_AUTO_INSTALL_ENV, cargo_program},
+    cargo::{NO_RUSTUP_AUTO_INSTALL_ENV, RustTool},
 };
 use serde::{Deserialize, Serialize};
 
@@ -15,13 +14,6 @@ use crate::{
     RustcTarget, WorkspaceMetadataError, WorkspaceMetadataResult,
     cargo_lockfile::CargoMetadataLockfile, path::canonicalize_path,
 };
-
-pub(crate) fn cargo_home(current_dir: &Path) -> Option<PathBuf> {
-    env::var_os("CARGO_HOME")
-        .filter(|path| !path.is_empty())
-        .map(|path| current_dir.join(path))
-        .or_else(|| env::home_dir().map(|home| home.join(".cargo")))
-}
 
 /// Options used when asking Cargo for the workspace graph.
 ///
@@ -157,7 +149,7 @@ impl CargoMetadataConfig {
         // On Windows, an absolute canonicalized manifest can carry a verbatim path prefix
         // that Rust strips from the child process's working directory.
         command
-            .cargo_path(cargo_program())
+            .cargo_path(RustTool::Cargo.path(manifest_dir))
             .current_dir(manifest_dir)
             .env(NO_RUSTUP_AUTO_INSTALL_ENV.0, NO_RUSTUP_AUTO_INSTALL_ENV.1)
             .manifest_path("Cargo.toml")

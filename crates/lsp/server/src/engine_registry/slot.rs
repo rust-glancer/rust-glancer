@@ -35,4 +35,6 @@ impl EngineSlot {
 #[derive(Debug)]
 pub(super) struct EngineEntry {
     pub(super) process: EngineProcess,
+    // Saves and reindexes reuse the sources selected when the engine starts.
+    pub(super) warning: Option<&'static str>,
 }

@@ -1,7 +1,7 @@
 use std::path::Path;
 
 use rg_cfg_eval::CfgOptions;
-use rg_std::{MemorySize, cargo::toolchain_command};
+use rg_std::{MemorySize, cargo::RustTool};
 use serde::{Deserialize, Serialize};
 
 use crate::{WorkspaceMetadataError, WorkspaceMetadataResult};
@@ -22,7 +22,8 @@ impl RustcTarget {
 
     /// Detects the host triple from `rustc -vV`.
     pub(crate) fn detect_host(project_dir: &Path) -> WorkspaceMetadataResult<Self> {
-        let output = toolchain_command("rustc", project_dir)
+        let output = RustTool::Rustc
+            .command(project_dir)
             .arg("-vV")
             .output()
             .map_err(|error| WorkspaceMetadataError::RustcHostTarget { error })?;
@@ -44,7 +45,8 @@ impl RustcTarget {
 
     /// Returns cfg options for this concrete target triple.
     pub(crate) fn cfg_options(&self, project_dir: &Path) -> WorkspaceMetadataResult<CfgOptions> {
-        let output = toolchain_command("rustc", project_dir)
+        let output = RustTool::Rustc
+            .command(project_dir)
             .args(["--print", "cfg", "--target", self.as_str()])
             .output()
             .map_err(|error| WorkspaceMetadataError::RustcTargetCfg {

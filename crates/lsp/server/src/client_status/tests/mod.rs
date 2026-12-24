@@ -66,7 +66,7 @@ fn rust_analyzer_status_separates_health_from_indexing() {
 
     state
         .workspaces
-        .insert(ready.clone(), WorkspaceLifecycle::Ready);
+        .insert(ready.clone(), WorkspaceLifecycle::Ready(None));
     state.workspaces.insert(
         failed.clone(),
         WorkspaceLifecycle::Failed(Arc::from("engine exited")),
@@ -77,6 +77,34 @@ fn rust_analyzer_status_separates_health_from_indexing() {
     assert_eq!(
         partially_failed.message.as_deref(),
         Some("Workspace `/workspace/failed` failed: engine exited")
+    );
+}
+
+#[test]
+fn missing_sources_warn_without_marking_the_workspace_as_failed() {
+    let mut state = ClientStatusState::default();
+    state.workspaces.insert(
+        PathBuf::from("/workspace/a"),
+        WorkspaceLifecycle::Ready(Some("Missing rust-src")),
+    );
+    assert_eq!(
+        state.rust_analyzer_status(),
+        rust_analyzer::StatusSnapshot {
+            health: rust_analyzer::Health::Warning,
+            quiescent: true,
+            message: Some("Workspace `/workspace/a` warning: Missing rust-src".to_owned()),
+        }
+    );
+
+    state.workspaces.insert(
+        PathBuf::from("/workspace/b"),
+        WorkspaceLifecycle::Failed(Arc::from("metadata failed")),
+    );
+    let status = state.rust_analyzer_status();
+    assert_eq!(status.health, rust_analyzer::Health::Warning);
+    assert_eq!(
+        status.message.as_deref(),
+        Some("Workspace `/workspace/b` failed: metadata failed (+1 more)")
     );
 }
 
@@ -104,7 +132,7 @@ async fn indexing_lifecycle_publishes_negotiated_client_protocol() {
     let root = Path::new("/workspace/project_a");
     let publish = async move {
         client_status.workspace_indexing(root).await;
-        client_status.workspace_ready(root).await;
+        client_status.workspace_ready(root, None).await;
     };
     let observe = async {
         let create = client.next_request().await;
@@ -136,7 +164,7 @@ async fn terminal_engine_failure_ignores_late_project_status() {
         .workspace_unavailable(root, "engine exited")
         .await;
     client_status.workspace_indexing(root).await;
-    client_status.workspace_ready(root).await;
+    client_status.workspace_ready(root, None).await;
 
     let state = client_status.state.lock().await;
     assert_eq!(

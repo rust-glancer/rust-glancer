@@ -7,6 +7,8 @@
  */
 import * as vscode from "vscode";
 
+import { mergeEnv } from "./utils/environment";
+
 export interface ExtensionConfig {
   readonly serverPath: string | undefined;
   readonly extraEnv: Record<string, string>;
@@ -92,12 +94,12 @@ function readLaunchSettings(
     ? launch.cargoArgs
     : readUnknownArray(config, "cargoArgs");
   const args = Array.isArray(launch.args) ? launch.args : readUnknownArray(config, "args");
-  const env = isRecord(launch.env) ? normalizeStringRecord(launch.env) : {};
+  const env = isRecord(launch.env) ? launch.env : {};
   return {
     codeLens: readBoolean(config, "codeLens", true),
     cargoArgs: normalizeStringArray(cargoArgs),
     args: normalizeStringArray(args),
-    env: { ...normalizeStringRecord(readUnknownRecord(config, "env")), ...env },
+    env: mergeEnv(readUnknownRecord(config, "env"), env),
   };
 }
 
@@ -121,7 +123,7 @@ export namespace ExtensionConfig {
 
     return {
       serverPath: normalizeOptionalString(readStringOrNull(config, "server.path", null)),
-      extraEnv: normalizeStringRecord(readUnknownRecord(config, "server.extraEnv")),
+      extraEnv: mergeEnv(readUnknownRecord(config, "server.extraEnv")),
       cfg: {
         test: readBoolean(config, "cfg.test", true),
         atoms: normalizeCfgAtoms(readUnknownArray(config, "cfg.atoms")),
@@ -144,7 +146,7 @@ export namespace ExtensionConfig {
         cargoArguments: normalizeStringArray(
           readUnknownArray(config, "diagnostics.cargoArguments", ["--workspace"]),
         ),
-        extraEnv: normalizeStringRecord(readUnknownRecord(config, "diagnostics.extraEnv")),
+        extraEnv: mergeEnv(readUnknownRecord(config, "diagnostics.extraEnv")),
       },
     };
   }
@@ -209,20 +211,6 @@ function normalizeOptionalString(value: string | null): string | undefined {
 
   const trimmed = value.trim();
   return trimmed.length > 0 ? trimmed : undefined;
-}
-
-function normalizeStringRecord(value: Record<string, unknown>): Record<string, string> {
-  const result: Record<string, string> = {};
-
-  // VS Code settings are user-editable JSON. Keep the runtime boundary strict
-  // and ignore malformed entries rather than failing extension activation.
-  for (const [key, envValue] of Object.entries(value)) {
-    if (typeof envValue === "string") {
-      result[key] = envValue;
-    }
-  }
-
-  return result;
 }
 
 function normalizeStringArray(value: unknown[]): string[] {

@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use anyhow::Context as _;
 use rg_std::{
     NormalizedPathBuf,
-    cargo::{LocateProjectError, cargo_program, locate_workspace_manifest},
+    cargo::{LocateProjectError, locate_workspace_manifest},
 };
 
 use super::{
@@ -134,17 +134,14 @@ impl DocumentOwner {
             return Ok(None);
         };
 
-        tracing::debug!(cwd = %discovery_workspace.display(), manifest_path = %manifest_path.display(), "running cargo locate-project");
-        let workspace_manifest = match locate_workspace_manifest(
-            cargo_program().as_os_str(),
-            discovery_workspace.as_path(),
-            &manifest_path,
-        ) {
+        let cwd = discovery_workspace.as_path();
+        tracing::debug!(cwd = %cwd.display(), manifest_path = %manifest_path.display(), "running cargo locate-project");
+        let workspace_manifest = match locate_workspace_manifest(cwd, &manifest_path) {
             Ok(manifest) => manifest,
             Err(LocateProjectError::CommandFailed { status, stderr }) => {
                 if !stderr.contains("could not find `Cargo.toml`") {
                     tracing::warn!(
-                        cwd = %discovery_workspace.display(),
+                        cwd = %cwd.display(),
                         manifest_path = %manifest_path.display(),
                         %status,
                         %stderr,
@@ -157,7 +154,7 @@ impl DocumentOwner {
                 return Err(error).with_context(|| {
                     format!(
                         "while attempting to locate Cargo workspace from {}",
-                        discovery_workspace.as_path().join(&manifest_path).display()
+                        cwd.join(&manifest_path).display()
                     )
                 });
             }

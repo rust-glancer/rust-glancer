@@ -25,10 +25,12 @@ use crate::{
 
 pub type EngineResult<T> = Result<T, EngineError>;
 
-/// Identity of the saved project after eager indexing completes.
+/// Result of the initial workspace index.
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 pub struct ProjectInitialization {
     pub generation: u64,
+    /// Discovery was requested, but the project had to load without standard library sources.
+    pub missing_rust_src: bool,
 }
 
 /// Requests and notifications accepted by one analysis engine.

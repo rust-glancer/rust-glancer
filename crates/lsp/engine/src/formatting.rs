@@ -1,14 +1,13 @@
-use std::{
-    io::Write as _,
-    process::{Command, Stdio},
-};
+use std::{io::Write as _, path::Path, process::Stdio};
 
 use anyhow::{Context as _, bail};
 use rg_parse::LineEndings;
+use rg_std::cargo::RustTool;
 use rg_text::RustEdition;
 
 /// Runs rustfmt as a pure text transformer for LSP formatting.
 pub(crate) fn rustfmt(
+    workspace_root: &Path,
     text: &str,
     edition: RustEdition,
     line_endings: LineEndings,
@@ -19,7 +18,8 @@ pub(crate) fn rustfmt(
         LineEndings::Lf => "newline_style=Unix",
         LineEndings::Crlf => "newline_style=Windows",
     };
-    let mut child = Command::new("rustfmt")
+    let mut child = RustTool::Rustfmt
+        .command(workspace_root)
         .args([
             "--emit",
             "stdout",
@@ -58,6 +58,8 @@ pub(crate) fn rustfmt(
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
+
     use rg_parse::LineIndex;
     use rg_text::RustEdition;
 
@@ -72,6 +74,7 @@ mod tests {
 
         for (case, input, expected) in cases {
             let actual = rustfmt(
+                Path::new("."),
                 input,
                 RustEdition::Edition2024,
                 LineIndex::new(input).line_endings(),
@@ -85,6 +88,7 @@ mod tests {
     fn rustfmt_failure_includes_process_context() {
         let input = "pub fn broken(";
         let error = rustfmt(
+            Path::new("."),
             input,
             RustEdition::Edition2024,
             LineIndex::new(input).line_endings(),

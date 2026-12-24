@@ -2,6 +2,7 @@ import { spawn } from "node:child_process";
 import { createInterface } from "node:readline";
 
 import type { CargoRunnable } from "./runnables";
+import { rustTool } from "./toolchain";
 
 /** Cargo may also produce binaries needed by an integration test. Only accept the requested
  * package, target and profile, even if there was just one executable in the output. */
@@ -59,8 +60,8 @@ export class DebugBuild {
     signal: AbortSignal,
     log: (text: string) => void,
   ): Promise<string> {
+    const cargo = await rustTool("cargo", this.target.workspaceRoot, env);
     signal.throwIfAborted();
-    const cargo = env.CARGO || "cargo";
     log(`> ${cargo} ${this.args.join(" ")}\n`);
     const child = spawn(cargo, this.args, {
       cwd: this.target.workspaceRoot,

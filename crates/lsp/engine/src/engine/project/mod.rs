@@ -185,6 +185,7 @@ impl ProjectCoordinator {
         #[cfg(test)]
         let sysroot = configuration.sysroot_sources.clone().or(sysroot);
 
+        let missing_rust_src = configuration.discover_sysroot && sysroot.is_none();
         let workspace = workspace.with_sysroot_sources(sysroot);
         let mut stale_retries = 0usize;
         let project = loop {
@@ -222,6 +223,7 @@ impl ProjectCoordinator {
 
         Ok(ProjectInitialization {
             generation: self.project.generation(),
+            missing_rust_src,
         })
     }
 
