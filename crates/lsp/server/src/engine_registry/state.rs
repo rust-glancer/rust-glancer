@@ -119,7 +119,10 @@ impl EngineRegistryInner {
         let (state, message) = match slot {
             EngineSlot::Starting { .. } => (ActiveWorkspaceState::Indexing, None),
             EngineSlot::Ready(engine) => match engine.process.engine_client().project_status() {
-                EngineProjectStatus::Ready => (ActiveWorkspaceState::Ready, None),
+                EngineProjectStatus::Ready => (
+                    ActiveWorkspaceState::Ready,
+                    engine.warning.map(str::to_owned),
+                ),
                 EngineProjectStatus::Updating => (ActiveWorkspaceState::Indexing, None),
                 EngineProjectStatus::Failed(error) => {
                     (ActiveWorkspaceState::Failed, Some(error.to_string()))

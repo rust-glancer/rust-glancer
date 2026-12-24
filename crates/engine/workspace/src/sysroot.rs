@@ -1,14 +1,11 @@
 //! Discovers and validates source roots for compiler-provided Rust crates.
 //!
-//! The LSP can continue without rust-src, so discovery returns `None` when the selected toolchain
-//! has no complete source tree. A usable tree must contain every compiler-provided crate that
-//! rust-glancer models.
+//! A usable tree must contain every compiler-provided crate that Rust Glancer models.
+//! Callers decide whether to continue without these sources when discovery fails.
 
 use std::{
-    ffi::OsStr,
-    fmt,
+    env, fmt, io,
     path::{Path, PathBuf},
-    process::Command,
 };
 
 use rg_std::MemorySize;
@@ -46,7 +43,19 @@ impl fmt::Display for SysrootCrate {
     }
 }
 
-/// Validated Rust source tree discovered from `rustc --print sysroot`.
+#[derive(Debug, derive_more::Display)]
+pub enum SysrootError {
+    #[display("rustc --print sysroot failed: {_0}")]
+    Rustc(io::Error),
+    #[display("rustup component add rust-src failed: {_0}")]
+    Install(io::Error),
+    #[display("rust-src is missing or incomplete at `{}` after installation", _0.display())]
+    MissingSources(PathBuf),
+}
+
+impl std::error::Error for SysrootError {}
+
+/// Validated Rust standard-library source tree.
 ///
 /// Construction requires source roots for every crate represented by [`SysrootCrate`]. This
 /// matches the complete `library` tree installed by the standard rust-src component.
@@ -58,55 +67,35 @@ pub struct SysrootSources {
 impl SysrootSources {
     /// Discovers rust-src using `RUST_SRC_PATH` or the toolchain selected for `workspace_root`.
     ///
-    /// Missing `rustc`, a failing command, or missing rust-src all disable sysroot support for the
-    /// caller. The LSP remains useful without standard-library sources.
-    pub fn discover(workspace_root: &Path) -> Option<Self> {
-        Self::discover_with(std::env::var_os("RUST_SRC_PATH").as_deref(), || {
-            let output = Command::new("rustc")
-                .arg("--print")
-                .arg("sysroot")
-                .current_dir(workspace_root)
-                .output()
-                .ok()?;
-            if !output.status.success() {
-                return None;
-            }
-
-            let sysroot = String::from_utf8(output.stdout).ok()?;
-            let sysroot_root = PathBuf::from(sysroot.trim());
-            (!sysroot_root.as_os_str().is_empty()).then_some(sysroot_root)
-        })
-    }
-
-    pub(crate) fn discover_with(
-        rust_src_path: Option<&OsStr>,
-        rustc_sysroot: impl FnOnce() -> Option<PathBuf>,
-    ) -> Option<Self> {
+    /// If the selected toolchain lacks the sources, wait for one attempt to install rust-src.
+    /// The LSP can still open the workspace when rustup is unavailable or the download fails.
+    pub fn discover(workspace_root: &Path) -> Result<Self, SysrootError> {
         // Respect `RUST_SRC_PATH` first (used by Nix and custom toolchain layouts where
         // standard-library sources live outside `rustc --print sysroot`).
-        if let Some(rust_src_path) = rust_src_path
+        if let Some(rust_src_path) = env::var_os("RUST_SRC_PATH")
             && !rust_src_path.is_empty()
-            && let Some(sources) = Self::from_library_root(PathBuf::from(rust_src_path))
+            && let Some(sources) = Self::from_library_root(rust_src_path)
         {
-            return Some(sources);
+            return Ok(sources);
         }
 
-        let sysroot_root = rustc_sysroot()?;
-        let library_root = sysroot_root
-            .join("lib")
-            .join("rustlib")
-            .join("src")
-            .join("rust")
-            .join("library");
-        Self::from_library_root(library_root)
+        let sysroot = rg_toolchain::rustc_sysroot(workspace_root).map_err(SysrootError::Rustc)?;
+        let library_root = sysroot.join("lib/rustlib/src/rust/library");
+        if let Some(sources) = Self::from_library_root(&library_root) {
+            return Ok(sources);
+        }
+
+        tracing::info!(workspace = %workspace_root.display(), "installing rust-src");
+        rg_toolchain::install_rust_src(workspace_root).map_err(SysrootError::Install)?;
+
+        // Even when rustup succeeds, the selected rustc can come from a system package
+        // and look for sources in a different directory.
+        Self::from_library_root(&library_root).ok_or(SysrootError::MissingSources(library_root))
     }
 
     /// Builds a sysroot source model from an explicit `.../rust/library` path.
-    ///
-    /// This is mostly used by tests, where a tiny fake sysroot is easier and more deterministic
-    /// than relying on the developer's installed toolchain.
-    pub fn from_library_root(library_root: impl Into<PathBuf>) -> Option<Self> {
-        let library_root = library_root.into().canonicalize().ok()?;
+    pub fn from_library_root(library_root: impl AsRef<Path>) -> Option<Self> {
+        let library_root = library_root.as_ref().canonicalize().ok()?;
         let sources = Self { library_root };
 
         SysrootCrate::ALL

@@ -28,6 +28,12 @@ export interface StatusSnapshot {
   readonly details: StatusDetails;
 }
 
+export function readyText(warning: string | undefined): string {
+  return warning === undefined
+    ? "$(check) Rust Glancer: ready"
+    : "$(warning) Rust Glancer: limited analysis";
+}
+
 export function statusText(baseText: string, details: StatusDetails | undefined): string {
   const label = workspaceLabel(details);
   return label === undefined ? baseText : `${baseText} [${label}]`;

@@ -8,8 +8,7 @@ just analyze test_targets/bench_fixtures/small_app --profile --load
 ```
 
 You can replace `test_targets/bench_fixtures/small_app` with the path to any project
-you want to analyze. Use the directory containing `Cargo.toml`. You'll need `rust-src`
-for the toolchain used by that project.
+you want to analyze. Use the directory containing `Cargo.toml`.
 
 The order here is important. By default `analyze` invalidates the cache it opens,
 so the first command tells you what happens when you open a project for the first

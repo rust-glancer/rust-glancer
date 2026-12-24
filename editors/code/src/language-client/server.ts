@@ -10,6 +10,7 @@ import * as vscode from "vscode";
 import type { ServerOptions } from "vscode-languageclient/node";
 
 import type { ExtensionConfig } from "../config";
+import { envKey, mergeEnv } from "../utils/environment";
 
 const SERVER_ENV_OVERRIDE = "__RUST_GLANCER_SERVER";
 
@@ -107,7 +108,7 @@ function executableServer(
 }
 
 export function buildEnv(config: ExtensionConfig): NodeJS.ProcessEnv {
-  return { ...process.env, ...extraEnv(config) };
+  return mergeEnv(process.env, extraEnv(config));
 }
 
 /** A VS Code task already inherits its environment. Give it only the overrides. */
@@ -123,7 +124,7 @@ export function extraEnv(config: ExtensionConfig): Record<string, string> {
 function expandEnv(value: string, env: NodeJS.ProcessEnv): string {
   return value.replace(/\$([A-Za-z_][A-Za-z0-9_]*)|\$\{([^}]+)\}/g, (_, plain, braced) => {
     const key = plain ?? braced;
-    return env[key] ?? process.env[key] ?? "";
+    return env[envKey(key)] ?? process.env[key] ?? "";
   });
 }
 

@@ -6,6 +6,7 @@ import { promisify } from "node:util";
 import * as vscode from "vscode";
 
 import { DebugConfig } from "../config";
+import { rustTool } from "./toolchain";
 
 export const DEBUG_TYPE = "rust-glancer";
 
@@ -140,9 +141,10 @@ interface RustDebugInfo {
 async function rustDebugInfo(cwd: string, env: NodeJS.ProcessEnv): Promise<RustDebugInfo> {
   const opts = { cwd, env, timeout: 5000 };
   try {
+    const rustc = await rustTool("rustc", cwd, env);
     const [root, version] = await Promise.all([
-      run("rustc", ["--print", "sysroot"], opts),
-      run("rustc", ["-vV"], opts),
+      run(rustc, ["--print", "sysroot"], opts),
+      run(rustc, ["-vV"], opts),
     ]);
     const rustlib = path.join(root.stdout.trim(), "lib", "rustlib");
     const formatter = path.join(rustlib, "etc", "lldb_lookup.py");

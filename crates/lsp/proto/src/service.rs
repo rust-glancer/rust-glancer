@@ -25,10 +25,20 @@ use crate::{
 
 pub type EngineResult<T> = Result<T, EngineError>;
 
-/// Identity of the saved project after eager indexing completes.
+/// Result of the initial workspace index.
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 pub struct ProjectInitialization {
     pub generation: u64,
+    /// Only present when discovery was requested and the workspace loaded without sources.
+    pub sysroot_issue: Option<SysrootIssue>,
+}
+
+/// The server needs the reason to suggest a remedy. Command output stays in the engine log.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+pub enum SysrootIssue {
+    CompilerQueryFailed,
+    InstallationFailed,
+    MissingSources,
 }
 
 /// Requests and notifications accepted by one analysis engine.

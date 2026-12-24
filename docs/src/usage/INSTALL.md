@@ -1,10 +1,11 @@
 # Installation
 
-Before anything else, run `rustup component add rust-src` in the project you want
-to work on. Rust Glancer can start without it, but it won't see the sources of the
-standard library. If you use nixpkgs' `rustc` instead of `rustup` for a project,
-set `RUST_SRC_PATH = "${pkgs.rustPlatform.rustLibSrc}"` so Rust Glancer can find
-`rust-src`.
+If the standard library sources are missing, Rust Glancer automatically runs
+`rustup component add rust-src` for your project's toolchain. If that fails,
+Rust Glancer still starts, but type inference and navigation may be incomplete.
+
+If you use nixpkgs' `rustc`, set `RUST_SRC_PATH = "${pkgs.rustPlatform.rustLibSrc}"`
+in your development shell.
 
 ## VS Code
 

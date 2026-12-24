@@ -1,6 +1,7 @@
 use std::time::Instant;
 
 use anyhow::Context as _;
+use rg_toolchain::RustTool;
 use tokio::process::Command;
 
 use super::{DiagnosticsSnapshot, cargo::CargoDiagnostics};
@@ -28,22 +29,19 @@ impl CargoDiagnosticsCommand {
             "starting cargo diagnostics"
         );
 
-        let mut command = Command::new("cargo");
+        let cargo = RustTool::Cargo.command_with_env(
+            &self.snapshot.workspace_root,
+            &self.snapshot.config.extra_env,
+        );
         let cargo_arguments = self
             .snapshot
             .config
             .cargo_arguments(&self.snapshot.analysis);
-        command
+        let output = Command::from(cargo)
             .arg(&self.snapshot.config.command)
             .arg("--message-format=json")
-            .current_dir(&self.snapshot.workspace_root)
-            .kill_on_drop(true);
-        command.args(cargo_arguments);
-        for (key, value) in &self.snapshot.config.extra_env {
-            command.env(key, value);
-        }
-
-        let output = command
+            .args(cargo_arguments)
+            .kill_on_drop(true)
             .output()
             .await
             .with_context(|| format!("while attempting to run {}", source))?;

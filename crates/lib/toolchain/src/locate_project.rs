@@ -1,16 +1,10 @@
-//! Cargo workspace discovery shared by editor routing and metadata loading.
-
 use std::{
-    env,
-    ffi::OsStr,
     fmt, io,
     path::{Path, PathBuf},
-    process::{Command, ExitStatus},
+    process::ExitStatus,
 };
 
-pub fn cargo_program() -> PathBuf {
-    env::var("CARGO").map_or_else(|_| PathBuf::from("cargo"), PathBuf::from)
-}
+use crate::RustTool;
 
 /// Keep unsuccessful Cargo exits separate from failures to run Cargo or read its answer.
 #[derive(Debug)]
@@ -32,13 +26,14 @@ impl fmt::Display for LocateProjectError {
 
 impl std::error::Error for LocateProjectError {}
 
+/// Pass the manifest relative to Cargo's working directory. On Windows, the working
+/// directory can lose its `\\?\` prefix while an absolute manifest argument keeps it.
 pub fn locate_workspace_manifest(
-    cargo: &OsStr,
     cwd: &Path,
     manifest_path: &Path,
 ) -> Result<PathBuf, LocateProjectError> {
-    let output = Command::new(cargo)
-        .current_dir(cwd)
+    let output = RustTool::Cargo
+        .command(cwd)
         .args([
             "locate-project",
             "--workspace",

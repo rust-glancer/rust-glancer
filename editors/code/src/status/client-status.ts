@@ -12,7 +12,7 @@ import {
   type WorkDoneProgressReport,
 } from "vscode-languageclient/node";
 
-import { statusText, type StatusDetails, type StatusSnapshot } from "./status-model";
+import { readyText, statusText, type StatusDetails, type StatusSnapshot } from "./status-model";
 
 const CARGO_DIAGNOSTICS_PROGRESS_TITLE = "Cargo diagnostics";
 
@@ -31,7 +31,7 @@ export type ActiveWorkspaceState = "indexing" | "ready" | "failed";
 export interface ClientStatusView {
   starting(details: StatusDetails): void;
   indexing(details?: StatusDetails): void;
-  ready(details?: StatusDetails): void;
+  ready(details?: StatusDetails, warning?: string): void;
   diagnosticsRunning(command: string | undefined, details?: StatusDetails): void;
   diagnosticsFailed(details?: StatusDetails): void;
   stopped(reason: string, details?: StatusDetails): void;
@@ -52,7 +52,7 @@ export class ClientStatus {
   private diagnosticsCommand: string | undefined;
   private failureReason: string | undefined;
   private activeWorkspaceState: ActiveWorkspaceState | undefined;
-  private activeWorkspaceFailureReason: string | undefined;
+  private activeWorkspaceMessage: string | undefined;
   private currentStatus: StatusSnapshot = {
     state: "created",
     text: "",
@@ -78,7 +78,7 @@ export class ClientStatus {
     this.resetDiagnostics();
     this.failureReason = undefined;
     this.activeWorkspaceState = undefined;
-    this.activeWorkspaceFailureReason = undefined;
+    this.activeWorkspaceMessage = undefined;
     this.details = details;
     this.show("starting", "$(sync~spin) Rust Glancer: starting", () => this.view.starting(details));
   }
@@ -113,7 +113,7 @@ export class ClientStatus {
     }
 
     this.activeWorkspaceState = state;
-    this.activeWorkspaceFailureReason = state === "failed" ? message : undefined;
+    this.activeWorkspaceMessage = message;
     this.details = {
       ...this.details,
       activeWorkspaceRoot: root,
@@ -165,7 +165,7 @@ export class ClientStatus {
         this.view.indexing(this.details),
       );
     } else if (this.activeWorkspaceState === "failed") {
-      const reason = this.activeWorkspaceFailureReason ?? "active workspace failed";
+      const reason = this.activeWorkspaceMessage ?? "active workspace failed";
       this.show("failed", "$(error) Rust Glancer: failed", () =>
         this.view.failed(reason, this.details ?? {}),
       );
@@ -178,7 +178,9 @@ export class ClientStatus {
         this.view.diagnosticsFailed(this.details),
       );
     } else {
-      this.show("ready", "$(check) Rust Glancer: ready", () => this.view.ready(this.details));
+      // A ready workspace can answer queries even when some analysis is unavailable.
+      const warning = this.activeWorkspaceMessage;
+      this.show("ready", readyText(warning), () => this.view.ready(this.details, warning));
     }
   }
 

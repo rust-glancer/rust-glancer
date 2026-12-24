@@ -14,7 +14,9 @@ use std::{
 };
 
 use anyhow::Context as _;
-use rg_lsp_proto::{CapturedSourceInput, EngineConfig, SavedProjectChanges, is_rust_or_cargo_file};
+use rg_lsp_proto::{
+    CapturedSourceInput, EngineConfig, SavedProjectChanges, SysrootIssue, is_rust_or_cargo_file,
+};
 use rg_std::{NormalizedPathBuf, UniqueVec};
 use tokio::sync::{Mutex, mpsc};
 use tower_lsp_server::{Client as LspClient, gen_lsp_types::MessageType};
@@ -381,7 +383,7 @@ impl EngineRegistry {
                 return Err(error);
             }
         };
-        let engine_client = engine.engine_client().clone();
+        let engine_client = engine.process.engine_client().clone();
 
         // Every engine follows the same lifecycle: protocol initialize first, then the
         // post-initialize notification before it can be observed as ready by request routing.
@@ -476,20 +478,21 @@ impl EngineRegistry {
     }
 
     /// Replaces a starting slot with a ready process and wakes waiters.
-    async fn mark_ready(&self, id: EngineId, root: PathBuf, process: EngineProcess) {
-        let project_status = process.engine_client().project_status_changes();
+    async fn mark_ready(&self, id: EngineId, root: PathBuf, engine: EngineEntry) {
+        let project_status = engine.process.engine_client().project_status_changes();
+        let warning = engine.warning;
         let (notify, status) = {
             let mut inner = self.inner.lock().await;
             let notify = inner
                 .engine(id)
                 .and_then(EngineSlot::notify)
                 .expect("reserved engine slot should be starting");
-            inner.engines[id.index()] = EngineSlot::Ready(EngineEntry { process });
+            inner.engines[id.index()] = EngineSlot::Ready(engine);
             let status = inner.workspace_status_update();
             (notify, status)
         };
         notify.notify_waiters();
-        self.client_status.workspace_ready(&root).await;
+        self.client_status.workspace_ready(&root, warning).await;
         self.client_status.active_workspace_changed(status).await;
         self.spawn_project_status_monitor(id, root, project_status);
     }
@@ -509,15 +512,18 @@ impl EngineRegistry {
                 let Some(inner) = inner.upgrade() else {
                     return;
                 };
-                let status = {
+                let (status, warning) = {
                     let mut inner = inner.lock().await;
-                    if !matches!(inner.engine(id), Some(EngineSlot::Ready(_))) {
+                    let Some(EngineSlot::Ready(engine)) = inner.engine(id) else {
                         return;
-                    }
-                    inner.workspace_status_update()
+                    };
+                    let warning = engine.warning;
+                    (inner.workspace_status_update(), warning)
                 };
                 match project_status {
-                    EngineProjectStatus::Ready => client_status.workspace_ready(&root).await,
+                    EngineProjectStatus::Ready => {
+                        client_status.workspace_ready(&root, warning).await
+                    }
                     EngineProjectStatus::Updating => {
                         client_status.workspace_indexing(&root).await;
                     }
@@ -611,12 +617,12 @@ impl EngineRegistry {
         root: PathBuf,
         config: EngineConfig,
         publisher: NotificationsPublisher,
-    ) -> anyhow::Result<(EngineProcess, EngineProcessExitMonitor)> {
-        let (engine, exit_monitor) =
+    ) -> anyhow::Result<(EngineEntry, EngineProcessExitMonitor)> {
+        let (process, exit_monitor) =
             EngineProcess::spawn(publisher, &root, Self::engine_id(&root)).await?;
-        let engine_client = engine.engine_client().clone();
         let initialize_root = root.clone();
-        engine_client
+        let initialized = process
+            .engine_client()
             .call_unconditional(
                 "initialize",
                 move |engine_client, request_context| async move {
@@ -627,8 +633,19 @@ impl EngineRegistry {
             )
             .await?;
 
+        let warning = initialized.sysroot_issue.map(|issue| match issue {
+            SysrootIssue::CompilerQueryFailed => {
+                "Could not locate the standard library. Check `rustc --print sysroot` in this workspace and restart Rust Glancer."
+            }
+            SysrootIssue::InstallationFailed => {
+                "Automatic rust-src installation failed. Install rust-src for this workspace's toolchain and restart Rust Glancer."
+            }
+            SysrootIssue::MissingSources => {
+                "rustup reported success, but rust-src is still missing or incomplete. Check that rustup and rustc use the same toolchain and restart Rust Glancer."
+            }
+        });
         tracing::info!(root = %root.display(), "engine initialize RPC completed");
-        Ok((engine, exit_monitor))
+        Ok((EngineEntry { process, warning }, exit_monitor))
     }
 
     fn engine_id(root: &Path) -> String {

@@ -18,9 +18,9 @@ use std::{
 };
 
 use anyhow::Context as _;
-use rg_lsp_proto::{ObservedFile, OpenDocumentsRevision, ProjectInitialization};
+use rg_lsp_proto::{ObservedFile, OpenDocumentsRevision, ProjectInitialization, SysrootIssue};
 use rg_project::{AnalysisChangeSummary, Project, ProjectMemoryHooks, SavedFileChange};
-use rg_workspace::{CargoMetadataTarget, SysrootSources, WorkspaceMetadata};
+use rg_workspace::{CargoMetadataTarget, SysrootError, SysrootSources, WorkspaceMetadata};
 
 use crate::{
     engine::{QueuedEngineCommand, command::EngineCommand},
@@ -162,29 +162,36 @@ impl ProjectCoordinator {
             "passive Cargo build-output scan finished"
         );
         let workspace_root = workspace.workspace_root().to_path_buf();
-        let sysroot = if configuration.discover_sysroot {
-            let sysroot = SysrootSources::discover(workspace.workspace_root());
-            match &sysroot {
-                Some(sysroot) => {
-                    tracing::info!(
-                        library_root = %sysroot.library_root().display(),
-                        "sysroot sources discovered"
-                    );
-                }
-                None => {
-                    tracing::info!("sysroot sources unavailable");
-                }
-            }
-            sysroot
-        } else {
-            tracing::info!("sysroot source discovery disabled");
-            None
-        };
+        let discovery = configuration
+            .discover_sysroot
+            .then(|| SysrootSources::discover(&workspace_root));
         // Protocol fixtures supply the shared fake std explicitly, without changing process-wide
         // toolchain discovery or adding test configuration to the client protocol.
         #[cfg(test)]
-        let sysroot = configuration.sysroot_sources.clone().or(sysroot);
+        let discovery = configuration.sysroot_sources.clone().map(Ok).or(discovery);
 
+        let (sysroot, sysroot_issue) = match discovery {
+            Some(Ok(sources)) => {
+                tracing::info!(
+                    library_root = %sources.library_root().display(),
+                    "sysroot sources discovered"
+                );
+                (Some(sources), None)
+            }
+            Some(Err(error)) => {
+                tracing::warn!(%error, "continuing without standard library sources");
+                let issue = match error {
+                    SysrootError::Rustc(_) => SysrootIssue::CompilerQueryFailed,
+                    SysrootError::Install(_) => SysrootIssue::InstallationFailed,
+                    SysrootError::MissingSources(_) => SysrootIssue::MissingSources,
+                };
+                (None, Some(issue))
+            }
+            None => {
+                tracing::info!("sysroot source discovery disabled");
+                (None, None)
+            }
+        };
         let workspace = workspace.with_sysroot_sources(sysroot);
         let mut stale_retries = 0usize;
         let project = loop {
@@ -222,6 +229,7 @@ impl ProjectCoordinator {
 
         Ok(ProjectInitialization {
             generation: self.project.generation(),
+            sysroot_issue,
         })
     }
 

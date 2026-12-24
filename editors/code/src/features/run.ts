@@ -4,6 +4,7 @@ import { EXTENSION_COMMANDS } from "../commands";
 import { ExtensionConfig, RunConfig } from "../config";
 import type { LanguageClientSlot } from "../language-client/language-client-slot";
 import { extraEnv } from "../language-client/server";
+import { mergeEnv } from "../utils/environment";
 import {
   type CargoRunnable,
   type RunnableRequest,
@@ -11,6 +12,7 @@ import {
   runnableId,
   selectRunnable,
 } from "./runnables";
+import { rustTool } from "./toolchain";
 
 export function registerRunning(slot: LanguageClientSlot): vscode.Disposable {
   let last: RunnableRequest | undefined;
@@ -21,7 +23,8 @@ export function registerRunning(slot: LanguageClientSlot): vscode.Disposable {
       const selection = await selectRunnable(slot, "Run", request);
       if (!selection) return false;
       const { document, target } = selection;
-      await vscode.tasks.executeTask(cargoTask(document, target));
+      const task = await cargoTask(document, target);
+      await vscode.tasks.executeTask(task);
       last = { uri: document.uri, runnable: runnableId(target) };
       return true;
     } catch (error) {
@@ -47,7 +50,10 @@ export function registerRunning(slot: LanguageClientSlot): vscode.Disposable {
 }
 
 /** Cargo runs the program itself. VS Code owns the terminal and can stop the whole task. */
-function cargoTask(document: vscode.TextDocument, target: CargoRunnable): vscode.Task {
+async function cargoTask(
+  document: vscode.TextDocument,
+  target: CargoRunnable,
+): Promise<vscode.Task> {
   const settings = RunConfig.read(document);
   const { cargoArgs, executableArgs, workspaceRoot } = target.args;
   const args = [...cargoArgs, ...settings.cargoArgs];
@@ -55,7 +61,7 @@ function cargoTask(document: vscode.TextDocument, target: CargoRunnable): vscode
   if (programArgs.length) args.push("--", ...programArgs);
 
   const env = { ...extraEnv(ExtensionConfig.read()), ...settings.env };
-  const cargo = env.CARGO || process.env.CARGO || "cargo";
+  const cargo = await rustTool("cargo", workspaceRoot, mergeEnv(process.env, env));
   const task = new vscode.Task(
     { type: "rust-glancer", target: target.label, workspaceRoot },
     vscode.workspace.getWorkspaceFolder(document.uri) ?? vscode.TaskScope.Workspace,

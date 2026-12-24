@@ -57,7 +57,7 @@ fn eager_startup_and_reindex_have_body_analysis() {
     let (sender, receiver) = mpsc::channel();
     let memory_control: Arc<dyn MemoryControl> = Arc::new(());
     let mut project = ProjectCoordinator::new(sender, memory_control);
-    project
+    let initialized = project
         .initialize(
             fixture.path(""),
             ProjectConfiguration::from(AnalysisConfig {
@@ -67,6 +67,10 @@ fn eager_startup_and_reindex_have_body_analysis() {
         )
         .expect("eager fixture project should initialize");
 
+    assert!(
+        initialized.sysroot_issue.is_none(),
+        "discovery was disabled"
+    );
     assert!(
         matches!(receiver.try_recv(), Err(mpsc::TryRecvError::Empty)),
         "initialization finishes synchronously",

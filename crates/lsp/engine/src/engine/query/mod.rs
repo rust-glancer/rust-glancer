@@ -490,8 +490,8 @@ impl<'a> QueryRunner<'a> {
 
     /// Format the live editor text using the owning package's Rust edition.
     ///
-    /// Formatting does not need semantic materialization. The saved project is consulted only for
-    /// edition metadata, and documents outside known packages use the newest supported edition.
+    /// We only need the workspace root to run rustfmt and the package's edition.
+    /// Documents outside known packages use the newest supported edition.
     pub(super) fn formatting(
         &mut self,
         document: EditorDocumentSnapshot,
@@ -503,7 +503,8 @@ impl<'a> QueryRunner<'a> {
             .rust_edition_for_path(&path)
             .context("resolve formatting edition")?;
         let line_index = LineIndex::new(text);
-        let formatted_text = formatting::rustfmt(text, edition, line_index.line_endings())
+        let root = self.project.saved_project()?.workspace().workspace_root();
+        let formatted_text = formatting::rustfmt(root, text, edition, line_index.line_endings())
             .context("format Rust source")?;
         let edits = formatting_proto::document_edits(text, formatted_text, &line_index)
             .context("build formatting edits")?;

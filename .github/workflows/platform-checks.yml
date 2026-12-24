@@ -48,6 +48,11 @@ jobs:
         run: npm run check:unit
       - name: Run client unit tests
         run: npm run test:unit
+      # The prebuilt server runs Cargo on the test projects, but won't install their toolchain.
+      - name: Install the pinned Rust toolchain and standard library sources
+        run: |
+          rustup toolchain install --no-self-update
+          rustup component add rust-src
       - name: Run client end-to-end tests on Linux
         if: runner.os == 'Linux'
         run: xvfb-run -a npm run test:e2e:prebuilt

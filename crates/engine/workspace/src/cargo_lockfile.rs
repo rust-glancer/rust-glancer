@@ -13,11 +13,10 @@ use std::{
     fs::{self, File},
     io,
     path::{Path, PathBuf},
-    process::Command,
 };
 
 use cargo_metadata::{MetadataCommand, semver::Version};
-use rg_std::cargo::locate_workspace_manifest;
+use rg_toolchain::{RustTool, cargo_home, locate_workspace_manifest};
 use tempfile::TempDir;
 
 pub(crate) const LOCKFILE_NAME: &str = "Cargo.lock";
@@ -36,9 +35,7 @@ impl CargoMetadataLockfile {
         manifest_dir: &Path,
         workspace_root: Option<&Path>,
     ) -> Self {
-        let metadata = command.cargo_command();
-        let cargo = metadata.get_program();
-        let Ok(configured_path) = Self::check_cargo_version(cargo, manifest_dir)
+        let Ok(configured_path) = Self::check_cargo_version(manifest_dir)
             .and_then(|()| Self::configured_path(manifest_dir))
             .inspect_err(Self::log_isolation_error)
         else {
@@ -47,7 +44,7 @@ impl CargoMetadataLockfile {
 
         let source = match &configured_path {
             Some(path) => Ok(path.clone()),
-            None => Self::workspace_lockfile(cargo, manifest_dir, workspace_root),
+            None => Self::workspace_lockfile(manifest_dir, workspace_root),
         };
         let copy = source
             .and_then(|source| Self::copy(&source))
@@ -66,9 +63,9 @@ impl CargoMetadataLockfile {
         tracing::debug!(%error, "could not isolate the lockfile for Cargo metadata");
     }
 
-    fn check_cargo_version(cargo: &OsStr, manifest_dir: &Path) -> io::Result<()> {
-        let output = Command::new(cargo)
-            .current_dir(manifest_dir)
+    fn check_cargo_version(manifest_dir: &Path) -> io::Result<()> {
+        let output = RustTool::Cargo
+            .command(manifest_dir)
             .arg("--version")
             .output()?;
         if !output.status.success() {
@@ -114,14 +111,13 @@ impl CargoMetadataLockfile {
     }
 
     fn workspace_lockfile(
-        cargo: &OsStr,
         manifest_dir: &Path,
         workspace_root: Option<&Path>,
     ) -> io::Result<PathBuf> {
         if let Some(root) = workspace_root {
             return Ok(root.join(LOCKFILE_NAME));
         }
-        let manifest = locate_workspace_manifest(cargo, manifest_dir, Path::new("Cargo.toml"))
+        let manifest = locate_workspace_manifest(manifest_dir, Path::new("Cargo.toml"))
             .map_err(io::Error::other)?;
         Ok(manifest_dir.join(manifest).with_file_name(LOCKFILE_NAME))
     }
@@ -143,16 +139,11 @@ impl CargoMetadataLockfile {
     }
 
     fn config_file_path(current_dir: &Path) -> io::Result<Option<PathBuf>> {
-        let cargo_home = env::var_os("CARGO_HOME")
-            .filter(|path| !path.is_empty())
-            .map(|path| current_dir.join(path))
-            .or_else(|| env::home_dir().map(|home| home.join(".cargo")));
-
         // Cargo gives the closest configuration priority and prefers `config` over `config.toml`.
         for directory in current_dir
             .ancestors()
             .map(|path| path.join(".cargo"))
-            .chain(cargo_home)
+            .chain(cargo_home(current_dir))
         {
             for name in ["config", "config.toml"] {
                 let path = directory.join(name);
