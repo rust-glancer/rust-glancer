@@ -14,14 +14,14 @@ it("uses the launch environment and falls back to the workspace's Cargo home", a
   const binary = windows ? "cargo.exe" : "cargo";
   const proxy = path.join(cwd, "home", "bin", binary);
   const userProxy = path.join(cwd, "user", ".cargo", "bin", binary);
-  const system = path.join(cwd, "tools", binary);
+  const system = path.join(cwd, "Rust tools;stable", binary);
   for (const file of [proxy, userProxy, system]) {
     await mkdir(path.dirname(file), { recursive: true });
     await writeFile(file, "", { mode: 0o755 });
   }
   const inherited = { PATH: "other", CARGO_HOME: "other" };
   const env = mergeEnv(inherited, {
-    [windows ? "Path" : "PATH"]: path.dirname(system),
+    [windows ? "Path" : "PATH"]: windows ? `other;"${path.dirname(system)}"` : path.dirname(system),
     [windows ? "Cargo_Home" : "CARGO_HOME"]: "home",
   });
   const launch = mergeEnv(env, { [windows ? "Cargo" : "CARGO"]: "wrapper" });

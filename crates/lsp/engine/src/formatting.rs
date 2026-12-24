@@ -2,8 +2,8 @@ use std::{io::Write as _, path::Path, process::Stdio};
 
 use anyhow::{Context as _, bail};
 use rg_parse::LineEndings;
-use rg_std::cargo::RustTool;
 use rg_text::RustEdition;
+use rg_toolchain::RustTool;
 
 /// Runs rustfmt as a pure text transformer for LSP formatting.
 pub(crate) fn rustfmt(

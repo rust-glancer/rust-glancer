@@ -31,6 +31,7 @@ members = [
   "crates/lib/report",
   "crates/lib/std",
   "crates/lib/std-derive",
+  "crates/lib/toolchain",
   "crates/lib/wincode-utils",
   "crates/lib/test-fixture",
   "crates/tools/codegen",
@@ -175,6 +176,7 @@ rg_profile = { path = "crates/lib/profile" }
 rg_report = { path = "crates/lib/report" }
 rg_std = { path = "crates/lib/std" }
 rg_std_derive = { path = "crates/lib/std-derive" }
+rg_toolchain = { path = "crates/lib/toolchain" }
 rg_wincode_utils = { path = "crates/lib/wincode-utils" }
 test_fixture = { path = "crates/lib/test-fixture" }
 rg_codegen = { path = "crates/tools/codegen" }

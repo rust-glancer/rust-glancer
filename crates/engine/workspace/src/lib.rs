@@ -17,7 +17,7 @@ pub use self::{
         WorkspaceMetadata,
     },
     rustc::RustcTarget,
-    sysroot::{SysrootCrate, SysrootSources},
+    sysroot::{SysrootCrate, SysrootError, SysrootSources},
     workspace_config::{ProcMacroConfig, ProcMacroDisable},
 };
 

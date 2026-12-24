@@ -1,7 +1,7 @@
-use std::{env, time::Instant};
+use std::time::Instant;
 
 use anyhow::Context as _;
-use rg_std::cargo::{NO_RUSTUP_AUTO_INSTALL_ENV, RustTool};
+use rg_toolchain::RustTool;
 use tokio::process::Command;
 
 use super::{DiagnosticsSnapshot, cargo::CargoDiagnostics};
@@ -29,35 +29,19 @@ impl CargoDiagnosticsCommand {
             "starting cargo diagnostics"
         );
 
-        let extra_env = &self.snapshot.config.extra_env;
-        let cargo = RustTool::Cargo.path_with_env(&self.snapshot.workspace_root, |key| {
-            // Match Command::envs, where Windows treats Path and PATH as the same key.
-            let configured = if cfg!(windows) {
-                extra_env
-                    .iter()
-                    .rev()
-                    .find(|(name, _)| name.eq_ignore_ascii_case(key))
-                    .map(|(_, value)| value)
-            } else {
-                extra_env.get(key)
-            };
-            configured.map(Into::into).or_else(|| env::var_os(key))
-        });
-        let mut command = Command::new(cargo);
+        let cargo = RustTool::Cargo.command_with_env(
+            &self.snapshot.workspace_root,
+            &self.snapshot.config.extra_env,
+        );
         let cargo_arguments = self
             .snapshot
             .config
             .cargo_arguments(&self.snapshot.analysis);
-        command
+        let output = Command::from(cargo)
             .arg(&self.snapshot.config.command)
             .arg("--message-format=json")
-            .current_dir(&self.snapshot.workspace_root)
-            .envs([NO_RUSTUP_AUTO_INSTALL_ENV])
-            .envs(extra_env)
-            .kill_on_drop(true);
-        command.args(cargo_arguments);
-
-        let output = command
+            .args(cargo_arguments)
+            .kill_on_drop(true)
             .output()
             .await
             .with_context(|| format!("while attempting to run {}", source))?;

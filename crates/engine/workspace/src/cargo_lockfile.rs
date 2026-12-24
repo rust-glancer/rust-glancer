@@ -16,7 +16,7 @@ use std::{
 };
 
 use cargo_metadata::{MetadataCommand, semver::Version};
-use rg_std::cargo::{RustTool, cargo_home, locate_workspace_manifest};
+use rg_toolchain::{RustTool, cargo_home, locate_workspace_manifest};
 use tempfile::TempDir;
 
 pub(crate) const LOCKFILE_NAME: &str = "Cargo.lock";
@@ -143,7 +143,7 @@ impl CargoMetadataLockfile {
         for directory in current_dir
             .ancestors()
             .map(|path| path.join(".cargo"))
-            .chain(cargo_home(current_dir, |key| env::var_os(key)))
+            .chain(cargo_home(current_dir))
         {
             for name in ["config", "config.toml"] {
                 let path = directory.join(name);

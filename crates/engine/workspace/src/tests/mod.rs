@@ -1,10 +1,9 @@
 mod utils;
 
-use std::{collections::BTreeSet, env, fs, process::Command};
+use std::{collections::BTreeSet, fs, process::Command};
 
 use expect_test::expect;
 use rg_cfg_eval::CfgOptions;
-use rg_std::cargo::RustTool;
 use test_fixture::{CrateFixture, fixture_crate};
 
 use crate::{
@@ -371,69 +370,6 @@ pub struct TokenStream;
         SysrootSources::from_library_root(complete.path("sysroot/library")).is_some(),
         "all modeled crate roots should form a usable sysroot",
     );
-}
-
-#[test]
-fn workspace_tools_respect_overrides_path_and_relative_cargo_home() {
-    let fixture = CrateFixture::from_files([]);
-    let root = fixture.path("");
-    let executable = |name: &str| {
-        fixture
-            .path(name)
-            .with_extension(env::consts::EXE_EXTENSION)
-    };
-    for name in [
-        "tools/rustc",
-        "custom/wrapper",
-        "user/.cargo/bin/cargo",
-        "home/bin/rustc",
-        "home/bin/cargo",
-        "home/bin/rustup",
-    ] {
-        let path = executable(name);
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(&path, "").unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt as _;
-
-            fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
-        }
-    }
-
-    let cases = [
-        (RustTool::Rustc, Some("RUSTC"), executable("custom/wrapper")),
-        (
-            RustTool::Rustc,
-            None,
-            if cfg!(unix) {
-                "rustc".into()
-            } else {
-                executable("tools/rustc")
-            },
-        ),
-        (RustTool::Cargo, None, executable("home/bin/cargo")),
-        (
-            RustTool::Rustup,
-            Some("RUSTUP"),
-            executable("home/bin/rustup"),
-        ),
-    ];
-    for (tool, configured, expected) in cases {
-        let actual = tool.path_with_env(&root, |key| match key {
-            "PATH" => Some(fixture.path("tools").into_os_string()),
-            "CARGO_HOME" => Some("home".into()),
-            _ if Some(key) == configured => Some(executable("custom/wrapper").into_os_string()),
-            _ => None,
-        });
-        assert_eq!(actual, expected, "{tool:?} with {configured:?}");
-    }
-
-    let home_var = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
-    let cargo = RustTool::Cargo.path_with_env(&root, |key| {
-        (key == home_var).then(|| fixture.path("user").into_os_string())
-    });
-    assert_eq!(cargo, executable("user/.cargo/bin/cargo"));
 }
 
 #[test]

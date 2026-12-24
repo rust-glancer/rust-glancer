@@ -29,8 +29,16 @@ pub type EngineResult<T> = Result<T, EngineError>;
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 pub struct ProjectInitialization {
     pub generation: u64,
-    /// Discovery was requested, but the project had to load without standard library sources.
-    pub missing_rust_src: bool,
+    /// Only present when discovery was requested and the workspace loaded without sources.
+    pub sysroot_issue: Option<SysrootIssue>,
+}
+
+/// The server needs the reason to suggest a remedy. Command output stays in the engine log.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+pub enum SysrootIssue {
+    CompilerQueryFailed,
+    InstallationFailed,
+    MissingSources,
 }
 
 /// Requests and notifications accepted by one analysis engine.

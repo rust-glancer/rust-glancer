@@ -1,7 +1,8 @@
 use std::path::Path;
 
 use rg_cfg_eval::CfgOptions;
-use rg_std::{MemorySize, cargo::RustTool};
+use rg_std::MemorySize;
+use rg_toolchain::RustTool;
 use serde::{Deserialize, Serialize};
 
 use crate::{WorkspaceMetadataError, WorkspaceMetadataResult};

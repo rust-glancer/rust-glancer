@@ -54,7 +54,7 @@ pub(crate) fn analyze(
     // make its coverage counters misleading, so require the complete rust-src component here.
     let (sysroot, sysroot_elapsed) = measure_time(|| {
         SysrootSources::discover(workspace.workspace_root())
-            .context("discover complete sysroot sources (run rustup component add rust-src)")
+            .context("discover standard library sources")
     })?;
     let workspace: WorkspaceMetadata = workspace.with_sysroot_sources(Some(sysroot));
     let memory_control = crate::memory::memory_control();

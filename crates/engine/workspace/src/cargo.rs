@@ -4,10 +4,8 @@ use std::{
 };
 
 use rg_cfg_eval::CfgOptions;
-use rg_std::{
-    MemorySize,
-    cargo::{NO_RUSTUP_AUTO_INSTALL_ENV, RustTool},
-};
+use rg_std::MemorySize;
+use rg_toolchain::{NO_RUSTUP_AUTO_INSTALL_ENV, RustTool};
 use serde::{Deserialize, Serialize};
 
 use crate::{

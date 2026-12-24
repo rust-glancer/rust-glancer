@@ -8,10 +8,8 @@
 use std::path::{Path, PathBuf};
 
 use anyhow::Context as _;
-use rg_std::{
-    NormalizedPathBuf,
-    cargo::{LocateProjectError, locate_workspace_manifest},
-};
+use rg_std::NormalizedPathBuf;
+use rg_toolchain::{LocateProjectError, locate_workspace_manifest};
 
 use super::{
     routing::EngineId,

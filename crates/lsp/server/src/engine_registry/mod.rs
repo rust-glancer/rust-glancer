@@ -14,7 +14,9 @@ use std::{
 };
 
 use anyhow::Context as _;
-use rg_lsp_proto::{CapturedSourceInput, EngineConfig, SavedProjectChanges, is_rust_or_cargo_file};
+use rg_lsp_proto::{
+    CapturedSourceInput, EngineConfig, SavedProjectChanges, SysrootIssue, is_rust_or_cargo_file,
+};
 use rg_std::{NormalizedPathBuf, UniqueVec};
 use tokio::sync::{Mutex, mpsc};
 use tower_lsp_server::{Client as LspClient, gen_lsp_types::MessageType};
@@ -631,9 +633,17 @@ impl EngineRegistry {
             )
             .await?;
 
-        let warning = initialized.missing_rust_src.then_some(
-            "Standard library sources are unavailable. Install rust-src for this workspace's toolchain and restart Rust Glancer.",
-        );
+        let warning = initialized.sysroot_issue.map(|issue| match issue {
+            SysrootIssue::CompilerQueryFailed => {
+                "Could not locate the standard library. Check `rustc --print sysroot` in this workspace and restart Rust Glancer."
+            }
+            SysrootIssue::InstallationFailed => {
+                "Automatic rust-src installation failed. Install rust-src for this workspace's toolchain and restart Rust Glancer."
+            }
+            SysrootIssue::MissingSources => {
+                "rustup reported success, but rust-src is still missing or incomplete. Check that rustup and rustc use the same toolchain and restart Rust Glancer."
+            }
+        });
         tracing::info!(root = %root.display(), "engine initialize RPC completed");
         Ok((EngineEntry { process, warning }, exit_monitor))
     }
