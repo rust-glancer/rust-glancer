@@ -1,5 +1,30 @@
 # Changelog
 
+## [0.6.0](https://github.com/rust-glancer/rust-glancer/compare/v0.5.3...v0.6.0) (2026-12-24)
+
+
+### ⚠ BREAKING CHANGES
+
+* Proc macros ([#338](https://github.com/rust-glancer/rust-glancer/issues/338))
+
+### Features
+
+* Add processing of proc macro dependencies ([#347](https://github.com/rust-glancer/rust-glancer/issues/347)) ([6eeb131](https://github.com/rust-glancer/rust-glancer/commit/6eeb131b9a4be0bde9547871bea1307008b3a26d))
+* Add release for ARM windows ([#341](https://github.com/rust-glancer/rust-glancer/issues/341)) ([9cef84d](https://github.com/rust-glancer/rust-glancer/commit/9cef84da41a82e02ab275efb20c846c4dba7cbca))
+* Auto install rust-src ([#349](https://github.com/rust-glancer/rust-glancer/issues/349)) ([a126e35](https://github.com/rust-glancer/rust-glancer/commit/a126e35fdccc70c7feaed3a5b7226a6c761ce992))
+* Better labels for completions ([#343](https://github.com/rust-glancer/rust-glancer/issues/343)) ([69d3d21](https://github.com/rust-glancer/rust-glancer/commit/69d3d2120ca5a31cf5c040566d20ad9c70c15e68))
+* Make zed extension manage the downloaded version automatically ([#344](https://github.com/rust-glancer/rust-glancer/issues/344)) ([4d99f92](https://github.com/rust-glancer/rust-glancer/commit/4d99f923169654e4751f797b09cecee812537ac7))
+* More better inference ([#346](https://github.com/rust-glancer/rust-glancer/issues/346)) ([44715f1](https://github.com/rust-glancer/rust-glancer/commit/44715f122a4cd63e8fc2418656e27b5bc0de4d13))
+* **nix:** Init flake with package and devshell ([#337](https://github.com/rust-glancer/rust-glancer/issues/337)) ([5389d3e](https://github.com/rust-glancer/rust-glancer/commit/5389d3e9fc79ae98534a34baef5238b4a8be1a0d))
+* Proc macros ([#338](https://github.com/rust-glancer/rust-glancer/issues/338)) ([83b695d](https://github.com/rust-glancer/rust-glancer/commit/83b695da9434d5772217e81a0c01afa74e820460))
+* Runnables ([#342](https://github.com/rust-glancer/rust-glancer/issues/342)) ([93a8cdb](https://github.com/rust-glancer/rust-glancer/commit/93a8cdb089a9e89ec2f14f17db7bf29870cc3f51))
+
+
+### Bug Fixes
+
+* Fix bug in array type inference ([#348](https://github.com/rust-glancer/rust-glancer/issues/348)) ([815235c](https://github.com/rust-glancer/rust-glancer/commit/815235cc485c0d7e47328cd38a160e3ab949026d))
+* Fix cargo locate-workspace on windows ([#340](https://github.com/rust-glancer/rust-glancer/issues/340)) ([42a249e](https://github.com/rust-glancer/rust-glancer/commit/42a249e98b4ef660ec0c73a41ef5520a89c1553d))
+
 ## [0.5.3](https://github.com/rust-glancer/rust-glancer/compare/v0.5.2...v0.5.3) (2026-12-04)
 
 
