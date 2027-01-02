@@ -1,12 +1,27 @@
 name: CodSpeed
 
 on:
-  workflow_call:
+  pull_request:
+  push:
+    branches: [main]
   workflow_dispatch:
 
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
+  changes:
+    uses: ./.github/workflows/select-checks.yml
+
   benchmarks:
     name: Run benchmarks
+    needs: changes
+    if: fromJSON(needs.changes.outputs.checks).benchmarks
     runs-on: ubuntu-24.04
     env:
       RUST_GLANCER_BENCH_TARGETS: small_app

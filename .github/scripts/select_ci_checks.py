@@ -7,8 +7,8 @@ from pathlib import Path
 
 from check_release_versions import version_only
 
-# Use the job IDs from ci.yml. The editor tests, packaging, docs and fixture
-# checks are steps that share a runner with the jobs selected here.
+# CI, macOS and CodSpeed each run the selector and read their own job IDs.
+# The editor tests, packaging, docs and fixture checks share those runners.
 LINUX_EDITOR = {"server", "client", "editor-tests"}
 ALL_EDITORS = LINUX_EDITOR | {"windows", "macos"}
 RUST = LINUX_EDITOR | {"lints", "tests", "performance"}
@@ -153,7 +153,7 @@ def checks_for_event() -> set[str]:
 
 def main() -> None:
     checks = sorted(checks_for_event())
-    print("Selected checks:", ", ".join(checks) or "version check only")
+    print("Selected checks:", ", ".join(checks) or "none")
     with Path(os.environ["GITHUB_OUTPUT"]).open("a") as output:
         print(f"checks={json.dumps(dict.fromkeys(checks, True))}", file=output)
 

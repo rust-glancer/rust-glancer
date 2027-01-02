@@ -1,0 +1,56 @@
+name: Select checks
+
+on:
+  workflow_call:
+    inputs:
+      validate:
+        description: Run the version, selector and documentation checks once in CI.
+        type: boolean
+        default: false
+    outputs:
+      checks:
+        value: ${{ jobs.select.outputs.checks }}
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  select:
+    name: Select checks for ${{ github.workflow }}
+    runs-on: ubuntu-latest
+    outputs:
+      checks: ${{ steps.select.outputs.checks }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          # On PRs the base is the first parent of the merge commit.
+          fetch-depth: ${{ github.event_name == 'push' && '0' || '2' }}
+          persist-credentials: false
+      - name: Check release versions and test check selection
+        if: inputs.validate
+        run: |
+          python3 .github/scripts/check_release_versions.py
+          python3 -m unittest discover -s .github/scripts
+
+      # Look up the calling workflow. If only macOS failed last night, only
+      # macOS should retry the same revision tonight.
+      - name: Find the last successful scheduled revision
+        if: github.event_name == 'schedule'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sha="$(gh run list --workflow "$GITHUB_WORKFLOW" --event schedule --branch main --status success \
+            --limit 1 --json headSha --jq '.[0].headSha // ""')"
+          echo "LAST_SUCCESSFUL_SCHEDULED_SHA=$sha" >> "$GITHUB_ENV"
+      - name: Select checks
+        id: select
+        run: python3 .github/scripts/select_ci_checks.py
+
+      - uses: taiki-e/install-action@25f51f6b1bf4e18876107cece836f4f77ac17c8c # v2.90.7
+        if: inputs.validate && fromJSON(steps.select.outputs.checks).docs
+        with:
+          tool: mdbook@0.5.4
+      - name: Build documentation
+        if: inputs.validate && fromJSON(steps.select.outputs.checks).docs
+        run: mdbook build docs

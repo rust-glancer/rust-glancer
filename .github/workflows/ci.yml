@@ -18,41 +18,13 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  # The selector returns flags named after the jobs and optional steps below.
-  # On PRs, pr-checks verifies that each required job ran when selected.
+  # GitHub waits for the whole workflow to finish before allowing a retry.
+  # macOS and CodSpeed run separately so they can't delay retries or the
+  # performance comment that gets posted when CI finishes.
   changes:
-    runs-on: ubuntu-latest
-    outputs:
-      checks: ${{ steps.select.outputs.checks }}
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-        with:
-          # On PRs the base is the first parent of the merge commit.
-          fetch-depth: ${{ github.event_name == 'push' && '0' || '2' }}
-          persist-credentials: false
-      - name: Check release versions
-        run: python3 .github/scripts/check_release_versions.py
-      # A failed or cancelled night must leave the revision eligible for retry.
-      - name: Find the last successful scheduled revision
-        if: github.event_name == 'schedule'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          sha="$(gh run list --workflow ci.yml --event schedule --branch main --status success \
-            --limit 1 --json headSha --jq '.[0].headSha // ""')"
-          echo "LAST_SUCCESSFUL_SCHEDULED_SHA=$sha" >> "$GITHUB_ENV"
-      - name: Select checks
-        id: select
-        run: python3 .github/scripts/select_ci_checks.py
-      - name: Test check selection
-        run: python3 -m unittest discover -s .github/scripts
-      - uses: taiki-e/install-action@25f51f6b1bf4e18876107cece836f4f77ac17c8c # v2.90.7
-        if: fromJSON(steps.select.outputs.checks).docs
-        with:
-          tool: mdbook@0.5.4
-      - name: Build documentation
-        if: fromJSON(steps.select.outputs.checks).docs
-        run: mdbook build docs
+    uses: ./.github/workflows/select-checks.yml
+    with:
+      validate: true
 
   lints:
     needs: changes
@@ -173,15 +145,6 @@ jobs:
               if result != expected:
                   raise SystemExit(f"{name} was {result}, expected {expected}")
 
-  # Keep Mac failures visible without making the merge depend on runner availability.
-  macos:
-    needs: changes
-    if: fromJSON(needs.changes.outputs.checks).macos
-    uses: ./.github/workflows/platform-checks.yml
-    with:
-      os: macos-26
-      package: ${{ fromJSON(needs.changes.outputs.checks).package || false }}
-
   performance:
     needs: [changes, server]
     if: fromJSON(needs.changes.outputs.checks).performance
@@ -194,14 +157,6 @@ jobs:
     needs: changes
     if: fromJSON(needs.changes.outputs.checks).baseline
     uses: ./.github/workflows/performance.yml
-
-  benchmarks:
-    needs: changes
-    if: fromJSON(needs.changes.outputs.checks).benchmarks
-    permissions:
-      contents: read
-      id-token: write
-    uses: ./.github/workflows/codspeed.yml
 
   # Newly published advisories should be visible without blocking unrelated PRs.
   cargo-deny:
