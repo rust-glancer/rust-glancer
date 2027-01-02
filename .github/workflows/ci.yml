@@ -88,6 +88,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: ./.github/actions/cargo-cache
+        with:
+          scope: server-${{ hashFiles('.github/actions/build-server/action.yml') }}
       - uses: ./.github/actions/build-server
       - name: Preserve executable permissions
         run: tar -cf rust-glancer.tar -C target/release rust-glancer

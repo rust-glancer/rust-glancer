@@ -24,6 +24,10 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/download-server
         if: inputs.prebuilt
+      - uses: ./.github/actions/cargo-cache
+        if: '!inputs.prebuilt'
+        with:
+          scope: server-${{ hashFiles('.github/actions/build-server/action.yml') }}
       - uses: ./.github/actions/build-server
         if: '!inputs.prebuilt'
 
