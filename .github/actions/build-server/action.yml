@@ -1,0 +1,15 @@
+name: Build native server
+description: Build the host binary where the editor and comparison tools expect it.
+
+runs:
+  using: composite
+  steps:
+    - uses: ./.github/actions/cargo-cache
+      if: runner.os != 'macOS'
+      with:
+        scope: server-${{ hashFiles('.github/actions/build-server/action.yml') }}
+    - name: Build rust-glancer
+      shell: bash
+      env:
+        CARGO_INCREMENTAL: "0"
+      run: cargo build --release --locked -p rust-glancer

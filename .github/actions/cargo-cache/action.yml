@@ -1,69 +1,55 @@
 name: Cargo cache
-description: Restore Cargo artifacts and refresh shared caches from main.
+description: Share Cargo dependencies from main without saving a new archive for every commit.
 
 inputs:
   scope:
-    description: Stable cache scope, usually the workflow job or build mode.
-    required: true
-  target-dir:
-    description: Cargo target directory to cache.
-    required: true
-  dependency-key:
-    description: Hash or version string that changes when Rust dependencies/toolchain change.
+    description: Build mode and any tool versions specific to this job.
     required: true
   extra-paths:
-    description: Additional build artifacts to cache alongside Cargo outputs.
+    description: Additional build tools to keep with this job's dependencies.
     required: false
     default: ''
 
 runs:
   using: composite
   steps:
-    # Cache compilation directories explicitly. Archiving the whole target
-    # directory would include incremental state even with glob exclusions,
-    # because the cache action's tar command recurses into matched directories.
-    # Cargo unpacks registry sources from the cached archives when needed.
-    #
-    # PR caches are only reusable by the same PR. Let main populate the caches
-    # every branch can restore, so abandoned PR snapshots do not evict them.
-    - name: Cache Cargo artifacts
-      if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    # Cargo 1.100 keeps each package's outputs, including test executables,
+    # under build/<package>. Match the package directories individually.
+    # Matching their parent would make tar include the workspace crates too.
+    - id: cache
+      shell: bash
+      env:
+        SCOPE: ${{ inputs.scope }}
+        DEPS: ${{ hashFiles('Cargo.lock', 'Cargo.toml', 'crates/**/Cargo.toml', 'editors/zed/Cargo.toml', 'rust-toolchain.toml', '.cargo/config.toml') }}
+        CACHE_PATHS: |
+          ~/.cargo/registry/index
+          ~/.cargo/registry/cache
+          ~/.cargo/git/db
+          ~/.cargo/git/checkouts
+          target/**/build/*
+          !target/**/build/rg_*
+          !target/**/build/rust-glancer*
+          !target/**/build/test_fixture
+          ${{ inputs.extra-paths }}
+      run: |
+        {
+          echo "key=cargo-v3-$RUNNER_OS-$RUNNER_ARCH-$SCOPE-$DEPS"
+          echo 'paths<<EOF'
+          echo "$CACHE_PATHS"
+          echo 'EOF'
+        } >> "$GITHUB_OUTPUT"
+
+    # A new dependency key starts clean. Restoring a previous target directory
+    # on a miss would keep carrying unused build products into each new archive.
+    - name: Cache Cargo dependencies on main
+      if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'schedule')
       uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
       with:
-        path: |
-          ~/.cargo/registry/index
-          ~/.cargo/registry/cache
-          ~/.cargo/git/db
-          ~/.cargo/git/checkouts
-          ${{ inputs.target-dir }}/**/.fingerprint
-          ${{ inputs.target-dir }}/**/build
-          ${{ inputs.target-dir }}/**/deps
-          ${{ inputs.target-dir }}/**/examples
-          ${{ inputs.target-dir }}/.rustc_info.json
-          ${{ inputs.extra-paths }}
-        key: cargo-v2-${{ runner.os }}-${{ runner.arch }}-${{ inputs.scope }}-${{ inputs.dependency-key }}-${{ github.sha }}
-        restore-keys: |
-          cargo-v2-${{ runner.os }}-${{ runner.arch }}-${{ inputs.scope }}-${{ inputs.dependency-key }}-
-          cargo-v2-${{ runner.os }}-${{ runner.arch }}-${{ inputs.scope }}-
-
-    # The restore-only action has no post-job save. Keep its paths identical to
-    # the main-branch action: paths are part of the cache's version identifier.
-    - name: Restore Cargo artifacts
-      if: github.event_name != 'push' || github.ref != 'refs/heads/main'
+        path: ${{ steps.cache.outputs.paths }}
+        key: ${{ steps.cache.outputs.key }}
+    - name: Restore Cargo dependencies
+      if: github.ref != 'refs/heads/main' || (github.event_name != 'push' && github.event_name != 'schedule')
       uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
       with:
-        path: |
-          ~/.cargo/registry/index
-          ~/.cargo/registry/cache
-          ~/.cargo/git/db
-          ~/.cargo/git/checkouts
-          ${{ inputs.target-dir }}/**/.fingerprint
-          ${{ inputs.target-dir }}/**/build
-          ${{ inputs.target-dir }}/**/deps
-          ${{ inputs.target-dir }}/**/examples
-          ${{ inputs.target-dir }}/.rustc_info.json
-          ${{ inputs.extra-paths }}
-        key: cargo-v2-${{ runner.os }}-${{ runner.arch }}-${{ inputs.scope }}-${{ inputs.dependency-key }}-${{ github.sha }}
-        restore-keys: |
-          cargo-v2-${{ runner.os }}-${{ runner.arch }}-${{ inputs.scope }}-${{ inputs.dependency-key }}-
-          cargo-v2-${{ runner.os }}-${{ runner.arch }}-${{ inputs.scope }}-
+        path: ${{ steps.cache.outputs.paths }}
+        key: ${{ steps.cache.outputs.key }}

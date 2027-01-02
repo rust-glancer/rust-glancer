@@ -1,0 +1,22 @@
+name: Cargo deny
+
+on:
+  workflow_call:
+  # New advisories can appear on an unchanged revision. Keep this daily check
+  # independent so a failure doesn't cause CI to repeat the platform tests.
+  schedule:
+    - cron: '23 3 * * *'
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: taiki-e/install-action@16b05812d776ae1dfaabc8277e421fb6d2506419 # v2.82.7
+        with:
+          tool: cargo-deny@0.19.4
+      - name: Run cargo deny
+        run: cargo deny check

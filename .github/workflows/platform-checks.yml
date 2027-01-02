@@ -4,130 +4,98 @@ on:
   workflow_call:
     inputs:
       os:
-        description: Runner platform for the server and its consumers.
         required: true
         type: string
+      editor-tests:
+        description: Run editor tests unless this is a verified version bump.
+        type: boolean
+        default: true
+      package:
+        description: Check native packages when their inputs change.
+        required: true
+        type: boolean
 
 permissions:
   contents: read
 
 jobs:
-  build-server:
-    uses: ./.github/workflows/build-server.yml
-    with:
-      os: ${{ inputs.os }}
-
   client:
-    name: client
-    needs: build-server
     runs-on: ${{ inputs.os }}
-    defaults:
-      run:
-        working-directory: editors/code
+    timeout-minutes: 60
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-      - uses: ./.github/actions/download-server
+      - id: checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
-          name: rust-glancer-${{ inputs.os }}
+          persist-credentials: false
+      # Only Linux has a second consumer for this binary.
+      - uses: ./.github/actions/download-server
+        if: runner.os == 'Linux'
+      - id: server
+        uses: ./.github/actions/build-server
+        if: runner.os != 'Linux'
+
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: 24.18.0
           cache: npm
           cache-dependency-path: editors/code/package-lock.json
       - name: Install client dependencies
+        working-directory: editors/code
         run: npm ci
-      - name: Check client formatting
-        run: npm run fmt:check
-      - name: Lint client
-        run: npm run lint
-      - name: Check client
-        run: npm run check
-      - name: Check client tests
-        run: npm run check:test
-      - name: Check client unit tests
-        run: npm run check:unit
+      - name: Check client formatting and lint
+        if: inputs.editor-tests && runner.os == 'Linux'
+        working-directory: editors/code
+        run: |
+          npm run fmt:check
+          npm run lint
+      # The test scripts type-check the extension and each test suite while compiling.
       - name: Run client unit tests
+        if: inputs.editor-tests
+        working-directory: editors/code
         run: npm run test:unit
-      # The prebuilt server runs Cargo on the test projects, but won't install their toolchain.
-      - name: Install the pinned Rust toolchain and standard library sources
+      - name: Install pinned toolchain and standard library sources for test projects
+        if: inputs.editor-tests
         run: |
           rustup toolchain install --no-self-update
           rustup component add rust-src
-      - name: Run client end-to-end tests on Linux
-        if: runner.os == 'Linux'
-        run: xvfb-run -a npm run test:e2e:prebuilt
-      - name: Run client end-to-end tests natively
-        if: runner.os != 'Linux'
-        run: npm run test:e2e:prebuilt
-
-  build-editor-packages:
-    name: build-editor-packages
-    needs: build-server
-    runs-on: ${{ inputs.os }}
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-        with:
-          persist-credentials: false
-      - uses: ./.github/actions/download-server
-        with:
-          name: rust-glancer-${{ inputs.os }}
-          path: target/${{ needs.build-server.outputs.target }}/release
-      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
-        with:
-          node-version: 24.18.0
-          cache: npm
-          cache-dependency-path: editors/code/package-lock.json
-      - name: Install client dependencies
-        run: npm ci
+      - name: Run client end-to-end tests
+        if: inputs.editor-tests
         working-directory: editors/code
-      - name: Package VSIX
-        run: npm run package:vsix -- --skip-build
-        working-directory: editors/code
-      - name: Verify packaged VSIX
-        run: >-
-          node -e "if (!require('node:fs').readdirSync('../../dist').some((name) => name.endsWith('.vsix')))
-          throw new Error('Expected a host-native VSIX to be created')"
-        working-directory: editors/code
-      - name: Package standalone language server
-        env:
-          RUST_TARGET: ${{ needs.build-server.outputs.target }}
         shell: bash
         run: |
-          python=python3
-          if [ "$RUNNER_OS" = Windows ]; then
-            python=python
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            xvfb-run -a npm run test:e2e:prebuilt
+          else
+            npm run test:e2e:prebuilt
           fi
-          "$python" .github/scripts/package_server_archive.py --target "$RUST_TARGET"
-          test -f "dist/rust-glancer-$RUST_TARGET.tar.gz"
 
-  compare-lsp-windows:
-    name: compare-lsp (windows)
-    if: inputs.os == 'windows-latest'
-    needs: build-server
-    runs-on: ${{ inputs.os }}
-    timeout-minutes: 45
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-      - uses: ./.github/actions/download-server
-        with:
-          name: rust-glancer-${{ inputs.os }}
-      - name: Fetch rust-analyzer fixture
+      - name: Check native server, VSIX and standalone archive
+        if: inputs.package
         shell: bash
-        run: ./test_targets/bench_fixtures/fetch-rust-analyzer.sh
-      - name: Install rust-analyzer and standard-library sources
-        run: rustup component add rust-analyzer rust-src
-      - name: Run LSP comparison
-        shell: pwsh
+        run: ./.github/scripts/check-packages.sh
+
+      # Keep editor failures visible, but still run the independent checks on
+      # this machine. Only the Windows comparison needs a prebuilt server.
+      - id: nextest
+        uses: taiki-e/install-action@16b05812d776ae1dfaabc8277e421fb6d2506419 # v2.82.7
+        if: >-
+          runner.os == 'macOS' && !cancelled() && steps.checkout.outcome == 'success' &&
+          (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+        with:
+          tool: cargo-nextest@0.9.132
+      - name: Run macOS workspace tests
+        if: ${{ !cancelled() && steps.nextest.outcome == 'success' }}
+        env:
+          CARGO_INCREMENTAL: "0"
+        run: cargo nextest run --workspace --locked
+
+      - name: Compare LSP results on Windows
+        if: >-
+          runner.os == 'Windows' && !cancelled() && steps.server.outcome == 'success' &&
+          (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+        shell: bash
         run: |
-          New-Item -ItemType Directory -Force .ci/lsp | Out-Null
-          $env:RUST_GLANCER_COMPARE_LSP_RUST_ANALYZER = rustup which rust-analyzer
-          & ./target/release/rust-glancer.exe compare-lsp rust_analyzer `
-            --path test_targets/bench_fixtures/rust-analyzer `
-            --format json > .ci/lsp/result.json
-          if ($LASTEXITCODE -ne 0) {
-            exit $LASTEXITCODE
-          }
-      - name: Check LSP comparison liveness
-        run: >-
-          python .github/scripts/check_lsp_compatibility_liveness.py
-          --report .ci/lsp/result.json
+          rustup component add rust-analyzer rust-src
+          ./test_targets/bench_fixtures/fetch-rust-analyzer.sh
+          python .github/scripts/check_lsp_compatibility_liveness.py \
+            --fixture rust_analyzer --report .ci/lsp/result.json

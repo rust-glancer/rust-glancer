@@ -2,7 +2,7 @@ name: Performance comment
 
 on:
   workflow_run:
-    workflows: [Performance]
+    workflows: [CI]
     types: [completed]
 
 permissions:
@@ -17,8 +17,10 @@ jobs:
   performance-comment:
     if: >-
       github.event.workflow_run.event == 'pull_request' &&
-      github.event.workflow_run.conclusion == 'success'
+      contains(fromJSON('["success","failure"]'), github.event.workflow_run.conclusion)
     runs-on: ubuntu-latest
+    env:
+      REPORT: performance-report-${{ github.event.workflow_run.run_attempt }}
     steps:
       # Fork runs can have an empty pull_requests list. Find the open PR through
       # GitHub instead of trusting a PR number supplied in the report artifact.
@@ -27,10 +29,20 @@ jobs:
         id: pull-request
         env:
           GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
           HEAD_REPOSITORY: ${{ github.event.workflow_run.head_repository.full_name }}
           HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
           HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
         run: |
+          # CI may skip performance or fail an unrelated check. Only a finished,
+          # validated performance job uploads this artifact.
+          reports="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/artifacts?name=$REPORT" \
+            --jq '[.artifacts[] | select(.name == env.REPORT and (.expired | not))] | length')"
+          if [[ "$reports" != 1 ]]; then
+            echo "::notice::No performance report for this run."
+            exit 0
+          fi
+
           pr_number="$(
             gh api --method GET "repos/${GITHUB_REPOSITORY}/pulls" \
               -f state=open \
@@ -56,7 +68,7 @@ jobs:
         if: steps.pull-request.outputs.number != ''
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
-          name: performance-report
+          name: ${{ env.REPORT }}
           path: ${{ runner.temp }}/performance-report
           run-id: ${{ github.event.workflow_run.id }}
           github-token: ${{ github.token }}

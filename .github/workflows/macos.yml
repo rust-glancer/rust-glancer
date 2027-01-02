@@ -1,0 +1,27 @@
+name: macOS
+
+on:
+  pull_request:
+  schedule:
+    - cron: '23 3 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  changes:
+    uses: ./.github/workflows/select-checks.yml
+
+  macos:
+    needs: changes
+    if: fromJSON(needs.changes.outputs.checks).macos
+    uses: ./.github/workflows/platform-checks.yml
+    with:
+      os: macos-26
+      package: ${{ fromJSON(needs.changes.outputs.checks).package || false }}
