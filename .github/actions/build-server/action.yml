@@ -1,13 +1,11 @@
 name: Build native server
 description: Build the host binary where the editor and comparison tools expect it.
 
+# Call cargo-cache directly from the workflow. When nested here, it loses
+# its cache paths during post-job cleanup (actions/runner#2009).
 runs:
   using: composite
   steps:
-    - uses: ./.github/actions/cargo-cache
-      if: runner.os != 'macOS'
-      with:
-        scope: server-${{ hashFiles('.github/actions/build-server/action.yml') }}
     - name: Build rust-glancer
       shell: bash
       env:

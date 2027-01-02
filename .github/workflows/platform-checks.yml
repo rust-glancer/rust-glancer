@@ -30,6 +30,10 @@ jobs:
       # Only Linux has a second consumer for this binary.
       - uses: ./.github/actions/download-server
         if: runner.os == 'Linux'
+      - uses: ./.github/actions/cargo-cache
+        if: runner.os == 'Windows'
+        with:
+          scope: server-${{ hashFiles('.github/actions/build-server/action.yml') }}
       - id: server
         uses: ./.github/actions/build-server
         if: runner.os != 'Linux'
