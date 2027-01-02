@@ -1,17 +1,8 @@
 name: CodSpeed
 
 on:
-  push:
-    branches:
-      - main
-  pull_request:
+  workflow_call:
   workflow_dispatch:
-
-# Superseded PR commits no longer need runners. Keep every main-branch run so
-# cache refreshes and performance baselines can finish independently.
-concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   benchmarks:
@@ -29,9 +20,7 @@ jobs:
 
       - uses: ./.github/actions/cargo-cache
         with:
-          scope: codspeed
-          target-dir: target
-          dependency-key: ${{ hashFiles('Cargo.lock', 'Cargo.toml', 'crates/**/Cargo.toml', 'rust-toolchain.toml') }}
+          scope: codspeed-${{ hashFiles('.github/workflows/codspeed.yml') }}
 
       - name: Install cargo-codspeed
         uses: taiki-e/install-action@16b05812d776ae1dfaabc8277e421fb6d2506419 # v2.82.7
@@ -39,41 +28,10 @@ jobs:
           tool: cargo-codspeed@4.6.0
 
       - name: Build benchmark targets
-        run: cargo codspeed build -p rg_project --bench analysis_pipeline
+        run: cargo codspeed build --locked --bench analysis_pipeline --bench query_latency
 
       - name: Run benchmarks
         uses: CodSpeedHQ/action@f22792bfac16f3e14eb9fbea76f4a48e9cc22b93 # v4
         with:
           mode: simulation
-          run: cargo codspeed run -p rg_project --bench analysis_pipeline
-
-  query-benchmarks:
-    name: Query benchmarks
-    runs-on: ubuntu-24.04
-
-    permissions:
-      contents: read
-      id-token: write
-
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-
-      - uses: ./.github/actions/cargo-cache
-        with:
-          scope: codspeed-query
-          target-dir: target
-          dependency-key: ${{ hashFiles('Cargo.lock', 'Cargo.toml', 'crates/**/Cargo.toml', 'rust-toolchain.toml') }}
-
-      - name: Install cargo-codspeed
-        uses: taiki-e/install-action@16b05812d776ae1dfaabc8277e421fb6d2506419 # v2.82.7
-        with:
-          tool: cargo-codspeed@4.6.0
-
-      - name: Build query benchmark
-        run: cargo codspeed build -p rg_lsp_engine --bench query_latency
-
-      - name: Run query benchmark
-        uses: CodSpeedHQ/action@f22792bfac16f3e14eb9fbea76f4a48e9cc22b93 # v4
-        with:
-          mode: simulation
-          run: cargo codspeed run -p rg_lsp_engine --bench query_latency
+          run: cargo codspeed run --bench analysis_pipeline --bench query_latency

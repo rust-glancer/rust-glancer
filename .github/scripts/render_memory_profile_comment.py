@@ -20,12 +20,10 @@ class MemoryProfileReport:
 
 def main() -> None:
     args = parse_args()
-    current = normalize_report(read_json(args.current))
-    base = normalize_optional_report(read_optional_json(args.base))
     title = args.section_title
     if title is None and not args.body_only:
         title = "Rust Glancer Memory Profile"
-    markdown = render_comment(current, base, title)
+    markdown = render_files(args.current, args.base, title)
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(markdown, encoding="utf-8")
 
@@ -45,18 +43,12 @@ def read_json(path: Path) -> dict[str, Any]:
         return json.load(file)
 
 
-def read_optional_json(path: Optional[Path]) -> Optional[dict[str, Any]]:
-    if path is None or not path.exists():
-        return None
-    return read_json(path)
-
-
-def normalize_optional_report(
-    report: Optional[dict[str, Any]],
-) -> Optional[MemoryProfileReport]:
-    if report is None:
-        return None
-    return normalize_report(report)
+def render_files(
+    current: Path, base: Optional[Path], title: Optional[str] = None
+) -> str:
+    report = normalize_report(read_json(current))
+    baseline = normalize_report(read_json(base)) if base and base.exists() else None
+    return render_comment(report, baseline, title)
 
 
 def normalize_report(report: dict[str, Any]) -> MemoryProfileReport:

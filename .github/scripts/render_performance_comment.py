@@ -1,54 +1,44 @@
 #!/usr/bin/env python3
-"""Combine CI performance report sections into one compact pull-request comment."""
+"""Render the three measurements from one CI run as a single PR comment."""
 
 import argparse
 from pathlib import Path
 
+import render_lsp_compatibility_comment as lsp
+import render_memory_profile_comment as memory
+
 
 def main() -> None:
-    args = parse_args()
-    markdown = "\n\n".join(
-        [
-            render_section(args.memory, "Memory usage analysis"),
-            render_section(args.lsp, "LSP compatibility"),
-            "",
-        ]
-    )
-    args.output.parent.mkdir(parents=True, exist_ok=True)
-    args.output.write_text(markdown, encoding="utf-8")
-
-
-def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--memory", type=Path, required=True)
-    parser.add_argument("--lsp", type=Path, required=True)
-    parser.add_argument("--output", type=Path, required=True)
-    return parser.parse_args()
-
-
-def render_section(path: Path, fallback_title: str) -> str:
-    title, body = read_section(path, fallback_title)
-    return "\n".join(
-        [
-            f"## {title}",
-            "",
-            "<details>",
-            "<summary>Click to see</summary>",
-            "",
-            body,
-            "",
-            "</details>",
-        ]
+    parser.add_argument(
+        "directory", type=Path, help="Contains current/ and optionally base/"
     )
+    directory = parser.parse_args().directory
+    current = directory / "current"
+    base = directory / "base"
+
+    profile = memory.render_files(current / "memory.json", base / "memory.json")
+    clean = lsp.render_files(current / "clean.json", base / "clean.json")
+    dirty = lsp.render_files(
+        current / "dirty.json", base / "dirty.json", "Dirty-buffer LSP compatibility"
+    )
+    markdown = section("Memory usage analysis", profile) + section(
+        "LSP compatibility", clean + "\n" + dirty
+    )
+    (directory / "comment.md").write_text(markdown, encoding="utf-8")
 
 
-def read_section(path: Path, fallback_title: str) -> tuple[str, str]:
-    lines = path.read_text(encoding="utf-8").strip().splitlines()
-    if lines and lines[0].startswith("## "):
-        title = lines[0].removeprefix("## ").strip()
-        body = "\n".join(lines[1:]).strip()
-        return title, body
-    return fallback_title, "\n".join(lines).strip()
+def section(title: str, body: str) -> str:
+    return f"""## {title}
+
+<details>
+<summary>Click to see</summary>
+
+{body.strip()}
+
+</details>
+
+"""
 
 
 if __name__ == "__main__":

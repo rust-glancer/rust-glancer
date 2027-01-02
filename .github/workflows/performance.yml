@@ -1,234 +1,88 @@
 name: Performance
 
 on:
-  pull_request:
-    paths:
-      - "Cargo.lock"
-      - "Cargo.toml"
-      - "crates/**"
-      - "rust-toolchain.toml"
-      - ".github/scripts/check_lsp_compatibility_liveness.py"
-      - ".github/scripts/render_lsp_compatibility_comment.py"
-      - ".github/scripts/render_memory_profile_comment.py"
-      - ".github/scripts/render_performance_comment.py"
-      - ".github/actions/cargo-cache/**"
-      - ".github/actions/download-performance-baseline/**"
-      - ".github/actions/download-server/**"
-      - ".github/workflows/build-server.yml"
-      - ".github/workflows/performance-comment.yml"
-      - ".github/workflows/performance.yml"
-      - "test_targets/bench_fixtures/fetch-rust-analyzer.sh"
-  push:
-    branches:
-      - main
-    paths:
-      - "Cargo.lock"
-      - "Cargo.toml"
-      - "crates/**"
-      - "rust-toolchain.toml"
-      - ".github/scripts/check_lsp_compatibility_liveness.py"
-      - ".github/scripts/render_lsp_compatibility_comment.py"
-      - ".github/scripts/render_memory_profile_comment.py"
-      - ".github/scripts/render_performance_comment.py"
-      - ".github/actions/cargo-cache/**"
-      - ".github/actions/download-performance-baseline/**"
-      - ".github/actions/download-server/**"
-      - ".github/workflows/build-server.yml"
-      - ".github/workflows/performance-comment.yml"
-      - ".github/workflows/performance.yml"
-      - "test_targets/bench_fixtures/fetch-rust-analyzer.sh"
+  workflow_call:
+    inputs:
+      prebuilt:
+        description: Use the Linux server from the calling CI run.
+        type: boolean
+        default: false
   workflow_dispatch:
 
 permissions:
   actions: read
   contents: read
 
-# Superseded PR commits no longer need runners. Keep every main-branch run so
-# cache refreshes and performance baselines can finish independently.
-concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
-
 jobs:
-  build-server:
-    uses: ./.github/workflows/build-server.yml
-    with:
-      os: ubuntu-latest
-
-  memory-profile:
-    name: memory-profile
-    needs: build-server
+  report:
     runs-on: ubuntu-latest
+    env:
+      BASELINE: performance-baseline
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-
+        with:
+          persist-credentials: false
       - uses: ./.github/actions/download-server
-        with:
-          name: rust-glancer-ubuntu-latest
+        if: inputs.prebuilt
+      - uses: ./.github/actions/build-server
+        if: '!inputs.prebuilt'
 
-      - name: Install rust-src
-        run: rustup component add rust-src
-
-      - name: Download base memory profile
+      - name: Find a baseline on main
+        id: baseline
         if: github.event_name == 'pull_request'
-        uses: ./.github/actions/download-performance-baseline
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: ./.github/scripts/find-performance-baseline.sh "$BASE_SHA" "$BASELINE" >> "$GITHUB_OUTPUT"
+      - name: Download base measurements
+        if: steps.baseline.outputs.run-id != ''
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
-          artifact-name: memory-profile-baseline
-          base-sha: ${{ github.event.pull_request.base.sha }}
-          path: .ci/memory/base
+          name: ${{ env.BASELINE }}
+          run-id: ${{ steps.baseline.outputs.run-id }}
           github-token: ${{ github.token }}
+          path: .ci/performance/base
 
+      - name: Install rust-analyzer and standard library sources
+        run: rustup component add rust-analyzer rust-src
       - name: Fetch rust-analyzer fixture
         run: ./test_targets/bench_fixtures/fetch-rust-analyzer.sh
 
+      # Measure memory before either language server has indexed the fixture.
       - name: Run memory profile
         run: |
-          mkdir -p .ci/memory/current
+          mkdir -p .ci/performance/current
           target/release/rust-glancer analyze test_targets/bench_fixtures/rust-analyzer \
-            --memory \
-            --format json > .ci/memory/current/result.json
-
-      - name: Render memory profile section
-        run: |
-          python3 .github/scripts/render_memory_profile_comment.py \
-            --current .ci/memory/current/result.json \
-            --base .ci/memory/base/result.json \
-            --output .ci/memory/comment.md \
-            --section-title "Memory usage analysis"
-          cat .ci/memory/comment.md >> "$GITHUB_STEP_SUMMARY"
-
-      - name: Upload memory profile section
-        if: github.event_name == 'pull_request'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: memory-profile-comment
-          path: .ci/memory/comment.md
-
-      - name: Upload main-branch memory profile baseline
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: memory-profile-baseline
-          path: .ci/memory/current/result.json
-          if-no-files-found: error
-          retention-days: 30
-
-  lsp-compatibility:
-    name: lsp-compatibility
-    needs: build-server
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-
-      - uses: ./.github/actions/download-server
-        with:
-          name: rust-glancer-ubuntu-latest
-
-      - name: Download base LSP compatibility
-        if: github.event_name == 'pull_request'
-        uses: ./.github/actions/download-performance-baseline
-        with:
-          artifact-name: lsp-compatibility-baseline
-          base-sha: ${{ github.event.pull_request.base.sha }}
-          path: .ci/lsp/base
-          github-token: ${{ github.token }}
-
-      - name: Fetch rust-analyzer fixture
-        run: ./test_targets/bench_fixtures/fetch-rust-analyzer.sh
-
-      # Both servers need the standard-library sources before either indexes the fixture.
-      # Otherwise rust-analyzer can install rust-src after Rust Glancer has already started.
-      - name: Install rust-analyzer and standard-library sources
-        run: rustup component add rust-analyzer rust-src
-
-      - name: Run LSP compatibility
-        run: |
-          mkdir -p .ci/lsp/current
-          RUST_GLANCER_COMPARE_LSP_RUST_ANALYZER="$(rustup which rust-analyzer)" \
-            target/release/rust-glancer compare-lsp rust_analyzer \
-              --path test_targets/bench_fixtures/rust-analyzer \
-              --format json > .ci/lsp/current/result.json
-          RUST_GLANCER_COMPARE_LSP_RUST_ANALYZER="$(rustup which rust-analyzer)" \
-            target/release/rust-glancer compare-lsp rust_analyzer_dirty \
-              --path test_targets/bench_fixtures/rust-analyzer \
-              --format json > .ci/lsp/current/dirty.json
-
-      - name: Render LSP compatibility section
-        run: |
-          python3 .github/scripts/render_lsp_compatibility_comment.py \
-            --current .ci/lsp/current/result.json \
-            --base .ci/lsp/base/result.json \
-            --output .ci/lsp/clean-comment.md \
-            --section-title "LSP compatibility"
-          python3 .github/scripts/render_lsp_compatibility_comment.py \
-            --current .ci/lsp/current/dirty.json \
-            --base .ci/lsp/base/dirty.json \
-            --output .ci/lsp/dirty-comment.md \
-            --section-title "Dirty-buffer LSP compatibility"
-          cat .ci/lsp/clean-comment.md > .ci/lsp/comment.md
-          printf '\n' >> .ci/lsp/comment.md
-          cat .ci/lsp/dirty-comment.md >> .ci/lsp/comment.md
-          cat .ci/lsp/comment.md >> "$GITHUB_STEP_SUMMARY"
-
-      - name: Upload LSP compatibility section
-        if: github.event_name == 'pull_request'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: lsp-compatibility-comment
-          path: .ci/lsp/comment.md
-
-      - name: Check LSP compatibility liveness
-        run: |
-          python3 .github/scripts/check_lsp_compatibility_liveness.py \
-            --report .ci/lsp/current/result.json
-          python3 .github/scripts/check_lsp_compatibility_liveness.py \
-            --report .ci/lsp/current/dirty.json
-
-      - name: Upload main-branch LSP compatibility baseline
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: lsp-compatibility-baseline
-          path: |
-            .ci/lsp/current/result.json
-            .ci/lsp/current/dirty.json
-          if-no-files-found: error
-          retention-days: 30
-
-  performance-report:
-    name: performance-report
-    if: github.event_name == 'pull_request'
-    needs:
-      - memory-profile
-      - lsp-compatibility
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-
-      - name: Download memory profile section
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
-        with:
-          name: memory-profile-comment
-          path: .ci/performance/memory
-
-      - name: Download LSP compatibility section
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
-        with:
-          name: lsp-compatibility-comment
-          path: .ci/performance/lsp
-
+            --memory --format json > .ci/performance/current/memory.json
+      - name: Compare LSP results
+        run: >-
+          python3 .github/scripts/check_lsp_compatibility_liveness.py
+          --fixture rust_analyzer --report .ci/performance/current/clean.json
+      - name: Compare LSP results with unsaved changes
+        run: >-
+          python3 .github/scripts/check_lsp_compatibility_liveness.py
+          --fixture rust_analyzer_dirty --report .ci/performance/current/dirty.json
       - name: Render performance comment
         run: |
-          python3 .github/scripts/render_performance_comment.py \
-            --memory .ci/performance/memory/comment.md \
-            --lsp .ci/performance/lsp/comment.md \
-            --output .ci/performance/comment.md
-          tee -a "$GITHUB_STEP_SUMMARY" < .ci/performance/comment.md
+          python3 .github/scripts/render_performance_comment.py .ci/performance
+          cat .ci/performance/comment.md >> "$GITHUB_STEP_SUMMARY"
 
-      # Publishing runs separately so fork code never receives a write token.
-      - name: Upload performance report
+      - name: Upload main baseline
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: performance-report
+          name: ${{ env.BASELINE }}
+          path: .ci/performance/current/*.json
+          if-no-files-found: error
+          retention-days: 30
+          overwrite: true
+
+      # Only the separate publisher can write to PRs.
+      - name: Upload performance report
+        if: github.event_name == 'pull_request'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: performance-report-${{ github.run_attempt }}
           path: .ci/performance/comment.md
           if-no-files-found: error
+          overwrite: true

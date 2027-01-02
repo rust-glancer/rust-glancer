@@ -56,11 +56,11 @@ jobs:
             rust_target: aarch64-unknown-linux-gnu
             vscode_target: linux-arm64
             python: python3
-          - runner: macos-15-intel
+          - runner: macos-26-intel
             rust_target: x86_64-apple-darwin
             vscode_target: darwin-x64
             python: python3
-          - runner: blacksmith-6vcpu-macos-15
+          - runner: macos-26
             rust_target: aarch64-apple-darwin
             vscode_target: darwin-arm64
             python: python3
@@ -82,11 +82,6 @@ jobs:
         run: |
           curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
-      - uses: ./.github/actions/cargo-cache
-        with:
-          scope: release-${{ matrix.vscode_target }}
-          target-dir: target
-          dependency-key: ${{ hashFiles('Cargo.lock', 'Cargo.toml', 'crates/**/Cargo.toml', 'rust-toolchain.toml') }}
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: 24.18.0
